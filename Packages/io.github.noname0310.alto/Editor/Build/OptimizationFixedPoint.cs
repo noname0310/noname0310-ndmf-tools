@@ -39,7 +39,7 @@ namespace Noname.AvatarTools.Build
                 AnalysisDomain.Physics | AnalysisDomain.ExternalInputs;
             var stages = new List<OptimizationWorklist.Stage>
             {
-                OptimizationWorklist.Stage.WithChanges("physics data", geometryInputs, AnalysisDomain.Physics | AnalysisDomain.Hierarchy | AnalysisDomain.Animation,
+                OptimizationWorklist.Stage.WithChanges("physics data", AnalysisDomain.All, AnalysisDomain.Physics | AnalysisDomain.Hierarchy | AnalysisDomain.Animation | AnalysisDomain.ExternalInputs,
                     () => PhysBoneOptimizationPass.ApplyChanges(context)),
                 OptimizationWorklist.Stage.WithChanges("static frames and consumers", geometryInputs, AnalysisDomain.Physics | AnalysisDomain.Meshes | AnalysisDomain.Hierarchy | AnalysisDomain.Animation,
                     () => StaticTransformOptimizationPass.ApplyChanges(context)),

@@ -28,8 +28,9 @@ namespace Noname.AvatarTools.MeshReduction
         public int Budget, Iterations;
         public long InputTriangles, OutputTriangles, FixedTriangles, Milliseconds;
         public long ReservedMaterialPassTriangles, BudgetedTriangles;
+        public long MinimumRequiredTriangles;
         public long FinalOutputTriangles = -1;
-        public bool BudgetReached;
+        public bool BudgetReached, SkippedForImpossibleMinimum;
         public List<MeshReductionEntryReport> Renderers = new();
     }
 
@@ -145,6 +146,11 @@ namespace Noname.AvatarTools.MeshReduction
                 state.Inputs.Add(input);
                 input.Path = AnimationUtility.CalculateTransformPath(renderer.transform, context.AvatarRootTransform);
             }
+            var boundaries = ReductionMergeBoundaries.Select(state.Inputs);
+            var protectedInputs = new List<Renderer>();
+            for (int i = 0; i < renderers.Length; i++)
+                if (boundaries[i]) protectedInputs.Add(renderers[i]);
+            state.Settings.BuildMergeBoundaries = protectedInputs.ToArray();
         }
 
         private static ReductionInput Selection(MeshReductionState state, Renderer renderer)
@@ -293,8 +299,11 @@ namespace Noname.AvatarTools.MeshReduction
                 // final output fits. Recheck the actual topology after final assembly.
                 if (!report.BudgetReached && report.OutputTriangles > report.Budget)
                 {
-                    string message = $"Mesh reduction did not reach its budget: {report.OutputTriangles} / {report.Budget} triangles. " +
-                        "Preserved inputs, minimum counts and topology constraints limit reduction; inspect the per-renderer build report.";
+                    string message = report.SkippedForImpossibleMinimum
+                        ? $"Mesh reduction was skipped: fixed geometry and per-renderer minima require at least {report.MinimumRequiredTriangles} / {report.Budget} triangles. " +
+                          "The remaining meshes were left unchanged because reducing them cannot satisfy this budget."
+                        : $"Mesh reduction did not reach its budget: {report.OutputTriangles} / {report.Budget} triangles. " +
+                          "Preserved inputs, minimum counts and topology constraints limit reduction; inspect the per-renderer build report.";
                     buildReport.Messages.Add(message);
                     string details = message + "\n\n" + string.Join("\n", report.Renderers
                         .Where(e => e.Reason != null && e.After > 0)
@@ -323,6 +332,12 @@ namespace Noname.AvatarTools.MeshReduction
             report.ReservedMaterialPassTriangles = fixedReservation + requests.Sum(r => r.Report.ReservedMaterialPassTriangles);
             report.BudgetedTriangles = report.OutputTriangles + report.ReservedMaterialPassTriangles;
             if (report.BudgetedTriangles <= report.Budget) return;
+            // Use a physical-geometry lower bound, not the upper-bound reservation
+            // for material-pass expansion. An impossible budget must not collapse
+            // every unrelated reducible mesh to one triangle before reporting it.
+            report.MinimumRequiredTriangles = report.FixedTriangles + requests.Sum(r => (long)Math.Min(r.Count, r.Minimum));
+            report.SkippedForImpossibleMinimum = report.MinimumRequiredTriangles > report.Budget;
+            if (report.SkippedForImpossibleMinimum) return;
             // Redistribute budget when topology prevents a renderer from reaching its allocation.
             // Always simplify the original input, avoiding cumulative quality loss between rounds.
             for (int round = 0; round < 3 && report.BudgetedTriangles > report.Budget; round++)

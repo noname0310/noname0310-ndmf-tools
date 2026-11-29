@@ -57,14 +57,14 @@ namespace Noname.AvatarTools.Build
                     return changes + ApplyOutputs(avatar, entries, policy, objects, animator, report, expressionOwnsSensorProofs, frozen, shaders,
                         initialization, materials, meshes, save, facts);
                 }
-                // These structural passes inspect raw references and animation/
-                // simulation writers. Their eligibility does not use material output
-                // liveness, shader constants or shader program semantics.
+                // Static-frame rewrites inspect raw references and transform writers.
+                // PhysBone liveness also consumes renderer/material-contact outputs,
+                // so it must repeat when material or shader analysis changes.
                 const AnalysisDomain structuralInputs = AnalysisDomain.Animation | AnalysisDomain.Hierarchy | AnalysisDomain.Meshes |
                     AnalysisDomain.Physics | AnalysisDomain.ExternalInputs;
                 iterations = OptimizationWorklist.Run(new[]
                 {
-                    OptimizationWorklist.Stage.WithChanges("runtime physics", structuralInputs, AnalysisDomain.Physics | AnalysisDomain.Hierarchy | AnalysisDomain.Animation,
+                    OptimizationWorklist.Stage.WithChanges("runtime physics", AnalysisDomain.All, AnalysisDomain.Physics | AnalysisDomain.Hierarchy | AnalysisDomain.Animation | AnalysisDomain.ExternalInputs,
                         () => optimizePhysics?.Invoke() ?? default),
                     OptimizationWorklist.Stage.WithChanges("runtime static frames", structuralInputs,
                         AnalysisDomain.Physics | AnalysisDomain.Meshes | AnalysisDomain.Hierarchy | AnalysisDomain.Animation,

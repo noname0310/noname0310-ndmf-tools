@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
+using nadena.dev.ndmf.platform;
 using Noname.AvatarTools.Build;
 using Noname.AvatarTools.Meshes;
 using NUnit.Framework;
@@ -73,6 +74,89 @@ namespace Noname.AvatarTools.MeshReduction.Tests
             Target = target, Minimum = minimum, Floor = minimum, Weight = 1,
             Report = new MeshReductionEntryReport { Before = MeshReductionPass.Triangles(renderer.sharedMesh), After = MeshReductionPass.Triangles(renderer.sharedMesh) }
         };
+
+        [TestCase(false)] [TestCase(true)]
+        public void ImpossibleFixedGeometryOrMinimaLeaveUnrelatedMeshesUnchanged(bool minima)
+        {
+            var first = Grid("Hair"); var second = Grid("Body");
+            var requests = new List<ReductionRequest> { Request(first, minimum: minima ? 600 : 1), Request(second, minimum: minima ? 600 : 1) };
+            long fixedTriangles = minima ? 0 : 1600;
+            var report = new MeshReductionReport { Budget = 1000, InputTriangles = 1600 + fixedTriangles, FixedTriangles = fixedTriangles };
+            MeshReductionPass.Reduce(requests, report, false);
+            Assert.That(report.SkippedForImpossibleMinimum, Is.True);
+            Assert.That(report.MinimumRequiredTriangles, Is.EqualTo(minima ? 1200 : 1602));
+            Assert.That(report.Iterations, Is.Zero);
+            Assert.That(report.OutputTriangles, Is.EqualTo(report.InputTriangles));
+            foreach (var request in requests)
+            {
+                Track(request.Result);
+                Assert.That(request.Result, Is.Null, "Impossible budgets must not generate nearly empty replacements.");
+                Assert.That(request.Report.After, Is.EqualTo(800));
+                Assert.That(MeshReductionPass.Triangles(request.Source), Is.EqualTo(800));
+            }
+        }
+
+        [Test]
+        public void ReductionPrepareCapturesTemporaryBoundariesWithoutChangingLiveness()
+        {
+            var face = Grid("Face"); var top = Grid("Top");
+            var hair = Grid("Hair"); Grid("Body"); Grid("Other clothes");
+            top.enabled = false;
+            var settings = root.AddComponent<ALTOMeshReduction>(); settings.ApplyOnPlatforms = OptimizationPlatforms.All;
+            settings.PreserveRenderers.Add(face); settings.PreserveRenderers.Add(top);
+            var context = new BuildContext(root, null);
+            using (new ObjectRegistryScope(context.ObjectRegistry))
+            { MeshReductionPass.Capture(context); MeshReductionPass.Prepare(context); }
+            Assert.That(settings.BuildMergeBoundaries, Is.EquivalentTo(new[] { face, top }));
+            Assert.That(settings.BuildInputRenderers, Has.Length.EqualTo(5));
+            Assert.That(settings.BuildMergeBoundaries, Has.No.Member(hair));
+            Assert.That(top.enabled, Is.False);
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ExternalAutomaticMergePreservesOnlySelectedGeometryAndStillCollectsDisabledInputs(bool disabledSelection)
+        {
+            var traceType = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a => a.GetType("Anatawa12.AvatarOptimizer.TraceAndOptimize")).FirstOrDefault(t => t != null);
+            if (traceType == null) Assert.Ignore("The optional Avatar Optimizer integration is not installed.");
+            root.AddComponent<Animator>(); root.AddComponent(traceType);
+            var top = Grid("Top"); var first = Grid("Hair"); Grid("Body"); Grid("Other clothes");
+            // Every source uses an equivalent material so the control group can auto-merge.
+            foreach (var renderer in root.GetComponentsInChildren<SkinnedMeshRenderer>())
+            { renderer.sharedMaterial = first.sharedMaterial; renderer.probeAnchor = root.transform; }
+            SkinnedMeshRenderer disabled = null;
+            var settings = root.AddComponent<ALTOMeshReduction>(); settings.ApplyOnPlatforms = OptimizationPlatforms.All;
+            settings.PreserveRenderers.Add(top); settings.TriangleBudget = 1400;
+            settings.PreserveBorderEdges = false; settings.OnBudgetUnreachable = BudgetExceededAction.Error;
+            if (disabledSelection)
+            {
+                disabled = Grid("Disabled preserved selection"); disabled.enabled = false;
+                settings.PreserveRenderers.Add(disabled);
+            }
+            string output = "Assets/__ALTO_ReductionMerge_Test_" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using var outputScope = new OverrideTemporaryDirectoryScope(output);
+                var context = AvatarProcessor.ProcessAvatar(root, PlatformRegistry.PlatformProviders["nadena.dev.ndmf.vrchat.avatar3"]);
+                Assert.That(context.Successful, Is.True, string.Join("\n", context.ErrorReport.Errors.Select(e => e.TheError)));
+                var report = context.GetState<OptimizationBuildReport>().MeshReduction;
+                Assert.That(report, Is.Not.Null);
+                Assert.That(report.FixedTriangles, Is.EqualTo(800));
+                Assert.That(report.BudgetReached, Is.True);
+                Assert.That(report.OutputTriangles, Is.LessThanOrEqualTo(1400));
+                Assert.That(report.Renderers.Single(r => r.Sources.Contains("Top")).After, Is.EqualTo(800));
+                // AAO separately pins Root/Body for MMD compatibility. The other
+                // matching-policy renderers must remain eligible for auto-merging.
+                Assert.That(report.Renderers.Any(r => r.Sources.Contains("Hair") && r.Sources.Contains("Other clothes")), Is.True,
+                    "The matching-policy control group must still exercise foreign automatic merging: " +
+                    string.Join("; ", report.Renderers.Select(r => r.Renderer + " [" + string.Join(", ", r.Sources) + "]")));
+                if (disabledSelection) Assert.That(disabled == null, Is.True, "Preservation is a quality policy, not a runtime dependency.");
+            }
+            finally
+            {
+                if (UnityEditor.AssetDatabase.IsValidFolder(output)) UnityEditor.AssetDatabase.DeleteAsset(output);
+            }
+        }
 
         [Test]
         public void ReductionPreservesSkinningMorphFramesUvsAndBorderPositions()

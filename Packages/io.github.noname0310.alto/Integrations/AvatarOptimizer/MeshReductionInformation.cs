@@ -10,7 +10,14 @@ namespace Noname.AvatarTools.MeshReduction
         {
             var descriptor = component.FindDescriptor();
             if (descriptor != null) collector.AddDependency(descriptor.transform, component).EvenIfDependantDisabled();
-            // Selection references are authoring metadata, not runtime consumers. Do not retain dead meshes.
+            // AAO's replacement mapping identifies whole renderers, not the original
+            // triangle regions. Keep distinct reduction policies separate until the
+            // reducer has consumed them. ALTO can assemble them afterwards.
+            // A selection is not a runtime consumer: an unreachable/disabled renderer
+            // must still be collectible rather than retained by this temporary boundary.
+            foreach (var renderer in component.BuildMergeBoundaries)
+                if (renderer != null)
+                    collector.AddDependency(component, renderer).EvenIfDependantDisabled().OnlyIfTargetCanBeEnable();
         }
 
         protected override void ApplySpecialMapping(ALTOMeshReduction component, MappingSource mappingSource)

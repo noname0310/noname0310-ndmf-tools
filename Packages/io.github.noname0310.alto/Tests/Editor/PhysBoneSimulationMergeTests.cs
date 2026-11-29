@@ -13,6 +13,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         private ALTOTraceAndOptimizePhysBones SimulationSettings()
         {
             var settings = root.AddComponent<ALTOTraceAndOptimizePhysBones>();
+            settings.RemoveUnusedPhysBones = false;
             settings.ShareEquivalentColliders = settings.OptimizeIsAnimated = settings.ReplaceUnusedEndBones = false;
             return settings;
         }

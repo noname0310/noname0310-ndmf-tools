@@ -10,6 +10,12 @@ namespace Noname.AvatarTools
     [UnityEngine.Scripting.APIUpdating.MovedFrom(true, "Noname.AvatarTools", "Noname.AdvancedAvatarOptimizer", "AdvancedTraceAndOptimizePhysBones")]
     public sealed class ALTOTraceAndOptimizePhysBones : ALTOOptimizationComponent
     {
+        [Tooltip("Remove PhysBone simulations only when none of their transform or parameter outputs has a surviving consumer. Skinning, child objects, constraints, contacts, other simulations and preserved inputs are analyzed across the avatar.")]
+        public bool RemoveUnusedPhysBones = true;
+
+        [Tooltip("Keep unused PhysBones that may be grabbed. Invisible grab targets can obstruct selection of overlapping PhysBones. Disabled by default: removal preserves avatar outputs, but not that grab-target competition.")]
+        public bool PreserveGrabbablePhysBones;
+
         [Tooltip("Share always-active local colliders with the same effective root and exactly matching serialized settings. Animated/global/external colliders and collision multiplicity remain protected.")]
         public bool ShareEquivalentColliders = true;
 

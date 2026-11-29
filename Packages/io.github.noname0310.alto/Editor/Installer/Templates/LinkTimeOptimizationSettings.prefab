@@ -542,6 +542,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   ScopeRoot: {fileID: 0}
+  RemoveUnusedPhysBones: 1
+  PreserveGrabbablePhysBones: 0
   ShareEquivalentColliders: 1
   RebaseStaticColliderRoots: 1
   OptimizeIsAnimated: 1

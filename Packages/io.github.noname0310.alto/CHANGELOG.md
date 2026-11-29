@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.25
+
+- Add `Remove Unused PhysBones` (enabled by default), tracing weighted geometry, indirect transform consumers and parameter outputs before removing a simulation. The analysis repeats after other optimizations and late builders change its consumers.
+- Add `Preserve Grabbable PhysBones` (disabled by default) to retain invisible grab targets when their effect on overlapping grab selection must be preserved.
+- Treat SDK network-ID registration as metadata during unused PhysBone analysis. Remove registrations belonging only to deleted simulations without renumbering surviving IDs.
+
+- Preserve mesh reduction selection, scope, quality and per-renderer minimum boundaries across AAO's automatic merging. Compatible meshes can still merge after reduction.
+- Leave reducible geometry unchanged when fixed geometry and minimum triangle counts already exceed the budget, and explain the impossible budget in the build diagnostic.
+
 ## 0.0.24
 
 - Show ALTO build failures in the NDMF Console with the cause, corrective guidance and relevant object links. Include errors and resource-budget warnings from ALTO's late SDK callbacks.

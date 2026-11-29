@@ -19,10 +19,10 @@ namespace Noname.AvatarTools.Physics
     {
         internal ALTOTraceAndOptimizePhysBones Component;
         internal OptimizationBuildScope Scope;
-        internal bool ShareColliders, OptimizeIsAnimated, ReplaceEndBones, MergeSimulations, RebaseColliderRoots;
+        internal bool ShareColliders, OptimizeIsAnimated, ReplaceEndBones, MergeSimulations, RebaseColliderRoots, RemoveUnused, PreserveGrabbable;
         internal readonly HashSet<ObjectReference> Preserved = new();
         internal readonly List<(Component Original, bool Protected)> Inputs = new();
-        internal bool Enabled => Scope != null && (ShareColliders || OptimizeIsAnimated || ReplaceEndBones || MergeSimulations || RebaseColliderRoots);
+        internal bool Enabled => Scope != null && (ShareColliders || OptimizeIsAnimated || ReplaceEndBones || MergeSimulations || RebaseColliderRoots || RemoveUnused);
     }
 
     // AAO 1.9.20 OptimizePhysBone.MergePhysBoneCollider is a design reference.
@@ -50,6 +50,8 @@ namespace Noname.AvatarTools.Physics
                 state.ReplaceEndBones = component.ReplaceUnusedEndBones;
                 state.MergeSimulations = component.MergeCompatibleSimulations;
                 state.RebaseColliderRoots = component.RebaseStaticColliderRoots;
+                state.RemoveUnused = component.RemoveUnusedPhysBones;
+                state.PreserveGrabbable = component.PreserveGrabbablePhysBones;
                 foreach (var value in (component.PreservePhysBones ?? new()).Cast<Component>().Concat(component.PreserveColliders ?? new()).Where(c => c != null))
                 {
                     if (!value.transform.IsChildOf(context.AvatarRootTransform)) throw new InvalidOperationException("Preserved physics components must belong to this avatar.");
@@ -111,6 +113,16 @@ namespace Noname.AvatarTools.Physics
             => ApplyCore(context, entries, policy, null, null);
 
         private static OptimizationChanges ApplyCore(BuildContext context, IDictionary<object, VirtualAnimatorController> entries,
+            ResolvedParameterPolicy policy, IReadOnlyDictionary<string, string> paths, ObjectPathRemapper remapper)
+        {
+            var removed = UnusedPhysBones.Apply(context, entries, policy, paths);
+            // Collection changes simulation writers and serialized dependencies. Do not
+            // feed its pre-removal facts into collider, endpoint or simulation merging.
+            if (removed.Count != 0) context.GetState<OptimizationAnalysis>().Invalidate(removed.Domains);
+            return removed + OptimizeRetained(context, entries, policy, paths, remapper);
+        }
+
+        private static OptimizationChanges OptimizeRetained(BuildContext context, IDictionary<object, VirtualAnimatorController> entries,
             ResolvedParameterPolicy policy, IReadOnlyDictionary<string, string> paths, ObjectPathRemapper remapper)
         {
             var settings = context.GetState<PhysBoneOptimizationState>(); if (settings.Scope == null ||

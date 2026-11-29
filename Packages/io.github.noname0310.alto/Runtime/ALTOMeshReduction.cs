@@ -33,6 +33,7 @@ namespace Noname.AvatarTools
 
         // Used by the optional AAO mapping integration, never serialized into authoring assets.
         [NonSerialized] public Renderer[] BuildInputRenderers = Array.Empty<Renderer>();
+        [NonSerialized] public Renderer[] BuildMergeBoundaries = Array.Empty<Renderer>();
 
         private void Reset() => AddDescriptorRenderers();
 

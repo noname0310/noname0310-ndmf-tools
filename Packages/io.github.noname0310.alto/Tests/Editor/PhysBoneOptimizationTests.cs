@@ -24,6 +24,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 
         private BuildContext OptimizePhysics()
         {
+            // These fixtures isolate collider/chain rewrites from output collection.
+            foreach (var settings in root.GetComponentsInChildren<ALTOTraceAndOptimizePhysBones>(true))
+                settings.RemoveUnusedPhysBones = false;
             var context = new BuildContext(root, null);
             PhysBoneOptimizationPass.Capture(context); PhysBoneOptimizationPass.Prepare(context); PhysBoneOptimizationPass.Apply(context);
             return context;

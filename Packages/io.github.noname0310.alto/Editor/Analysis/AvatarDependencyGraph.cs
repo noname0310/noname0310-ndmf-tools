@@ -25,6 +25,8 @@ namespace Noname.AvatarTools.Analysis
         private readonly GameObject avatar;
         private readonly AvatarAnimationIndex animations;
         private readonly SerializedReferenceSnapshot references;
+        private readonly ISet<VRCPhysBone> collectiblePhysBones;
+        private readonly SkinningTransformInputs skinningInputs;
         private readonly Dictionary<Object, HashSet<Object>> edges = new();
         private readonly HashSet<Object> roots = new();
         private readonly HashSet<Object> live = new();
@@ -37,9 +39,14 @@ namespace Noname.AvatarTools.Analysis
         internal readonly Dictionary<Object, HashSet<Object>> ReferenceOwners = new();
         internal string UnsafeReason;
 
-        private AvatarDependencyGraph(GameObject avatar, AvatarAnimationIndex animations, SerializedReferenceSnapshot references)
+        private AvatarDependencyGraph(GameObject avatar, AvatarAnimationIndex animations, SerializedReferenceSnapshot references,
+            ISet<VRCPhysBone> collectiblePhysBones)
         {
             this.avatar = avatar; this.animations = animations; this.references = references;
+            this.collectiblePhysBones = collectiblePhysBones;
+            // Weight-aware edges are only used to remove simulation writers. Ordinary
+            // hierarchy collection still preserves the complete serialized bone palette.
+            if (collectiblePhysBones != null) skinningInputs = new SkinningTransformInputs(animations);
             Components = new(avatar.GetComponentsInChildren<Component>(true).Where(c => c != null));
         }
 
@@ -73,10 +80,11 @@ namespace Noname.AvatarTools.Analysis
         private void Root(Object value) { if (value != null) roots.Add(value); }
 
         internal static AvatarDependencyGraph Create(GameObject avatar, AvatarAnimationIndex animations,
-            ObjectOptimizationState settings, bool collectObjects, ShaderPropertyUsage shaders = null, SerializedReferenceSnapshot references = null)
+            ObjectOptimizationState settings, bool collectObjects, ShaderPropertyUsage shaders = null, SerializedReferenceSnapshot references = null,
+            ISet<VRCPhysBone> collectiblePhysBones = null)
         {
             using var cost = AnalysisCost.Measure("Object dependencies");
-            var result = new AvatarDependencyGraph(avatar, animations, references) { UnsafeReason = animations.UnsafeReason };
+            var result = new AvatarDependencyGraph(avatar, animations, references, collectiblePhysBones) { UnsafeReason = animations.UnsafeReason };
             result.Build(settings, collectObjects, shaders ?? new ShaderPropertyUsage());
             return result;
         }
@@ -183,7 +191,12 @@ namespace Noname.AvatarTools.Analysis
                     foreach (var helper in physBoneTarget.GetComponents<Component>().Where(ObjectOptimizationSafety.IsParentChangeDetector))
                         Edge(component, helper);
                     foreach (var child in PhysBoneHierarchy.Included(physBone, animations))
+                    {
                         Edge(component, child);
+                        // A live consumer of a simulation output keeps its producer.
+                        // A cycle of unused simulations alone is not an output root.
+                        if (collectiblePhysBones?.Contains(physBone) == true) Edge(child, component);
+                    }
                 }
 
                 bool authoring = component is INDMFEditorOnly || component is IEditorOnly;
@@ -206,6 +219,7 @@ namespace Noname.AvatarTools.Analysis
                 else if (component is Transform || component is MeshFilter || Constraints.ContainsKey(component) || audioModifier ||
                     ObjectOptimizationSafety.IsParentChangeDetector(component)) { }
                 else if (!collectObjects) Root(component);
+                else if (component is VRCPhysBone simulation && collectiblePhysBones?.Contains(simulation) == true) { }
                 else if (component is Animator childAnimator)
                 {
                     if (childAnimator.transform == avatar.transform || childAnimator.runtimeAnimatorController != null ||
@@ -330,7 +344,14 @@ namespace Noname.AvatarTools.Analysis
                 // subtree. Retain it in ReferenceOwners so flattening cannot move a
                 // live child back into the simulation; an entirely dead branch can die.
                 bool ignoredBranch = fixedExclusions && property.Path.StartsWith("ignoreTransforms.", StringComparison.Ordinal);
-                if (!nativeFaceOutput && !materialContactOutput && !ignoredBranch) Edge(owner, reference);
+                bool unusedSkinBone = skinningInputs != null && owner is SkinnedMeshRenderer skin &&
+                    property.Path.StartsWith("m_Bones.Array.data[", StringComparison.Ordinal) && reference is Transform skinBone &&
+                    !skinningInputs.MayRead(skin, skinBone);
+                // Simulation collection owns removal of the corresponding ID entry.
+                // Ordinary object collection still treats registration as a reference
+                // until that synchronized component has actually been removed.
+                bool networkRegistration = collectiblePhysBones != null && NetworkIdDependencies.IsRegistration(owner, property.Path, avatar);
+                if (!nativeFaceOutput && !materialContactOutput && !ignoredBranch && !unusedSkinBone && !networkRegistration) Edge(owner, reference);
                 if (!ReferenceOwners.TryGetValue(reference, out var readers)) ReferenceOwners.Add(reference, readers = new());
                 readers.Add(owner);
                 // Traverse assets which can hold indirect scene references, without walking
