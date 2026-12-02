@@ -165,7 +165,8 @@ namespace Noname.AvatarTools.ObjectOptimization
                 if (finalHierarchy ? state.PruneUnusedSensorParameters : settings.PruneUnusedSensorParameters)
                     changes += SensorParameterPruning.Apply(avatar, controllers, state, policy.Preserved, external, report.Messages);
                 var paths = services.ObjectPathRemapper.GetVirtualToRealPathMap();
-                var snapshot = new ObjectAnalysisSnapshot(avatar, entries, paths, state, policy.Preserved, shaders);
+                var snapshot = new ObjectAnalysisSnapshot(avatar, entries, paths, state, policy.Preserved, shaders,
+                    currentPaths: services.ObjectPathRemapper.GetVirtualToRealPathMap);
                 if (state.BakeConstantComponentProperties)
                 {
                     changes += snapshot.Rewrite(() => ConstantComponentProperties.Apply(snapshot.Index, state,

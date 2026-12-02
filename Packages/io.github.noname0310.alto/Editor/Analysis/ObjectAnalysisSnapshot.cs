@@ -15,6 +15,7 @@ namespace Noname.AvatarTools.Analysis
         private readonly GameObject avatar;
         private readonly IDictionary<object, VirtualAnimatorController> controllers;
         private readonly IReadOnlyDictionary<string, string> paths;
+        private readonly Func<IReadOnlyDictionary<string, string>> currentPaths;
         private readonly ObjectOptimizationState settings;
         private readonly IEnumerable<string> preserved;
         private readonly ShaderPropertyUsage shaders;
@@ -27,13 +28,17 @@ namespace Noname.AvatarTools.Analysis
 
         internal ObjectAnalysisSnapshot(GameObject avatar, IDictionary<object, VirtualAnimatorController> controllers,
             IReadOnlyDictionary<string, string> paths, ObjectOptimizationState settings,
-            IEnumerable<string> preserved, ShaderPropertyUsage shaders, AvatarAnalysisSnapshot shared = null)
+            IEnumerable<string> preserved, ShaderPropertyUsage shaders, AvatarAnalysisSnapshot shared = null,
+            Func<IReadOnlyDictionary<string, string>> currentPaths = null)
         {
             AnalysisCost.Count("Object snapshot/created");
             this.avatar = avatar; this.controllers = controllers; this.paths = paths;
             this.settings = settings; this.preserved = preserved; this.shaders = shaders;
             this.shared = shared;
+            this.currentPaths = currentPaths;
         }
+
+        internal bool CanRefreshPaths => currentPaths != null;
 
         internal AvatarAnimationIndex Index
         {
@@ -41,7 +46,8 @@ namespace Noname.AvatarTools.Analysis
             {
                 if (index != null) { AnalysisCost.Count("Object snapshot/animation index reused"); return index; }
                 using var cost = AnalysisCost.Measure("Object snapshot/animation index built");
-                return index = shared?.Index ?? AvatarAnimationIndex.Create(avatar, controllers, paths, preserved);
+                return index = shared?.Index ?? AvatarAnimationIndex.Create(avatar, controllers,
+                    currentPaths != null ? currentPaths() : paths, preserved);
             }
         }
         internal TransformMutationAnalysis Mutations => mutations ??= TransformMutationAnalysis.Create(avatar, Index,

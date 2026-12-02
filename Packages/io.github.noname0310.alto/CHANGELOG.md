@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.27
+
+- Fix build failures caused by stale references to removed VRCParentConstraints during consecutive constraint optimizations.
+- Refresh dependency proofs and animation path mappings after hierarchy changes and deletion callbacks, including callbacks that decline a removal. Preserve animated descendants while continuing eligible constraint simplification.
+- Add regression coverage for consecutive removals, newly introduced readers, externally destroyed candidates and animation path relocation in both NDMF and native controller processing.
+
 ## 0.0.26
 
 - Recognize VRCStation dependencies and generated collider targets. Remove stations inside features proven permanently inactive while preserving live stations, occupant controllers and referenced transforms.

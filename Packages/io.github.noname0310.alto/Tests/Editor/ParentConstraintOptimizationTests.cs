@@ -38,6 +38,129 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Dictionary<object, VirtualAnimatorController> controllers = null, IReadOnlyDictionary<string, string> paths = null)
             => ParentConstraintOptimization.Apply(root, controllers ?? ConstraintControllers(), paths, settings, null, new List<string>());
 
+        private ObjectAnalysisSnapshot ParentTransactionSnapshot(ObjectOptimizationState settings,
+            IDictionary<object, VirtualAnimatorController> controllers, bool nativePaths)
+        {
+            if (nativePaths) return new ObjectAnalysisSnapshot(root, controllers, null, settings, null, null);
+            var targets = root.GetComponentsInChildren<Transform>(true)
+                .ToDictionary(t => AnimationUtility.CalculateTransformPath(t, root.transform));
+            IReadOnlyDictionary<string, string> CurrentPaths() => targets.ToDictionary(e => e.Key,
+                e => e.Value != null ? AnimationUtility.CalculateTransformPath(e.Value, root.transform) : null);
+            return new ObjectAnalysisSnapshot(root, controllers, CurrentPaths(), settings, null, null,
+                currentPaths: CurrentPaths);
+        }
+
+        private IDictionary<object, VirtualAnimatorController> RoundedParentControllers(VRCParentConstraint constraint)
+        {
+            // Equal 2D leaves need the native mixer's roundoff contract. Merely
+            // authoring a nearby curve value is not an invariant default proof.
+            var clips = Enumerable.Range(0, 5)
+                .Select(_ => ConstantConstraintClip(constraint, "GlobalWeight", Vector3.right)).ToArray();
+            var source = CounterexampleTwoDimensionalController(BlendTreeType.FreeformCartesian2D, clips);
+            DeclareFiniteBlendInputs(source);
+            return NumericalVrchatIndex(source, out _).ControllerEntries;
+        }
+
+        [TestCase(false, false)] [TestCase(false, true)]
+        [TestCase(true, false)] [TestCase(true, true)]
+        public void ParentConstraintRebuildsRoundingProofAfterEarlierRemoval(bool atRest, bool nativePaths)
+        {
+            var inputA = PolicyChild("Source A").transform; var outputA = PolicyChild("Output A").transform;
+            var first = FollowingParent(inputA, outputA, "First writer");
+            if (atRest) first.GlobalWeight = 0;
+            var inputB = PolicyChild("Source B").transform; var outputB = PolicyChild("Output B").transform;
+            var second = FollowingParent(inputB, outputB, "Second writer");
+            var binding = EditorCurveBinding.FloatCurve(second.name, typeof(VRCParentConstraint), "GlobalWeight");
+            var controllers = RoundedParentControllers(second);
+            var policy = GeometryPolicy(true); var settings = ObjectSettings();
+            var snapshot = ParentTransactionSnapshot(settings, controllers, nativePaths);
+            Assert.That(new InvariantComponentSettings(snapshot.Index, snapshot.Index.Reachability, controllers)
+                .IsConstant(second), Is.False, "The second candidate must exercise the rounded configuration proof.");
+            Assert.That(ParentConstraintOptimization.Apply(root, controllers, snapshot.Index.Paths, settings, null,
+                new List<string>(), snapshot: snapshot, commitNativePaths: nativePaths, numericPolicy: policy), Is.EqualTo(2));
+            Assert.That(first == null && second == null, Is.True);
+            Assert.That(outputA.parent, Is.SameAs(atRest ? root.transform : inputA));
+            Assert.That(outputB.parent, Is.SameAs(inputB));
+            Assert.That(controllers.Values.Single().AllReachableNodes().OfType<VirtualClip>()
+                .SelectMany(c => c.GetFloatCurveBindings()), Has.No.Member(binding));
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ParentConstraintRechecksNewReadersAfterDeletionCallbacks(bool declined)
+        {
+            var inputA = PolicyChild("Source A").transform; var outputA = PolicyChild("Output A").transform;
+            var first = FollowingParent(inputA, outputA, "First writer"); first.GlobalWeight = 0;
+            var inputB = PolicyChild("Source B").transform; var outputB = PolicyChild("Output B").transform;
+            var second = FollowingParent(inputB, outputB, "Second writer");
+            var binding = EditorCurveBinding.FloatCurve(second.name, typeof(VRCParentConstraint), "GlobalWeight");
+            var controllers = RoundedParentControllers(second);
+            var policy = GeometryPolicy(true); var settings = ObjectSettings();
+            settings.DestroyObject = target =>
+            {
+                if (target == first)
+                {
+                    var contact = PolicyChild("New sensor").AddComponent<VRC.SDK3.Dynamics.Contact.Components.VRCContactReceiver>();
+                    contact.rootTransform = outputB;
+                    if (declined) return;
+                }
+                UnityEngine.Object.DestroyImmediate(target);
+            };
+            Assert.That(ParentConstraintOptimization.Apply(root, controllers, null, settings, null, new List<string>(),
+                numericPolicy: policy), Is.EqualTo(declined ? 0 : 1));
+            Assert.That(first == null, Is.EqualTo(!declined));
+            Assert.That(second != null, Is.True, "A newly added sensor must prevent a rounded configuration proof.");
+            Assert.That(outputB.parent, Is.SameAs(root.transform));
+            Assert.That(controllers.Values.Single().AllReachableNodes().OfType<VirtualClip>()
+                .SelectMany(c => c.GetFloatCurveBindings()), Does.Contain(binding));
+        }
+
+        [Test]
+        public void ParentConstraintSkipsCandidatesDestroyedByAnEarlierCallback()
+        {
+            var input = PolicyChild("Source").transform;
+            var first = FollowingParent(input, PolicyChild("Output A").transform, "First writer"); first.GlobalWeight = 0;
+            var second = FollowingParent(input, PolicyChild("Output B").transform, "Second writer");
+            var thirdOutput = PolicyChild("Output C").transform;
+            var third = FollowingParent(input, thirdOutput, "Third writer");
+            var binding = EditorCurveBinding.FloatCurve(third.name, typeof(VRCParentConstraint), "GlobalWeight");
+            var controllers = RoundedParentControllers(third);
+            var policy = GeometryPolicy(true); var settings = ObjectSettings();
+            settings.DestroyObject = target =>
+            {
+                if (target == first) UnityEngine.Object.DestroyImmediate(second.gameObject);
+                UnityEngine.Object.DestroyImmediate(target);
+            };
+            Assert.That(ParentConstraintOptimization.Apply(root, controllers, null, settings, null, new List<string>(),
+                numericPolicy: policy), Is.EqualTo(2));
+            Assert.That(first == null && second == null && third == null, Is.True);
+            Assert.That(thirdOutput.parent, Is.SameAs(input));
+            Assert.That(controllers.Values.Single().AllReachableNodes().OfType<VirtualClip>()
+                .SelectMany(c => c.GetFloatCurveBindings()), Has.No.Member(binding));
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ParentConstraintReparentingRetainsAnimatedDescendantWriters(bool nativePaths)
+        {
+            var input = PolicyChild("Source").transform;
+            var output = PolicyChild("Moved output").transform;
+            var first = FollowingParent(input, output, "First writer");
+            var child = PolicyChild("Animated child", output).transform;
+            var animated = FollowingParent(input, child, onTarget: true);
+            var lastOutput = PolicyChild("Last output").transform;
+            var last = FollowingParent(input, lastOutput, "Last writer");
+            var binding = EditorCurveBinding.FloatCurve("Moved output/Animated child", typeof(VRCParentConstraint), "GlobalWeight");
+            var clip = Clip(); AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Linear(0, 0, 1, 1));
+            var controllers = ConstraintControllers(clip); var settings = ObjectSettings();
+            var snapshot = ParentTransactionSnapshot(settings, controllers, nativePaths);
+            Assert.That(ParentConstraintOptimization.Apply(root, controllers, snapshot.Index.Paths, settings, null,
+                new List<string>(), snapshot: snapshot, commitNativePaths: nativePaths), Is.EqualTo(2));
+            Assert.That(first == null && last == null, Is.True);
+            Assert.That(animated != null, Is.True, "Moving the animation target must not hide its changing weight.");
+            Assert.That(output.parent, Is.SameAs(input));
+            Assert.That(lastOutput.parent, Is.SameAs(input));
+            Assert.That(snapshot.Index.ForObject(animated).Any(u => u.Binding.propertyName == "GlobalWeight"), Is.True);
+        }
+
         [TestCase(1f)] [TestCase(2f)] [TestCase(0.5f)]
         public void ParentConstraintBecomesParentingWhileItsSourceContinuesMoving(float sourceScale)
         {

@@ -33,35 +33,55 @@ namespace Noname.AvatarTools.ObjectOptimization
             ObjectAnalysisSnapshot snapshot, bool commitNativePaths, OptimizationPolicy numericPolicy)
         {
             using var cost = AnalysisCost.Measure("Constant output consumer/parent constraints");
-            var index = snapshot.Index;
-            var mutation = snapshot.Mutations;
-            var analysis = index.Reachability;
-            string reason = ObjectOptimizationSafety.UnsupportedRuntime(avatar) ?? index.UnsafeReason ??
-                mutation.Uncertain ?? analysis.FallbackReason;
-            if (reason != null) { messages.Add("Parent constraint simplification skipped: " + reason); return 0; }
-            var graph = snapshot.Dependencies(false);
-            var nativeVisibility = VisibilityMutationAnalysis.NativeWriters(avatar);
-            var objectKeys = new HashSet<UnityEngine.Object>(index.Bindings.SelectMany(u =>
-                u.ObjectKeys ?? Array.Empty<ObjectReferenceKeyframe>()).Select(k => k.value));
-            InitialPoseReaders.Inputs roundingReaders = null;
-            var roundingOutputs = new Dictionary<VRCParentConstraint, bool>();
-            var proof = new InvariantComponentSettings(index, analysis, controllers, numericPolicy,
-                NumericalOptimization.Constraints, (component, property) =>
-                {
-                    if (component is not VRCParentConstraint parent ||
-                        !ConstantConstraintSettings.ContinuousConfigurationProperty(parent, property)) return false;
-                    if (!roundingOutputs.TryGetValue(parent, out bool allowed))
+            AvatarAnimationIndex index = null;
+            TransformMutationAnalysis mutation = null;
+            AvatarDependencyGraph graph = null;
+            HashSet<UnityEngine.Object> nativeVisibility = null, objectKeys = null;
+            InvariantComponentSettings proof = null;
+            bool RefreshAnalysis()
+            {
+                index = snapshot.Index;
+                mutation = snapshot.Mutations;
+                var analysis = index.Reachability;
+                string reason = ObjectOptimizationSafety.UnsupportedRuntime(avatar) ?? index.UnsafeReason ??
+                    mutation.Uncertain ?? analysis.FallbackReason;
+                if (reason != null) { messages.Add("Parent constraint simplification skipped: " + reason); return false; }
+                graph = snapshot.Dependencies(false);
+                nativeVisibility = VisibilityMutationAnalysis.NativeWriters(avatar);
+                objectKeys = new HashSet<UnityEngine.Object>(index.Bindings.SelectMany(u =>
+                    u.ObjectKeys ?? Array.Empty<ObjectReferenceKeyframe>()).Select(k => k.value));
+                InitialPoseReaders.Inputs roundingReaders = null;
+                var roundingOutputs = new Dictionary<VRCParentConstraint, bool>();
+                proof = new InvariantComponentSettings(index, analysis, controllers, numericPolicy,
+                    NumericalOptimization.Constraints, (component, property) =>
                     {
-                        roundingReaders ??= InitialPoseReaders.Analyze(avatar, animations: index);
-                        roundingOutputs.Add(parent, allowed = CanRoundConfiguration(parent, avatar, settings,
-                            graph, mutation, roundingReaders, numericPolicy));
-                    }
-                    return allowed;
-                });
+                        if (component is not VRCParentConstraint parent || parent == null ||
+                            !ConstantConstraintSettings.ContinuousConfigurationProperty(parent, property)) return false;
+                        if (!roundingOutputs.TryGetValue(parent, out bool allowed))
+                        {
+                            roundingReaders ??= InitialPoseReaders.Analyze(avatar, animations: index);
+                            roundingOutputs.Add(parent, allowed = CanRoundConfiguration(parent, avatar, settings,
+                                graph, mutation, roundingReaders, numericPolicy));
+                        }
+                        return allowed;
+                    });
+                return true;
+            }
+            if (!RefreshAnalysis()) return 0;
+            int analyzedDestructionVersion = settings.DestructionVersion;
             int removed = 0;
             var appliedProofs = new AppliedProofReport();
             foreach (var constraint in avatar.GetComponentsInChildren<VRCParentConstraint>(true))
             {
+                // A deletion callback may change other inputs even if it vetoes
+                // this removal. Do not carry proofs across either outcome.
+                if (analyzedDestructionVersion != settings.DestructionVersion)
+                {
+                    snapshot.Invalidate(externalMutation: true);
+                    if (!RefreshAnalysis()) break;
+                    analyzedDestructionVersion = settings.DestructionVersion;
+                }
+                if (constraint == null) continue;
                 if (constraint.GetType() != typeof(VRCParentConstraint) || !settings.Scope.Contains(constraint.transform) ||
                     settings.Protected(constraint) || graph.ReferenceOwners.ContainsKey(constraint) || objectKeys.Contains(constraint) ||
                     constraint.GetComponents<Component>().Any(c => c != null && c != constraint && BuildFilterPass.Requires(c, constraint))) continue;
@@ -130,8 +150,11 @@ namespace Noname.AvatarTools.ObjectOptimization
                 if (commitNativePaths)
                 {
                     HierarchyRelocation.CommitNativePaths(index, relocatedPaths);
-                    // A second move must not reuse pre-move paths, writer roots or
-                    // dependency facts. The outer worklist rebuilds the snapshot.
+                }
+                else if (!snapshot.CanRefreshPaths)
+                {
+                    // A fixed path map cannot resolve another move. The caller's
+                    // worklist must acquire the current NDMF mapping first.
                     appliedProofs.AppendTo(messages, "parent constraints");
                     return removed;
                 }
@@ -164,7 +187,7 @@ namespace Noname.AvatarTools.ObjectOptimization
             // DependsOn also includes future animated object-reference targets.
             foreach (var component in graph.Components)
             {
-                if (component == constraint || component is Transform || component is INDMFEditorOnly || component is IEditorOnly ||
+                if (component == null || component == constraint || component is Transform || component is INDMFEditorOnly || component is IEditorOnly ||
                     ObjectOptimizationSafety.IsParentChangeDetector(component)) continue;
                 bool preserved = settings.Protected(component) || !settings.Scope.Contains(component.transform);
                 if (!preserved && (component is Renderer || component is MeshFilter || component is Light)) continue;
