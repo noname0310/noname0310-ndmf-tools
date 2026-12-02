@@ -5,6 +5,8 @@ using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.AnimatorOptimization;
 using Noname.AvatarTools.Expressions;
+using Noname.AvatarTools.Analysis;
+using Noname.AvatarTools.Build;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Animations;
@@ -30,7 +32,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var all = entries ?? new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
             var outputs = new ExpressionOutputUsage(root, all, null);
             var report = new AnimatorOptimizationReport();
-            UnusedLayers.Apply(all.Values.Distinct().ToArray(), report, outputs.IsObservable, all);
+            var controllers = all.Values.Distinct().ToArray();
+            UnusedLayers.Apply(controllers, report, outputs.IsObservable, all, AnimatorReachability.Analyze(root, controllers));
             return report;
         }
 
@@ -136,6 +139,133 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(builtFx.layers[targetIndex].name, Is.EqualTo("Target"));
             Assert.That(targetIndex, Is.EqualTo(crossPlayable ? 2 : 1));
             Assert.That(control.layer, Is.EqualTo(2)); Assert.That(fx.layers.Length, Is.EqualTo(4));
+        }
+
+        [Test]
+        public void PermanentlyZeroLayerPreservesNativeDefaultWriteCoverage(
+            [Values(false, true)] bool defaults, [Values(false, true)] bool above,
+            [Values(false, true)] bool nullMotion, [Values("BlendShape", "Transform", "Material")] string output)
+        {
+            Mesh("a");
+            var binding = output == "Transform" ? EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalScale.x") : Binding("a");
+            var writerClip = StaticCurve(binding, output == "Transform" ? 3 : 70);
+            var unreachableClip = StaticCurve(binding, output == "Transform" ? 5 : 100);
+            Material initial = null, animated = null;
+            if (output == "Material")
+            {
+                initial = Track(new Material(Shader.Find("Hidden/InternalErrorShader")));
+                animated = Track(new Material(initial)); renderer.sharedMaterial = initial;
+                writerClip = Clip(); unreachableClip = Clip();
+                binding = EditorCurveBinding.PPtrCurve("", typeof(SkinnedMeshRenderer), "m_Materials.Array.data[0]");
+                AnimationUtility.SetObjectReferenceCurve(writerClip, binding, new[] { new ObjectReferenceKeyframe { value = animated } });
+                AnimationUtility.SetObjectReferenceCurve(unreachableClip, binding, new[] { new ObjectReferenceKeyframe { value = initial } });
+            }
+            var source = Controller(Clip());
+            source.layers[0].stateMachine.defaultState.writeDefaultValues = false;
+            source.AddParameter("Gate", AnimatorControllerParameterType.Float);
+            var writer = EmptyLayer("Writer", false, writerClip);
+            var unwritten = Track(writer.stateMachine.AddState("Unwritten")); unwritten.motion = Clip(); unwritten.writeDefaultValues = false;
+            Edge(writer.stateMachine.defaultState, unwritten, "Gate", .5f, AnimatorConditionMode.Greater).duration = .1f;
+            Edge(unwritten, writer.stateMachine.defaultState, "Gate", .5f, AnimatorConditionMode.Less).duration = .1f;
+            var candidate = EmptyLayer("Zero", defaults); candidate.defaultWeight = 0;
+            if (nullMotion) candidate.stateMachine.defaultState.motion = null;
+            var unreachable = Track(candidate.stateMachine.AddState("Unreachable")); unreachable.motion = unreachableClip;
+            unreachable.writeDefaultValues = defaults;
+            source.layers = source.layers.Concat(above ? new[] { writer, candidate } : new[] { candidate, writer }).ToArray();
+            float Sample() => output == "Transform" ? root.transform.localScale.x : output == "Material" ?
+                renderer.sharedMaterial == animated ? 1 : 0 : renderer.GetBlendShapeWeight(0);
+            var expected = SampleFrozen(source, (p, i) => p.SetFloat("Gate", (i / 20) % 2), 80, Sample);
+            var controller = new CloneContext(VRChatPlatformAnimatorBindings.Instance).Clone(source, VRCAvatarDescriptor.AnimLayerType.FX);
+            Assert.That(RemoveEmptyLayers(controller).Layers, Is.EqualTo(1));
+            root.transform.localScale = Vector3.one; renderer.SetBlendShapeWeight(0, 0);
+            if (initial != null) renderer.sharedMaterial = initial;
+            var actual = SampleFrozen(CommitAnimator(controller, root), (p, i) => p.SetFloat("Gate", (i / 20) % 2), 80, Sample);
+            Assert.That(actual, Is.EqualTo(expected).Within(1e-5));
+            Assert.That(RemoveEmptyLayers(controller).Layers, Is.Zero);
+        }
+
+        [TestCase("SelfZero", true)] [TestCase("UnreachableSelfEnable", true)]
+        [TestCase("SelfEnable", false)] [TestCase("Driver", false)] [TestCase("Tracking", false)]
+        [TestCase("MachineDriver", false)] [TestCase("ExternalZero", false)] [TestCase("CrossEnable", false)]
+        [TestCase("ParameterCurve", false)] [TestCase("Event", false)] [TestCase("IK", false)]
+        [TestCase("SharedControl", false)] [TestCase("Synced", false)] [TestCase("Unknown", false)]
+        public void PermanentlyZeroLayerKeepsRuntimeEffectsAndAddressedTargets(string reason, bool removable)
+        {
+            Mesh("a"); var source = Controller(Clip());
+            var candidate = EmptyLayer("Zero", false); candidate.defaultWeight = 0;
+            var state = candidate.stateMachine.defaultState;
+            VRCAnimatorLayerControl Control(AnimatorState owner, float weight)
+            {
+                var control = Track(owner.AddStateMachineBehaviour<VRCAnimatorLayerControl>());
+                control.playable = VRC_AnimatorLayerControl.BlendableLayer.FX;
+                control.layer = 1; control.goalWeight = weight; control.blendDuration = 0;
+                return control;
+            }
+            if (reason == "SelfZero" || reason == "UnreachableSelfEnable" || reason == "SharedControl") Control(state, 0);
+            if (reason == "SelfEnable") Control(state, 1);
+            if (reason == "ExternalZero") Control(source.layers[0].stateMachine.defaultState, 0);
+            if (reason == "SharedControl") source.layers[0].stateMachine.defaultState.behaviours = state.behaviours;
+            if (reason == "UnreachableSelfEnable")
+            {
+                var hidden = Track(candidate.stateMachine.AddState("Unreachable")); hidden.motion = StaticCurve(Binding("a"), 100);
+                Control(hidden, 1); Track(hidden.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+            }
+            if (reason == "Driver") Driver(state, "Output", 1);
+            if (reason == "Tracking") Track(state.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+            if (reason == "MachineDriver") Track(candidate.stateMachine.AddStateMachineBehaviour<VRCAvatarParameterDriver>());
+            if (reason == "ParameterCurve") state.motion = StaticCurve(EditorCurveBinding.FloatCurve("", typeof(Animator), "Output"), 1);
+            if (reason == "Event") AnimationUtility.SetAnimationEvents((AnimationClip)state.motion, new[] { new AnimationEvent { functionName = "Observe" } });
+            if (reason == "IK") candidate.iKPass = true;
+            source.layers = source.layers.Concat(new[] { candidate }).ToArray();
+            if (reason == "Synced")
+            {
+                var follower = EmptyLayer("Follower"); follower.syncedLayerIndex = 1;
+                source.layers = source.layers.Concat(new[] { follower }).ToArray();
+            }
+            var context = new CloneContext(VRChatPlatformAnimatorBindings.Instance);
+            var controller = context.Clone(source, VRCAvatarDescriptor.AnimLayerType.FX);
+            if (reason == "Unknown")
+            {
+                var target = controller.Layers.ElementAt(1).StateMachine.DefaultState;
+                target.Behaviours = target.Behaviours.Add(Track(ScriptableObject.CreateInstance<UnsupportedReachabilityBehaviour>()));
+            }
+            var entries = new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
+            if (reason == "CrossEnable")
+            {
+                var action = Controller(Clip()); Control(action.layers[0].stateMachine.defaultState, 1);
+                entries.Add(VRCAvatarDescriptor.AnimLayerType.Action, context.Clone(action, VRCAvatarDescriptor.AnimLayerType.Action));
+            }
+            Assert.That(RemoveEmptyLayers(controller, entries).Layers, Is.EqualTo(removable ? 1 : 0));
+        }
+
+        [Test]
+        public void SdkPreparationKeepsZeroLayersAndDeclarationsForLateConsumers()
+        {
+            Mesh("a"); var source = Controller(Clip());
+            source.AddParameter(new AnimatorControllerParameter { name = "LateInput", type = AnimatorControllerParameterType.Float, defaultFloat = .5f });
+            var layer = EmptyLayer("Late target", false); layer.defaultWeight = 0;
+            source.layers = source.layers.Concat(new[] { layer }).ToArray();
+            var context = ExpressionBuild(null, source);
+            context.GetState<AnimatorOptimizationState>().Settings = new AnimatorOptimizationSettings { StateLogic = true, ParameterDeclarations = true };
+            AvatarOutputSdkFinalizer.Begin(root); AvatarOutputSdkFinalizer.Capture(context);
+            AvatarOutputSdkFinalizer.PrepareTransport(root, o => Track(o));
+            var descriptor = root.GetComponent<VRCAvatarDescriptor>();
+            var prepared = (AnimatorController)descriptor.baseAnimationLayers.Single().animatorController;
+            TrackControllerAssets(prepared);
+            Assert.That(prepared.layers.Length, Is.EqualTo(2));
+            Assert.That(prepared.parameters.Select(p => p.name), Does.Contain("LateInput"));
+            var layers = prepared.layers;
+            layers[1].defaultWeight = 1;
+            var tree = Track(new BlendTree { blendType = BlendTreeType.Direct });
+            tree.children = new[] { new ChildMotion { directBlendParameter = "LateInput", motion = StaticCurve(Binding("a"), 70), timeScale = 1 } };
+            layers[1].stateMachine.defaultState.motion = tree;
+            prepared.layers = layers;
+            AvatarOutputSdkFinalizer.Complete(root, o => Track(o));
+            var result = (AnimatorController)descriptor.baseAnimationLayers.Single().animatorController;
+            TrackControllerAssets(result);
+            Assert.That(result.layers.Length, Is.EqualTo(2));
+            Assert.That(result.layers[1].defaultWeight, Is.EqualTo(1));
+            Assert.That(result.parameters.Select(p => p.name), Does.Contain("LateInput"));
         }
     }
 }

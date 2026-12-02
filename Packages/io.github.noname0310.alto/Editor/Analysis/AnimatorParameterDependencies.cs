@@ -19,6 +19,7 @@ namespace Noname.AvatarTools.Analysis
     {
         internal HashSet<string> ObservableInputs;
         private Dictionary<string, HashSet<string>> dependencies;
+        private Dictionary<string, HashSet<string>> valueDependencies;
         private Dictionary<VirtualClip, HashSet<string>> declarations;
         private Dictionary<VirtualClip, HashSet<string>> motionInputs;
         private AnimatorParameterDependencies[] instances;
@@ -129,15 +130,32 @@ namespace Noname.AvatarTools.Analysis
             binding.type == typeof(Animator) && binding.path == "" && !binding.isDiscreteCurve &&
             declarations.TryGetValue(clip, out var names) && names.Contains(binding.propertyName);
 
-        internal HashSet<string> Expand(IEnumerable<string> roots)
+        internal HashSet<string> Expand(IEnumerable<string> roots) => ExpandGraph(roots, null);
+
+        // Automatic input freezing intentionally specializes unpreserved feature
+        // controls. A control-flow edge must not silently undo that assumption.
+        // Preserve copied/computed values and their internal control dependencies;
+        // stop only at external control inputs selected by the freezing policy.
+        internal HashSet<string> ExpandForInputPolicy(IEnumerable<string> roots, ISet<string> frozenInputs)
+            => ExpandGraph(roots, frozenInputs);
+
+        private HashSet<string> ExpandGraph(IEnumerable<string> roots, ISet<string> frozenInputs)
         {
-            if (instances != null) return ExpandInstances(roots, false);
+            if (instances != null) return new HashSet<string>(ExpandInstanceSets(roots, false, frozenInputs).SelectMany(s => s), StringComparer.Ordinal);
             var result = new HashSet<string>((roots ?? Array.Empty<string>()).Where(n => !string.IsNullOrEmpty(n)), StringComparer.Ordinal);
             var pending = new Queue<string>(result);
             while (pending.Count > 0)
-                if (dependencies.TryGetValue(pending.Dequeue(), out var inputs))
+            {
+                string output = pending.Dequeue();
+                if (dependencies.TryGetValue(output, out var inputs))
+                {
+                    valueDependencies.TryGetValue(output, out var values);
                     foreach (string input in inputs)
-                        if (!string.IsNullOrEmpty(input) && result.Add(input)) pending.Enqueue(input);
+                        if (!string.IsNullOrEmpty(input) &&
+                            (frozenInputs?.Contains(input) != true || values?.Contains(input) == true) && result.Add(input))
+                            pending.Enqueue(input);
+                }
+            }
             return result;
         }
 
@@ -147,16 +165,16 @@ namespace Noname.AvatarTools.Analysis
         private HashSet<string> ExpandInstances(IEnumerable<string> roots, bool observable)
             => new(ExpandInstanceSets(roots, observable).SelectMany(s => s), StringComparer.Ordinal);
 
-        private HashSet<string>[] ExpandInstanceSets(IEnumerable<string> roots, bool observable)
+        private HashSet<string>[] ExpandInstanceSets(IEnumerable<string> roots, bool observable, ISet<string> frozenInputs = null)
         {
             var extra = (roots ?? Array.Empty<string>()).ToArray();
-            var remote = instances[1].Expand(observable ? instances[1].ObservableInputs.Concat(extra) : extra);
+            var remote = instances[1].ExpandGraph(observable ? instances[1].ObservableInputs.Concat(extra) : extra, frozenInputs);
             // A remote reader of a synchronized value also observes its local producer.
             // Private names do not cross the instance boundary, nor do remote writes flow back.
             var local = new HashSet<string>(extra, StringComparer.Ordinal);
             if (observable) local.UnionWith(instances[0].ObservableInputs);
             local.UnionWith(remote.Where(networkParameters.Contains));
-            return new[] { instances[0].Expand(local), remote };
+            return new[] { instances[0].ExpandGraph(local, frozenInputs), remote };
         }
 
         internal sealed class Liveness
@@ -280,13 +298,19 @@ namespace Noname.AvatarTools.Analysis
             var driverOwners = facts.DriverOwners;
             var live = new HashSet<string>(AnimatorReachability.BuiltIns, StringComparer.Ordinal);
             var dependencies = names.ToDictionary(n => n, _ => new HashSet<string>(StringComparer.Ordinal));
+            var valueDependencies = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            HashSet<string> ValueInputs(string name)
+            {
+                if (!valueDependencies.TryGetValue(name, out var inputs)) valueDependencies.Add(name, inputs = new(StringComparer.Ordinal));
+                return inputs;
+            }
             // Menu and Expression declarations are input sources, not evidence of observable use.
             // Existing animation-curve pruning keeps its stronger external-output contract.
             if (!forExpressions) live.UnionWith(AvatarParameterInputs.ExternalNames(avatar));
             var external = ExternalParameterAccess.Collect();
             live.UnionWith(names.Where(n => external.IsRead(n) || external.IsWritten(n)));
 
-            void Visit(VirtualMotion motion, HashSet<string> inputs, HashSet<VirtualMotion> stack)
+            void Visit(VirtualMotion motion, HashSet<string> inputs, HashSet<string> values, HashSet<VirtualMotion> stack)
             {
                 if (motion == null || !stack.Add(motion)) return;
                 if (motion is VirtualClip clip)
@@ -294,7 +318,8 @@ namespace Noname.AvatarTools.Analysis
                     if (!motionInputs.TryGetValue(clip, out var controls)) motionInputs.Add(clip, controls = new());
                     controls.UnionWith(inputs);
                     var output = facts.Outputs(clip);
-                    foreach (string parameter in output.Parameters) dependencies[parameter].UnionWith(inputs);
+                    foreach (string parameter in output.Parameters)
+                    { dependencies[parameter].UnionWith(inputs); ValueInputs(parameter).UnionWith(values); }
                     if (output.Observable) live.UnionWith(inputs);
                     if (clip.IsMarkerClip) live.UnionWith(output.Parameters);
                 }
@@ -304,16 +329,23 @@ namespace Noname.AvatarTools.Analysis
                     // branch only adds its own controls and restores them on
                     // return; no retained dependency summary owns this scratch.
                     bool addedX = false, addedY = false;
+                    bool valueX = false, valueY = false;
                     List<string> addedWeights = null;
+                    List<string> valueWeights = null;
                     if (tree.BlendType != BlendTreeType.Direct)
                     {
                         addedX = inputs.Add(tree.BlendParameter);
+                        valueX = values.Add(tree.BlendParameter);
                         // Simple1D retains a serialized Y name, but Unity does not read it.
-                        if (tree.BlendType != BlendTreeType.Simple1D) addedY = inputs.Add(tree.BlendParameterY);
+                        if (tree.BlendType != BlendTreeType.Simple1D)
+                        { addedY = inputs.Add(tree.BlendParameterY); valueY = values.Add(tree.BlendParameterY); }
                     }
                     else if (tree.NormalizedBlendValues)
                         foreach (var child in tree.Children)
+                        {
                             if (inputs.Add(child.DirectBlendParameter)) (addedWeights ??= new()).Add(child.DirectBlendParameter);
+                            if (values.Add(child.DirectBlendParameter)) (valueWeights ??= new()).Add(child.DirectBlendParameter);
+                        }
                     // Tree weights also influence effective clip duration, and therefore exit times
                     // and normalized transition durations, even when the sampled values are unused.
                     if (!forExpressions && facts.HasDuration(tree))
@@ -330,15 +362,23 @@ namespace Noname.AvatarTools.Analysis
                         foreach (var child in tree.Children)
                         {
                             bool added = tree.BlendType == BlendTreeType.Direct && inputs.Add(child.DirectBlendParameter);
-                            try { Visit(child.Motion, inputs, stack); }
-                            finally { if (added) inputs.Remove(child.DirectBlendParameter); }
+                            bool addedValue = tree.BlendType == BlendTreeType.Direct && values.Add(child.DirectBlendParameter);
+                            try { Visit(child.Motion, inputs, values, stack); }
+                            finally
+                            {
+                                if (added) inputs.Remove(child.DirectBlendParameter);
+                                if (addedValue) values.Remove(child.DirectBlendParameter);
+                            }
                         }
                     }
                     finally
                     {
                         if (addedX) inputs.Remove(tree.BlendParameter);
                         if (addedY) inputs.Remove(tree.BlendParameterY);
+                        if (valueX) values.Remove(tree.BlendParameter);
+                        if (valueY) values.Remove(tree.BlendParameterY);
                         if (addedWeights != null) foreach (string weight in addedWeights) inputs.Remove(weight);
+                        if (valueWeights != null) foreach (string weight in valueWeights) values.Remove(weight);
                     }
                 }
                 stack.Remove(motion);
@@ -423,6 +463,7 @@ namespace Noname.AvatarTools.Analysis
             {
                 var motionStack = new HashSet<VirtualMotion>();
                 var motionControls = new HashSet<string>(StringComparer.Ordinal);
+                var motionValues = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var node in nodes)
                 {
                     if (!(node is VirtualState state) || !StateActive(state)) continue;
@@ -430,7 +471,9 @@ namespace Noname.AvatarTools.Analysis
                     if (!forExpressions) live.UnionWith(new[] { state.TimeParameter, state.SpeedParameter, state.CycleOffsetParameter, state.MirrorParameter });
                     motionControls.Clear();
                     if (stateInputs.TryGetValue(state, out var inputs)) motionControls.UnionWith(inputs);
-                    Visit(state.Motion, motionControls, motionStack);
+                    motionValues.Clear();
+                    motionValues.UnionWith(new[] { state.TimeParameter, state.SpeedParameter, state.CycleOffsetParameter, state.MirrorParameter });
+                    Visit(state.Motion, motionControls, motionValues, motionStack);
                 }
             }
             var behaviours = behaviourInputs.Keys;
@@ -457,11 +500,12 @@ namespace Noname.AvatarTools.Analysis
                                 // Their execution is observable even when the destination is unused.
                                 if (operation.type == VRC_AvatarParameterDriver.ChangeType.Random) live.UnionWith(controls);
                             }
-                            if (ordered != null) inputs.UnionWith(ordered[index]);
+                            var values = ValueInputs(operation.name);
+                            if (ordered != null) { inputs.UnionWith(ordered[index]); values.UnionWith(ordered[index]); }
                             else
                             {
-                                if (operation.type == VRC_AvatarParameterDriver.ChangeType.Copy) inputs.Add(operation.source);
-                                if (operation.type == VRC_AvatarParameterDriver.ChangeType.Add) inputs.Add(operation.name);
+                                if (operation.type == VRC_AvatarParameterDriver.ChangeType.Copy) { inputs.Add(operation.source); values.Add(operation.source); }
+                                if (operation.type == VRC_AvatarParameterDriver.ChangeType.Add) { inputs.Add(operation.name); values.Add(operation.name); }
                             }
                             if (operation.type == VRC_AvatarParameterDriver.ChangeType.Random && operation.preventRepeats)
                             {
@@ -486,6 +530,8 @@ namespace Noname.AvatarTools.Analysis
                         {
                             if (!dependencies.TryGetValue(name, out var readers)) dependencies.Add(name, readers = new());
                             readers.UnionWith(inputs);
+                            if (control.type == VRC_AnimatorFaceTrackingBlendshapesSet.SourceType.Parameter && !string.IsNullOrEmpty(control.sourceParameter))
+                                ValueInputs(name).Add(control.sourceParameter);
                         }
                     }
                 }
@@ -503,7 +549,7 @@ namespace Noname.AvatarTools.Analysis
             }
             return new AnimatorParameterDependencies
             {
-                ObservableInputs = live, dependencies = dependencies, declarations = declarations, motionInputs = motionInputs,
+                ObservableInputs = live, dependencies = dependencies, valueDependencies = valueDependencies, declarations = declarations, motionInputs = motionInputs,
                 activeBehaviours = new(behaviourInputs.Keys.Where(b => instance == null || instance.Executes(b))),
                 Clips = nodes.OfType<VirtualClip>().ToArray()
             };

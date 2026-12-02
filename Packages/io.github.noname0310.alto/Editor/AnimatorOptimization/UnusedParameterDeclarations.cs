@@ -22,17 +22,53 @@ namespace Noname.AvatarTools.AnimatorOptimization
             // Events and opaque motion assets may access Animator parameters by name.
             if (clips.Any(c => MotionAnalysis.Source(c) == null || MotionAnalysis.Source(c).events.Length != 0)) return;
             var names = new HashSet<string>(controllers.SelectMany(c => c.Parameters.Keys), StringComparer.Ordinal);
-            var used = new HashSet<string>(AvatarParameterInputs.ExternalNames(avatar), StringComparer.Ordinal);
-            used.UnionWith(AnimatorReachability.BuiltIns);
-            used.UnionWith(preservedParameters ?? Array.Empty<string>());
-            used.UnionWith(names.Where(n => external.IsRead(n) || external.IsWritten(n)));
-            // SDK proxy motions are opaque, but do not make unrelated controllers opaque.
-            // Keep their controller's entire interface (also in other controllers sharing
-            // those names), in addition to the built-in and explicit binding roots below.
-            foreach (var controller in controllers.Where(c => c.AllReachableNodes().OfType<VirtualClip>().Any(m => m.IsMarkerClip)))
-                used.UnionWith(controller.Parameters.Keys);
-            used.UnionWith(ExpressionMenuOptimizer.Menus(avatar.GetComponent<VRCAvatarDescriptor>()?.expressionsMenu)
+            var externalNames = new HashSet<string>(AvatarParameterInputs.ExternalNames(avatar), StringComparer.Ordinal);
+            externalNames.UnionWith(AnimatorReachability.BuiltIns);
+            externalNames.UnionWith(preservedParameters ?? Array.Empty<string>());
+            externalNames.UnionWith(names.Where(n => external.IsRead(n) || external.IsWritten(n)));
+            externalNames.UnionWith(ExpressionMenuOptimizer.Menus(avatar.GetComponent<VRCAvatarDescriptor>()?.expressionsMenu)
                 .SelectMany(m => m.controls ?? new()).SelectMany(ExpressionMenuOptimizer.Parameters));
+            var local = controllers.ToDictionary(c => c, c => References(c, names));
+            var used = new HashSet<string>(local.Values.SelectMany(s => s), StringComparer.Ordinal);
+            var declaredConsumers = new HashSet<string>(controllers.SelectMany(c => c.Parameters.Keys.Where(local[c].Contains)), StringComparer.Ordinal);
+            var defaults = new Dictionary<string, AnimatorControllerParameter>(StringComparer.Ordinal);
+            var conflicting = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var declaration in controllers.SelectMany(c => c.Parameters.Values))
+            {
+                if (!defaults.TryGetValue(declaration.name, out var previous)) defaults.Add(declaration.name, declaration);
+                else if (!SameDefault(previous, declaration)) conflicting.Add(declaration.name);
+            }
+            foreach (var controller in controllers)
+                foreach (var declaration in controller.Parameters.Values.ToArray())
+                {
+                    string name = declaration.name;
+                    if (externalNames.Contains(name) || local[controller].Contains(name)) continue;
+                    // A surviving consumer retains its own declaration. Removing an unused
+                    // duplicate cannot change shared initialization when every declared
+                    // type and initial value agrees. Conflicting defaults remain in place.
+                    if (used.Contains(name) && (!declaredConsumers.Contains(name) || conflicting.Contains(name) ||
+                        declaration.type == AnimatorControllerParameterType.Trigger)) continue;
+                    controller.Parameters = controller.Parameters.Remove(name);
+                    report.ParameterDeclarations++;
+                }
+        }
+
+        private static bool SameDefault(AnimatorControllerParameter a, AnimatorControllerParameter b) => a.type == b.type && (a.type switch
+        {
+            AnimatorControllerParameterType.Float => BitConverter.SingleToInt32Bits(a.defaultFloat) == BitConverter.SingleToInt32Bits(b.defaultFloat),
+            AnimatorControllerParameterType.Int => a.defaultInt == b.defaultInt,
+            AnimatorControllerParameterType.Bool => a.defaultBool == b.defaultBool,
+            _ => false
+        });
+
+        private static HashSet<string> References(VirtualAnimatorController controller, ISet<string> names)
+        {
+            var nodes = controller.AllReachableNodes().ToArray();
+            var clips = nodes.OfType<VirtualClip>().ToArray();
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            // Keep opaque motions' complete local interface. Their presence does not
+            // make an unused, identical declaration in another controller observable.
+            if (clips.Any(c => c.IsMarkerClip)) used.UnionWith(controller.Parameters.Keys);
             foreach (var transition in nodes.OfType<VirtualTransitionBase>())
                 used.UnionWith(transition.Conditions.Select(c => c.parameter));
             foreach (var state in nodes.OfType<VirtualState>())
@@ -59,14 +95,7 @@ namespace Noname.AvatarTools.AnimatorOptimization
                     if (property.propertyType == SerializedPropertyType.String && names.Contains(property.stringValue))
                         used.Add(property.stringValue);
             }
-            // Retain a name in every controller if any controller uses it: a declaration's
-            // default value can initialize a parameter shared across playable layers.
-            foreach (var controller in controllers)
-                foreach (string name in controller.Parameters.Keys.Where(n => !used.Contains(n)).ToArray())
-                {
-                    controller.Parameters = controller.Parameters.Remove(name);
-                    report.ParameterDeclarations++;
-                }
+            return used;
         }
     }
 }

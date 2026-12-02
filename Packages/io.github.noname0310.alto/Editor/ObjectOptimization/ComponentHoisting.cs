@@ -145,7 +145,9 @@ namespace Noname.AvatarTools.ObjectOptimization
                 }
                 if ((source is VRCPhysBone || source is VRCPhysBoneCollider) && context.GetState<PhysBoneOptimizationState>().Scope != null &&
                     PhysBoneOptimizationPass.Protected(context.GetState<PhysBoneOptimizationState>(), source, settings)) continue;
-                if (source is Collider && frame.GetComponent<Rigidbody>() != null) continue;
+                if (source is Collider && (frame.GetComponent<Rigidbody>() != null ||
+                    StationDependencies.IsStation(frame.GetComponent<VRC.SDK3.Avatars.Components.VRCStation>()) ||
+                    StationDependencies.IsStation(parent.GetComponent<VRC.SDK3.Avatars.Components.VRCStation>()))) continue;
                 var uses = group.SelectMany(animations.ForObject).Distinct().ToArray();
                 if (uses.Any(u => !u.Complete || u.Immutable || u.Targets.Length != 1 || u.Objects().Count() != 1 ||
                     u.Roots.Length != 1 || u.Roots[0] != avatar.transform)) continue;

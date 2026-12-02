@@ -5,6 +5,7 @@ using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.Analysis;
 using UnityEditor;
 using UnityEditor.Animations;
+using UnityEngine;
 using VRC.SDK3.Avatars.Components;
 using VRC.SDKBase;
 
@@ -17,7 +18,7 @@ namespace Noname.AvatarTools.AnimatorOptimization
     {
         internal static void Apply(VirtualAnimatorController[] controllers, AnimatorOptimizationReport report,
             Func<VirtualClip, EditorCurveBinding, bool> observable,
-            IDictionary<object, VirtualAnimatorController> entries)
+            IDictionary<object, VirtualAnimatorController> entries, AnimatorReachability analysis = null)
         {
             if (observable == null) return;
             var ownersToInspect = entries?.Values.Distinct().ToArray() ?? controllers;
@@ -26,11 +27,14 @@ namespace Noname.AvatarTools.AnimatorOptimization
                 .OfType<VRC_AnimatorLayerControl>().Distinct().ToArray());
             var controls = byController.Values.SelectMany(c => c).ToArray();
             if (controls.Length != 0 && entries == null) return;
+            bool knownEffects = analysis != null && analysis.FallbackReason == null &&
+                UnreachableBindingCoverage.HasKnownBehaviourEffects(ownersToInspect);
             foreach (var controller in controllers)
             {
                 var layers = controller.Layers.ToArray();
                 var remove = new HashSet<VirtualLayer>();
-                var keep = new HashSet<int>(layers.Where(l => l.SyncedLayerIndex >= 0).Select(l => l.SyncedLayerIndex));
+                var synced = new HashSet<int>(layers.Where(l => l.SyncedLayerIndex >= 0).Select(l => l.SyncedLayerIndex));
+                var keep = new HashSet<int>(synced);
                 int prefix = 0; // Unity gives the first layer special weight semantics.
                 if (controls.Length != 0)
                 {
@@ -51,8 +55,14 @@ namespace Noname.AvatarTools.AnimatorOptimization
                 for (int i = 1; i < layers.Length; i++)
                 {
                     var layer = layers[i];
-                    if (i <= prefix || keep.Contains(layer.VirtualLayerIndex) || layer.SyncedLayerIndex >= 0 || layer.AvatarMask != null ||
+                    if (i <= prefix || synced.Contains(layer.VirtualLayerIndex) || layer.SyncedLayerIndex >= 0 || layer.IKPass ||
                         layer.BlendingMode != AnimatorLayerBlendingMode.Override || layer.StateMachine == null) continue;
+                    if (knownEffects && PermanentlyZero(controller, layer, entries, byController, analysis))
+                    {
+                        remove.Add(layer);
+                        continue;
+                    }
+                    if (keep.Contains(layer.VirtualLayerIndex) || layer.AvatarMask != null) continue;
                     var nodes = layer.AllReachableNodes().ToArray();
                     var states = nodes.OfType<VirtualState>().ToArray();
                     if (states.Length != 1 || states[0] != layer.StateMachine.DefaultState ||
@@ -73,6 +83,56 @@ namespace Noname.AvatarTools.AnimatorOptimization
                 controller.RemoveLayers(remove.Contains);
                 report.Layers += layers.Length - controller.Layers.Count();
             }
+        }
+
+        private static bool PermanentlyZero(VirtualAnimatorController controller, VirtualLayer layer,
+            IDictionary<object, VirtualAnimatorController> entries,
+            IDictionary<VirtualAnimatorController, VRC_AnimatorLayerControl[]> controls, AnimatorReachability analysis)
+        {
+            if (layer.DefaultWeight != 0) return false;
+            var nodes = layer.AllReachableNodes().ToArray();
+            var states = nodes.OfType<VirtualState>().ToArray();
+            var machines = nodes.OfType<VirtualStateMachine>().ToArray();
+            if (layer.StateMachine.DefaultState == null || !analysis.IsReachable(layer.StateMachine.DefaultState)) return false;
+            var owned = new HashSet<StateMachineBehaviour>(states.SelectMany(s => s.Behaviours)
+                .Concat(machines.SelectMany(m => m.Behaviours)));
+            if (controller.Layers.Where(l => l != layer).SelectMany(l => l.AllReachableNodes())
+                .SelectMany(n => n is VirtualState s ? s.Behaviours : n is VirtualStateMachine m ? m.Behaviours :
+                    Enumerable.Empty<StateMachineBehaviour>()).Any(owned.Contains)) return false;
+            var owners = entries?.Where(e => e.Value == controller).Select(e => e.Key).ToArray() ?? Array.Empty<object>();
+            // A self-control is removed together with its layer. Keep every externally
+            // addressed target, including unreachable references, so no surviving index
+            // can accidentally address another layer after committing the controller.
+            bool IsSelf(VRC_AnimatorLayerControl control) => owners.Length == 1 &&
+                owners[0] is VRCAvatarDescriptor.AnimLayerType type && control.playable.ToString() == type.ToString() &&
+                control.layer == layer.VirtualLayerIndex;
+            foreach (var entry in controls)
+            foreach (var control in entry.Value)
+            {
+                if (entry.Key == controller && IsSelf(control))
+                {
+                    if (!owned.Contains(control)) return false;
+                }
+                else if (owners.Any(o => o is VRCAvatarDescriptor.AnimLayerType type && control.playable.ToString() == type.ToString()) &&
+                    control.layer == controller.Layers.TakeWhile(l => l != layer).Count()) return false;
+            }
+            bool NoEffect(StateMachineBehaviour behaviour) => behaviour != null && behaviour.GetType() == typeof(VRCAnimatorLayerControl) &&
+                IsSelf((VRC_AnimatorLayerControl)behaviour) && ((VRC_AnimatorLayerControl)behaviour).goalWeight == 0 &&
+                MotionAnalysis.Finite(((VRC_AnimatorLayerControl)behaviour).blendDuration) &&
+                ((VRC_AnimatorLayerControl)behaviour).blendDuration >= 0;
+            // Zero pose weight does not disable Parameter Drivers or other SDK effects.
+            // Reachability applies to callbacks; pose/default-write coverage is discarded
+            // only because no execution can ever give this layer a nonzero weight.
+            if (states.Where(analysis.IsReachable).Any(s => s.Behaviours.Any(b => !NoEffect(b))) ||
+                machines.Where(analysis.IsReachable).Any(m => m.Behaviours.Any(b => !NoEffect(b)))) return false;
+            foreach (var clip in nodes.OfType<VirtualClip>())
+            {
+                var source = MotionAnalysis.Source(clip);
+                if (clip.IsMarkerClip || clip.Legacy || clip.AdditiveReferencePoseClip != null || source == null ||
+                    source.humanMotion || source.events.Length != 0 ||
+                    clip.GetFloatCurveBindings().Concat(clip.GetObjectCurveBindings()).Any(b => b.type == typeof(Animator))) return false;
+            }
+            return true;
         }
     }
 }

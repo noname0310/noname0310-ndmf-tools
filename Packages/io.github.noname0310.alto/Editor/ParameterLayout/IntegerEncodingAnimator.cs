@@ -29,7 +29,9 @@ namespace Noname.AvatarTools.ParameterLayout
             // Drivers write logical Ints only remotely and bits only locally. Saved restoration
             // therefore reads the original local Int; generated wire bits are never Saved.
             var layer = controller.AddLayer(new LayerPriority(int.MaxValue), "ALTO Int: " + encoding.Name);
-            layer.DefaultWeight = 1;
+            // This state machine transports parameters; it must not participate
+            // in pose/default blending in the surrounding controller.
+            layer.DefaultWeight = 0;
             var machine = layer.StateMachine = VirtualStateMachine.Create(clone, layer.Name);
             var idle = machine.AddState("Initialize"); idle.WriteDefaultValues = writeDefaults;
             machine.DefaultState = idle;

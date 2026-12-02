@@ -18,7 +18,7 @@ namespace Noname.AvatarTools
         [Tooltip("After SDK generators finish, remove internal Animator parameter declarations with no remaining references in any controller. Expression parameters, menu controls, platform inputs, sensors and explicitly preserved names remain intact.")]
         public bool RemoveUnusedParameterDeclarations = true;
 
-        [Tooltip("Remove unused internal calculations and collapse state machines with no observable output. After SDK generation, remove missing-target bindings and proven empty override layers while preserving timing, layer controls, network outputs, behaviours and implicit Write Defaults effects.")]
+        [Tooltip("Remove unused internal calculations and collapse state machines with no observable output. After SDK generation, fold proven constant Parameter Driver copies, remove missing-target bindings and proven empty override layers while preserving timing, layer controls, network outputs, behaviours and implicit Write Defaults effects.")]
         public bool SimplifyUnusedStateLogic = true;
 
         [Tooltip("Simplify constant-weight Blend Trees and 1D trees whose branches use the same constant clip, without changing binding coverage or observable timing.")]

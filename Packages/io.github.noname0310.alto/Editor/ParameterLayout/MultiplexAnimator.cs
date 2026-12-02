@@ -37,7 +37,10 @@ namespace Noname.AvatarTools.ParameterLayout
             var timer = VirtualClip.Create("Multiplex timer (no pose output)");
             timer.SetFloatCurve(EditorCurveBinding.FloatCurve("", typeof(Animator), clock), AnimationCurve.Constant(0, 1, 0));
             var layer = controller.AddLayer(new LayerPriority(int.MaxValue), "ALTO Time Multiplexing");
-            layer.DefaultWeight = 1;
+            // Drivers and transition clocks run independently of pose weight.
+            // A weighted WD-Off transport can prevent an unrelated WD-On Direct
+            // Blend Tree from restoring defaults when all its weights reach zero.
+            layer.DefaultWeight = 0;
             var machine = layer.StateMachine = VirtualStateMachine.Create(clone, layer.Name);
             VirtualState State(string name) { var state = machine.AddState(name, timer); state.WriteDefaultValues = writeDefaults; return state; }
             var entry = State("Mux Initialize"); machine.DefaultState = entry;

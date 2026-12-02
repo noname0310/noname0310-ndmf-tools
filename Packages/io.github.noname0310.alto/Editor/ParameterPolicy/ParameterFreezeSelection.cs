@@ -106,7 +106,8 @@ namespace Noname.AvatarTools.ParameterPolicy
             // Expression Parameters remain external inputs even when an Animator also
             // writes them: menus, networking and OSC can change their values. This is
             // an explicit behavior-changing policy, not a proof that they are constant.
-            // Resolve expands Preserve through the computations supplying those values.
+            // Resolve preserves value sources and internal computations, while
+            // allowing automatic specialization of other external control inputs.
             // Internal-only calculations are not candidates unless a direct input exposes them.
 
             var declared = new HashSet<string>(controllers.SelectMany(c => c.Parameters.Keys), StringComparer.Ordinal);

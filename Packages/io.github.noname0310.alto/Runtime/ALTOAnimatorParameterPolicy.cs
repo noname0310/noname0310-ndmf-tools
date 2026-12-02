@@ -61,7 +61,7 @@ namespace Noname.AvatarTools
         [Tooltip("Higher values are compressed later in Compression's External mode. Ignored in Avatar-Driven mode, where listed external inputs remain protected.")]
         [Min(1)] public int CompressionPriority = 100;
 
-        [Tooltip("By default, freeze unpreserved inputs using this component's Preserve selection only. Respect Compression External Inputs also preserves the Compression Keep list. Selected Parameters freezes only explicitly listed inputs.")]
+        [Tooltip("By default, freeze unpreserved external controls, including feature toggles gating preserved outputs. Value sources and internal calculations remain preserved. Respect Compression External Inputs also preserves the Compression Keep list. Selected Parameters freezes only explicitly listed inputs and protects all Preserve dependencies.")]
         public AnimatorParameterFreezeMode FreezeMode = AnimatorParameterFreezeMode.AllExternalInputsExceptPreserved;
 
         [Tooltip("Disconnect selected Animator inputs from menus, networking, Contacts, PhysBones, Drivers and parameter curves. Preservation takes priority: conflicting settings stop the build.")]

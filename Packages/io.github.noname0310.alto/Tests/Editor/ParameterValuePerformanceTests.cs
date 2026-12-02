@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using Noname.AvatarTools.Analysis;
-// The pre-optimization implementation is retained as a differential oracle.
+// Keep an allocation-heavy reference implementation for differential testing,
+// with the same native storage contract as the optimized abstract domain.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -54,6 +55,15 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 if (Min == 0 && Max == 0) return Constant(0);
                 if (Min > 0 || Max < 0) return Constant(1);
                 return Constant(0).Union(Constant(1));
+            }
+            if (type == AnimatorControllerParameterType.Float)
+            {
+                // Model Single storage independently of the optimized conversion's
+                // identity fast path and incremental finite-domain union.
+                if (values == null) return Range((float)Min, (float)Max);
+                var rounded = values.Select(value => (double)(float)value).Distinct().OrderBy(value => value).ToArray();
+                if (rounded.Any(value => double.IsNaN(value) || double.IsInfinity(value))) return Unknown;
+                return new(rounded[0], rounded[rounded.Length - 1], rounded);
             }
             if (type != AnimatorControllerParameterType.Int) return this;
             if (Min < int.MinValue || Max > int.MaxValue) return Unknown;
@@ -126,14 +136,63 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
     public sealed partial class BlendShapeOptimizationTests
     {
+        [TestCase(-2147483649d, -2147483648d)]
+        [TestCase(2147483647d, 2147483648d)]
+        [TestCase(16777217d, 16777216d)]
+        [TestCase(16777219d, 16777220d)]
+        [TestCase(-16777217d, -16777216d)]
+        [TestCase(-16777219d, -16777220d)]
+        [TestCase(0.1d, 0.10000000149011612d)]
+        public void ParameterValueFloatStorageRoundsConstants(double source, double expected)
+        {
+            var actual = ParameterValues.Constant(source).ConvertTo(AnimatorControllerParameterType.Float);
+            var reference = ReferenceParameterValues.Constant(source).ConvertTo(AnimatorControllerParameterType.Float);
+            Assert.That(actual.Min, Is.EqualTo(expected));
+            Assert.That(actual.Max, Is.EqualTo(expected));
+            Assert.That(reference.Min, Is.EqualTo(expected));
+            Assert.That(reference.Max, Is.EqualTo(expected));
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ParameterValueFloatStorageCollapsesRoundedDomains(bool interval)
+        {
+            var actual = interval ? ParameterValues.Range(16777216, 16777217) :
+                ParameterValues.Constant(16777216).Union(ParameterValues.Constant(16777217));
+            var reference = interval ? ReferenceParameterValues.Range(16777216, 16777217) :
+                ReferenceParameterValues.Constant(16777216).Union(ReferenceParameterValues.Constant(16777217));
+            Assert.That(actual.ConvertTo(AnimatorControllerParameterType.Float).Same(ParameterValues.Constant(16777216)), Is.True);
+            Assert.That(reference.ConvertTo(AnimatorControllerParameterType.Float).Same(ReferenceParameterValues.Constant(16777216)), Is.True);
+        }
+
         [Test]
-        public void ParameterValueAllocationOptimizationsPreserveAbstractDomain()
+        public void ParameterValueFloatStorageRoundsBothIntervalEndpoints()
+        {
+            var actual = ParameterValues.Range(16777217, 16777219).ConvertTo(AnimatorControllerParameterType.Float);
+            var reference = ReferenceParameterValues.Range(16777217, 16777219).ConvertTo(AnimatorControllerParameterType.Float);
+            Assert.That(actual.Min, Is.EqualTo(16777216d));
+            Assert.That(actual.Max, Is.EqualTo(16777220d));
+            Assert.That(reference.Min, Is.EqualTo(16777216d));
+            Assert.That(reference.Max, Is.EqualTo(16777220d));
+        }
+
+        [TestCase(double.MinValue)] [TestCase(double.MaxValue)]
+        public void ParameterValueFloatStorageTreatsOverflowAsUnknown(double source)
+        {
+            Assert.That(ParameterValues.Constant(source).ConvertTo(AnimatorControllerParameterType.Float).Same(ParameterValues.Unknown), Is.True);
+            Assert.That(ReferenceParameterValues.Constant(source).ConvertTo(AnimatorControllerParameterType.Float).Same(ReferenceParameterValues.Unknown), Is.True);
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ParameterValueAllocationOptimizationsPreserveAbstractDomain(bool includeRoundingBoundaries)
         {
             var actualField = typeof(ParameterValues).GetField("values", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var expectedField = typeof(ReferenceParameterValues).GetField("values", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var random = new System.Random(4927);
             double[] seeds = { -0.0, 0, 1, -1, 2, 0.25, -0.5, 3.75, -8.25, 20, double.NaN, double.PositiveInfinity,
                 double.NegativeInfinity, int.MaxValue + 1d, int.MinValue - 1d };
+            if (includeRoundingBoundaries)
+                seeds = seeds.Concat(new[] { 16777216d, 16777217d, 16777219d, -16777217d, -16777219d, 0.1d,
+                    double.MinValue, double.MaxValue }).ToArray();
             for (int scenario = 0; scenario < 1500; scenario++)
             {
                 double seed = seeds[random.Next(seeds.Length)];
@@ -143,22 +202,26 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 {
                     double a = random.Next(3) == 0 ? seeds[random.Next(seeds.Length)] : random.Next(-12, 13) * 0.25;
                     double b = random.Next(-12, 13) * 0.25;
-                    switch (random.Next(4))
+                    int operation = random.Next(4);
+                    AnimatorControllerParameterType? conversion = null;
+                    switch (operation)
                     {
                         case 0:
                         case 1: actual = actual.Union(ParameterValues.Constant(a)); expected = expected.Union(ReferenceParameterValues.Constant(a)); break;
                         case 2: actual = actual.Union(ParameterValues.Range(a, b)); expected = expected.Union(ReferenceParameterValues.Range(a, b)); break;
                         default:
                             var type = new[] { AnimatorControllerParameterType.Float, AnimatorControllerParameterType.Int, AnimatorControllerParameterType.Bool, AnimatorControllerParameterType.Trigger }[random.Next(4)];
+                            conversion = type;
                             actual = actual.ConvertTo(type); expected = expected.ConvertTo(type); break;
                     }
-                    Assert.That(actual.Min, Is.EqualTo(expected.Min));
-                    Assert.That(actual.Max, Is.EqualTo(expected.Max));
-                    Assert.That((double[])actualField.GetValue(actual), Is.EqualTo((double[])expectedField.GetValue(expected)));
+                    string location = $"Scenario {scenario}, step {step}, seed {seed:R}, operation {operation}, conversion {conversion}, operands {a:R}, {b:R}";
+                    Assert.That(actual.Min, Is.EqualTo(expected.Min), location);
+                    Assert.That(actual.Max, Is.EqualTo(expected.Max), location);
+                    Assert.That((double[])actualField.GetValue(actual), Is.EqualTo((double[])expectedField.GetValue(expected)), location);
                     var conditions = new AnimatorCondition[random.Next(5)];
                     for (int i = 0; i < conditions.Length; i++)
                         conditions[i] = new AnimatorCondition { parameter = "value", mode = (AnimatorConditionMode)random.Next(9), threshold = (float)seeds[random.Next(seeds.Length)] };
-                    Assert.That(actual.CanSatisfy(conditions), Is.EqualTo(expected.CanSatisfy(conditions)));
+                    Assert.That(actual.CanSatisfy(conditions), Is.EqualTo(expected.CanSatisfy(conditions)), location);
                 }
             }
             Assert.That(ParameterValues.Constant(-0.0).TryGetConstant(out float negativeZero), Is.True);

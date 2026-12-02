@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Noname.AvatarTools.ParameterPolicy;
 using Noname.AvatarTools.Analysis;
+using Noname.AvatarTools.Build;
 using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using NUnit.Framework;
@@ -261,6 +262,65 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(constants.Keys, Is.EquivalentTo(new[] { "OtherInput", "OtherOutput" }));
             Assert.That(constants["OtherOutput"].Value, Is.EqualTo(0.25f));
             Assert.That(EditorJsonUtility.ToJson(source), Is.EqualTo(before));
+        }
+
+        [TestCase(AnimatorParameterFreezeMode.AllExternalInputsExceptPreserved, false)]
+        [TestCase(AnimatorParameterFreezeMode.AllExternalInputsExceptPreserved, true)]
+        [TestCase(AnimatorParameterFreezeMode.RespectCompressionExternalInputs, false)]
+        [TestCase(AnimatorParameterFreezeMode.RespectCompressionExternalInputs, true)]
+        public void AutomaticFreezeSpecializesExternalFeatureControlsOfPreservedOutputs(AnimatorParameterFreezeMode mode, bool explicitValue)
+        {
+            var names = new[] { "TrackingInput", "TrackingOutput", "FeatureToggle", "InternalClock" };
+            var descriptor = FreezeExpressions(names.Take(3).Select(name => new VRCExpressionParameters.Parameter
+                { name = name, valueType = VRCExpressionParameters.ValueType.Float, defaultValue = 0, networkSynced = true }).ToArray());
+            var source = Controller(Clip(), Clip());
+            foreach (var name in names) source.AddParameter(name, AnimatorControllerParameterType.Float);
+            var states = source.layers[0].stateMachine.states;
+            Driver(states[0].state, "TrackingOutput", 0, VRC_AvatarParameterDriver.ChangeType.Copy, "TrackingInput");
+            Driver(states[1].state, "TrackingOutput", 0);
+            Edge(states[0].state, states[1].state, "FeatureToggle", .5f, AnimatorConditionMode.Greater);
+            Edge(states[1].state, states[0].state, "FeatureToggle", .5f, AnimatorConditionMode.Less);
+            descriptor.customizeAnimationLayers = true;
+            descriptor.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer
+                { type = VRCAvatarDescriptor.AnimLayerType.FX, isDefault = false, animatorController = source } };
+            descriptor.specialAnimationLayers = Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>();
+            var policy = Policy(); policy.FreezeMode = mode; policy.PreserveParameters.Names.Add("TrackingOutput");
+            if (explicitValue) policy.FreezeParameters.Add(new AnimatorParameterConstant { Name = "FeatureToggle", Value = 0 });
+            var context = new BuildContext(root, null); ParameterPolicyPass.Capture(context); ParameterFreezePass.Apply(context);
+            Assert.DoesNotThrow(() => ParameterFreezePass.Apply(context), "A rewritten constant must not become a preserved input again.");
+            var state = context.GetState<ParameterPolicyState>();
+            Assert.That(state.Constants.Keys, Is.EquivalentTo(new[] { "FeatureToggle" }));
+            Assert.That(state.Constants["FeatureToggle"].Value, Is.Zero);
+            Assert.That(context.GetState<OptimizationBuildReport>().PreservedParameters, Has.Member("TrackingInput"));
+            Assert.That(context.GetState<OptimizationBuildReport>().PreservedParameters, Has.No.Member("FeatureToggle"));
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void InputPolicyKeepsExplicitControlsAndInternalControlCalculations(bool explicitPreserve)
+        {
+            var fixture = ReachabilityFixture(); fixture.controller.AddParameter("Output", AnimatorControllerParameterType.Float);
+            Edge(fixture.idle, fixture.face, "Mode"); Driver(fixture.face, "Output", 1);
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.controller);
+            var graph = AnimatorParameterDependencies.Collect(root, new[] { controller });
+            var roots = explicitPreserve ? new[] { "Output", "Mode" } : new[] { "Output" };
+            var candidates = explicitPreserve ? new HashSet<string> { "Mode" } : new HashSet<string>();
+            Assert.That(graph.ExpandForInputPolicy(roots, candidates), Has.Member("Mode"));
+            Assert.That(graph.Expand(new[] { "Output" }), Has.Member("Mode"), "Ordinary liveness must retain full control dependencies.");
+        }
+
+        [Test]
+        public void InputPolicyPreservesValueSourcesOfInternalControlCalculations()
+        {
+            var fixture = ReachabilityFixture();
+            fixture.controller.AddParameter("Output", AnimatorControllerParameterType.Float);
+            fixture.controller.AddParameter("ExternalInput", AnimatorControllerParameterType.Float);
+            Edge(fixture.idle, fixture.face, "Mode");
+            Driver(fixture.face, "Output", 1);
+            Driver(fixture.idle, "Mode", 0, VRC_AvatarParameterDriver.ChangeType.Copy, "ExternalInput");
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.controller);
+            var graph = AnimatorParameterDependencies.Collect(root, new[] { controller });
+            Assert.That(graph.ExpandForInputPolicy(new[] { "Output" }, new HashSet<string> { "ExternalInput" }),
+                Is.SupersetOf(new[] { "Output", "Mode", "ExternalInput" }));
         }
 
         [TestCase("GestureLeft", AnimatorControllerParameterType.Int)]

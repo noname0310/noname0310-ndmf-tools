@@ -60,6 +60,33 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             return result;
         }
 
+        [TestCase(false)] [TestCase(true)]
+        public void SdkFrozenInputCleanupRemovesOnlyUnconsumedLocalLogicalDeclarations(bool stillSynced)
+        {
+            Mesh("a");
+            var context = FreezeSdkBuild(TreeController(("Input", StaticCurve(Binding("a"), 100))));
+            root.AddComponent<ALTOTraceAndOptimizeExpressions>();
+            ExpressionOptimizationPass.Capture(context);
+            ExpressionOptimizationPass.Apply(context);
+            var descriptor = root.GetComponent<VRCAvatarDescriptor>();
+            var original = descriptor.expressionParameters;
+            var compressed = Track(UnityEngine.Object.Instantiate(original));
+            compressed.parameters[0].networkSynced = stillSynced;
+            compressed.parameters = compressed.parameters.Concat(new[] {
+                new VRCExpressionParameters.Parameter { name = "Wire", networkSynced = true, defaultValue = 0.75f },
+                new VRCExpressionParameters.Parameter { name = "TransportLocal", networkSynced = false }
+            }).ToArray();
+            descriptor.expressionParameters = compressed;
+            var wires = compressed.parameters.Where(p => p.networkSynced).Select(JsonUtility.ToJson).ToArray();
+            FreezeSdkFinish();
+            AvatarOutputSdkFinalizer.Complete(root, o => Track(o));
+            Assert.That(descriptor.expressionParameters.parameters.Select(p => p.name),
+                Is.EqualTo(stillSynced ? new[] { "Input", "Wire", "TransportLocal" } : new[] { "Wire", "TransportLocal" }));
+            Assert.That(descriptor.expressionParameters.parameters.Where(p => p.networkSynced).Select(JsonUtility.ToJson), Is.EqualTo(wires));
+            Assert.That(original.parameters[0].networkSynced, Is.True);
+            TrackControllerAssets(FreezeSdkController());
+        }
+
         [Test]
         public void SdkFreezeSpecializesLateControllersWithoutAnExpressionsComponent()
         {

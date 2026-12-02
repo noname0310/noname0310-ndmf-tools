@@ -332,7 +332,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             foreach (bool local in new[] { false, true })
                 foreach (float input in new[] { .2f, .8f })
                 {
-                    float received = network ? input : .35f;
+                    // A private buffer has no packet writer. Injecting an arbitrary value
+                    // here creates an external input absent from the fixture's contract.
+                    float received = network ? input : fixture.source.parameters.Single(p => p.name == "Buffer").defaultFloat;
                     float expected = SampleInstanceController(fixture.source, local, input, received);
                     Assert.That(SampleInstanceController(built, local, input, received), Is.EqualTo(expected).Within(.0001f));
                     if (!local) Assert.That(expected, Is.EqualTo(received * 100).Within(.001f));

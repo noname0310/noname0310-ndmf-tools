@@ -29,12 +29,13 @@ namespace Noname.AvatarTools.AnimatorOptimization
     internal sealed class AnimatorOptimizationReport
     {
         internal int Layers, States, Transitions, ParameterCurves, DriverOperations, NativeFaceOperations, Behaviours, Branches, Trees, MergedClips, MaterialCurves, MaterialSlotCurves, InitialOutputs, StateMachines, ParameterDeclarations, MissingBindings;
-        internal int Changes => Layers + States + Transitions + ParameterCurves + DriverOperations + NativeFaceOperations + Behaviours + Branches + Trees + MergedClips + MaterialCurves + MaterialSlotCurves + StateMachines + ParameterDeclarations + MissingBindings;
+        internal int FoldedDriverOperations;
+        internal int Changes => Layers + States + Transitions + ParameterCurves + DriverOperations + FoldedDriverOperations + NativeFaceOperations + Behaviours + Branches + Trees + MergedClips + MaterialCurves + MaterialSlotCurves + StateMachines + ParameterDeclarations + MissingBindings;
         internal string Fallback;
         internal readonly AppliedProofReport ConstantOutputProofs = new();
         public override string ToString() => $"removed {States} states, {Transitions} transitions, {ParameterCurves} unused parameter curves, " +
             $"{Layers} unused layers, {ParameterDeclarations} unused parameter declarations, {DriverOperations} unused Driver operations, {NativeFaceOperations} unused native FT operations, {Behaviours} empty behaviours, {Branches} empty branches, {MissingBindings} missing-target curves; simplified {StateMachines} unused state machines and {Trees} trees; merged {MergedClips} clips; baked {MaterialCurves} material curves" +
-            $" and {MaterialSlotCurves} material-slot curves ({InitialOutputs} changed initial outputs)" +
+            $" and {MaterialSlotCurves} material-slot curves ({InitialOutputs} changed initial outputs); folded {FoldedDriverOperations} constant Driver copies" +
             (ConstantOutputProofs.HasApplications ? "; constant-output proof assumptions: " + ConstantOutputProofs : "") +
             (Fallback == null ? "" : "; conservative fallback: " + Fallback);
     }
@@ -56,13 +57,15 @@ namespace Noname.AvatarTools.AnimatorOptimization
             if (settings.StateLogic && finalParameterDeclarations)
                 MissingAnimationBindings.Apply(controllers, observableBinding, report);
             if (settings.Unreachable) PruneStates(controllers, analysis, report, finalParameterDeclarations);
+            if (settings.StateLogic && finalParameterDeclarations)
+                report.FoldedDriverOperations = DriverConstantPropagation.Apply(avatar, controllers, preservedParameters, controllerEntries);
             if (settings.UnusedParameters || settings.StateLogic) ParameterLiveness.RemoveUnusedCurves(avatar, controllers, report, preservedParameters, observableBinding,
                 removeDeadDriverOperations: settings.StateLogic || settings.MaterialOutputs && observableBinding != null,
                 followStateOutputs: settings.StateLogic, analysis: analysis, dependencyRoots: dependencyRoots, controllerEntries: controllerEntries);
             if (settings.StateLogic) UnusedStateLogic.Apply(controllers, report, observableBinding);
             RewriteTrees(controllers, analysis, settings, report, additiveControllers, observableBinding, allowNumericalDifferences);
             if (settings.StateLogic && finalParameterDeclarations)
-                UnusedLayers.Apply(controllers.Where(c => additiveControllers?.Contains(c) != true).ToArray(), report, observableBinding, controllerEntries);
+                UnusedLayers.Apply(controllers.Where(c => additiveControllers?.Contains(c) != true).ToArray(), report, observableBinding, controllerEntries, analysis);
             // Late SDK generators may still read declarations/defaults that currently have
             // no consumers. Only a caller at the final runtime boundary can close this set.
             if (settings.ParameterDeclarations && finalParameterDeclarations)

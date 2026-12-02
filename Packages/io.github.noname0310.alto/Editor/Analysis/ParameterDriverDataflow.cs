@@ -21,7 +21,7 @@ namespace Noname.AvatarTools.Analysis
             owners != null && owners.Count > 0 && owners.All(c => c.Parameters.TryGetValue(operation.name, out var p) &&
                 ValidValue(p.type, operation.value));
 
-        private static bool ValidValue(AnimatorControllerParameterType type, float value) => MotionAnalysis.Finite(value) &&
+        internal static bool ValidValue(AnimatorControllerParameterType type, float value) => MotionAnalysis.Finite(value) &&
             (type == AnimatorControllerParameterType.Float ||
              type == AnimatorControllerParameterType.Bool && (value == 0 || value == 1) ||
              type == AnimatorControllerParameterType.Int && value >= (double)int.MinValue &&
@@ -108,7 +108,7 @@ namespace Noname.AvatarTools.Analysis
             return result;
         }
 
-        private static bool Valid(Operation operation, IReadOnlyCollection<VirtualAnimatorController> owners)
+        internal static bool Valid(Operation operation, IReadOnlyCollection<VirtualAnimatorController> owners)
         {
             if (operation == null || string.IsNullOrEmpty(operation.name) ||
                 AnimatorReachability.BuiltIns.Contains(operation.name) ||

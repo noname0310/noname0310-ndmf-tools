@@ -98,13 +98,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var source = TreeController(("B", StaticCurve(ParameterBinding("A"), 1)), ("A", StaticCurve(ParameterBinding("B"), 1)));
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(source);
             var settings = new AnimatorOptimizationSettings { StateLogic = true, ParameterDeclarations = true };
-            var result = AnimatorOptimizer.Optimize(root, new[] { controller }, settings, finalParameterDeclarations: true);
+            // Curve removal keeps a missing-target duration carrier. Supply the same
+            // hierarchy observer as the build so it can prove that carrier is inert.
+            var entries = new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
+            var outputs = new Noname.AvatarTools.Expressions.ExpressionOutputUsage(root, entries, null);
+            var result = AnimatorOptimizer.Optimize(root, new[] { controller }, settings,
+                observableBinding: outputs.IsObservable, finalParameterDeclarations: true);
             Assert.That(result.ParameterCurves, Is.EqualTo(2));
             Assert.That(result.Trees, Is.EqualTo(1));
             Assert.That(result.ParameterDeclarations, Is.EqualTo(2));
             Assert.That(controller.Layers.Count(), Is.EqualTo(1));
             Assert.That(controller.Layers.First().StateMachine.DefaultState.Motion, Is.TypeOf<VirtualClip>());
-            Assert.That(AnimatorOptimizer.Optimize(root, new[] { controller }, settings, finalParameterDeclarations: true).Changes, Is.Zero);
+            Assert.That(AnimatorOptimizer.Optimize(root, new[] { controller }, settings,
+                observableBinding: outputs.IsObservable, finalParameterDeclarations: true).Changes, Is.Zero);
         }
 
         [Test]
@@ -132,9 +138,37 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var controllers = new[] { clone.Clone(normal), clone.Clone(opaque) };
             controllers[1].Layers.First().StateMachine.DefaultState.Motion = VirtualClip.FromMarker(Clip());
             var report = AnimatorOptimizer.Optimize(root, controllers, new() { ParameterDeclarations = true }, finalParameterDeclarations: true);
-            Assert.That(report.ParameterDeclarations, Is.EqualTo(1));
-            Assert.That(controllers[0].Parameters.Keys, Is.EquivalentTo(new[] { "Shared" }));
+            Assert.That(report.ParameterDeclarations, Is.EqualTo(2));
+            Assert.That(controllers[0].Parameters.Keys, Is.Empty);
             Assert.That(controllers[1].Parameters.Keys, Is.EquivalentTo(new[] { "Shared", "ProxyInput" }));
+        }
+
+        [TestCase("SameFloat", true)] [TestCase("SameInt", true)] [TestCase("SameBool", true)]
+        [TestCase("DifferentFloat", false)] [TestCase("DifferentInt", false)] [TestCase("DifferentBool", false)]
+        [TestCase("DifferentType", false)] [TestCase("NegativeZero", false)] [TestCase("Trigger", false)]
+        [TestCase("UndeclaredConsumer", false)] [TestCase("Preserved", false)]
+        public void UnusedControllerDeclarationRequiresAConsumerWithIdenticalInitialization(string reason, bool removable)
+        {
+            var unused = Controller(Clip()); var consumer = Controller(Clip(), Clip());
+            var type = reason.Contains("Int") ? AnimatorControllerParameterType.Int : reason.Contains("Bool") ?
+                AnimatorControllerParameterType.Bool : reason == "Trigger" ? AnimatorControllerParameterType.Trigger : AnimatorControllerParameterType.Float;
+            unused.AddParameter(new AnimatorControllerParameter { name = "Shared", type = type });
+            if (reason != "UndeclaredConsumer") consumer.AddParameter(new AnimatorControllerParameter {
+                name = "Shared", type = reason == "DifferentType" ? AnimatorControllerParameterType.Bool : type,
+                defaultFloat = reason == "DifferentFloat" ? 1 : reason == "NegativeZero" ? BitConverter.Int32BitsToSingle(int.MinValue) : 0,
+                defaultInt = reason == "DifferentInt" ? 1 : 0, defaultBool = reason == "DifferentBool"
+            });
+            var states = consumer.layers[0].stateMachine.states;
+            Edge(states[0].state, states[1].state, "Shared", .5f,
+                type == AnimatorControllerParameterType.Bool || type == AnimatorControllerParameterType.Trigger ? AnimatorConditionMode.If : AnimatorConditionMode.Greater);
+            var clone = new CloneContext(GenericPlatformAnimatorBindings.Instance);
+            var controllers = new[] { clone.Clone(unused), clone.Clone(consumer) };
+            var report = new AnimatorOptimizationReport();
+            UnusedParameterDeclarations.Apply(root, controllers, reason == "Preserved" ? new[] { "Shared" } : null, report);
+            Assert.That(report.ParameterDeclarations, Is.EqualTo(removable ? 1 : 0));
+            Assert.That(controllers[0].Parameters.ContainsKey("Shared"), Is.EqualTo(!removable));
+            Assert.That(controllers[1].Parameters.ContainsKey("Shared"), Is.EqualTo(reason != "UndeclaredConsumer"));
+            Assert.That(unused.parameters.Single(p => p.name == "Shared").type, Is.EqualTo(type));
         }
     }
 }

@@ -48,7 +48,7 @@ namespace Noname.AvatarTools.ObjectOptimization
                 component is VRCAvatarDescriptor || component is VRCContactReceiver || component is VRCContactSender ||
                 component is VRCPhysBone || component is VRCPhysBoneCollider || component is VRCRaycast ||
                 component is VRCHeadChop || component is VRCSpatialAudioSource || component is VRC.Core.PipelineManager ||
-                IsParentChangeDetector(component) || EditorAssemblies.Contains(AssemblyName(type)) ||
+                IsParentChangeDetector(component) || StationDependencies.IsStation(component) || EditorAssemblies.Contains(AssemblyName(type)) ||
                 type.FullName == "ONSPAudioSource" && AssemblyName(type) == "VRC.SDKBase" ||
                 // Custom subclasses outside the SDK assembly remain unsafe.
                 AssemblyName(type) == "VRC.SDK3.Dynamics.Constraint";

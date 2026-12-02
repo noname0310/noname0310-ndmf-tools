@@ -41,6 +41,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             private readonly Dictionary<string, AnimatorControllerParameterType> types;
             private readonly Dictionary<int, AnimatorState> states;
             private readonly HashSet<string> synced;
+            private readonly int layerIndex;
             private int previous;
             internal int Commits;
             internal string State;
@@ -48,7 +49,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             internal NativeMultiplexPeer(GameObject owner, AnimatorController controller, MultiplexEncoding contract, bool local)
             {
                 types = controller.parameters.ToDictionary(p => p.name, p => p.type);
-                states = controller.layers.Single().stateMachine.states.Select(s => s.state).ToDictionary(s => Animator.StringToHash(s.name));
+                layerIndex = Array.FindIndex(controller.layers, layer => layer.name == "ALTO Time Multiplexing");
+                states = controller.layers[layerIndex].stateMachine.states.Select(s => s.state).ToDictionary(s => Animator.StringToHash(s.name));
                 synced = contract.WireDeclarations().Select(p => p.name).ToHashSet();
                 graph = PlayableGraph.Create("Native multiplex peer"); graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
                 Playable = AnimatorControllerPlayable.Create(graph, controller);
@@ -75,7 +77,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             internal void Tick(float seconds)
             {
                 graph.Evaluate(seconds);
-                int state = Playable.GetCurrentAnimatorStateInfo(0).shortNameHash;
+                int state = Playable.GetCurrentAnimatorStateInfo(layerIndex).shortNameHash;
                 State = states[state].name;
                 if (state == previous) return;
                 previous = state;
@@ -91,6 +93,25 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 }
             }
             public void Dispose() => graph.Destroy();
+        }
+
+        [TestCase(5, 1)] [TestCase(20, 1)] [TestCase(90, 1)]
+        [TestCase(5, 2)] [TestCase(20, 2)] [TestCase(90, 2)]
+        public void MultiplexingNativeZeroWeightLayerStillTransfersParameters(int fps, int protocol)
+        {
+            var input = MultiplexInputs(4, 4, 8); var plan = MultiplexPlan(input, 32); plan.Protocol = protocol;
+            var controller = NativeMultiplexController(plan, input);
+            var transport = controller.layers.Single(); Assert.That(transport.defaultWeight, Is.Zero);
+            var host = Track(new AnimatorStateMachine()); var idle = Track(host.AddState("Host"));
+            idle.motion = Clip(); host.defaultState = idle;
+            controller.layers = new[] { new AnimatorControllerLayer { name = "Host", stateMachine = host, defaultWeight = 1 }, transport };
+            using var local = new NativeMultiplexPeer(PolicyChild("Local"), controller, plan, true);
+            using var remote = new NativeMultiplexPeer(PolicyChild("Remote"), controller, plan, false);
+            foreach (var parameter in input) local.Write(parameter.name, parameter.valueType == ValueType.Float ? 17f / 127 : 1);
+            for (int frame = 0; frame < fps * 60 && remote.Commits < plan.Batches * 2; frame++)
+            { local.Tick(1f / fps); DeliverMultiplexFrame(local, remote, plan); remote.Tick(1f / fps); }
+            Assert.That(remote.Commits, Is.GreaterThanOrEqualTo(plan.Batches * 2));
+            foreach (var parameter in input) Assert.That(remote.Read(parameter.name), Is.EqualTo(local.Read(parameter.name)).Within(1e-5));
         }
 
         private static void DeliverMultiplexFrame(NativeMultiplexPeer local, NativeMultiplexPeer remote, MultiplexEncoding plan)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.BlendShapeOptimization;
+using Noname.AvatarTools.Analysis;
 using UnityEditor;
 using UnityEngine;
 
@@ -43,6 +44,7 @@ namespace Noname.AvatarTools.Expressions
                 if (!destinations.TryGetValue(destination, out bool exists))
                     destinations.Add(destination, exists = AnimationUsage.Resolve(avatar, root, binding.path, paths).Any(target =>
                         binding.type == typeof(GameObject) || target.GetComponents(binding.type).Length > 0 ||
+                        StationDependencies.HasGeneratedTarget(target, binding.type) ||
                         typeof(Renderer).IsAssignableFrom(binding.type) && target.GetComponent<Renderer>() != null));
                 if (exists) return cache[key] = true;
             }

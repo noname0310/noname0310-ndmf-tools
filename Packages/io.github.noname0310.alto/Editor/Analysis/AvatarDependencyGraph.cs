@@ -114,7 +114,8 @@ namespace Noname.AvatarTools.Analysis
         private bool CanEnable(Component component)
         {
             if (!CanActivate(component.transform)) return false;
-            bool enabled = component is Renderer renderer ? renderer.enabled : component is Behaviour behaviour ? behaviour.enabled : true;
+            bool enabled = component is Renderer renderer ? renderer.enabled : component is Behaviour behaviour ? behaviour.enabled :
+                component is Collider collider ? collider.enabled : true;
             if (enabled || !animations.Writes(component, "m_Enabled")) return enabled;
             // A binding kept for Write Defaults does not necessarily enable the output.
             // Only fold a disabled component when all reachable evaluations preserve it.
@@ -172,6 +173,10 @@ namespace Noname.AvatarTools.Analysis
                         if (bone?.transform != null) Edge(bone.transform, component);
                 if (component is MeshRenderer) Edge(component, component.GetComponent<MeshFilter>());
                 if (component is ParticleSystemRenderer) Edge(component, component.GetComponent<ParticleSystem>());
+                // Removing even a disabled collider changes a live station: the
+                // client would create a new enabled BoxCollider in its place.
+                if (StationDependencies.IsStation(component))
+                    foreach (var stationCollider in component.GetComponents<Collider>()) Edge(component, stationCollider);
                 bool audioModifier = AudioOutputDependencies.IsModifier(component);
                 if (audioModifier)
                     foreach (var output in AudioOutputDependencies.Outputs(component)) Edge(output, component);
@@ -230,9 +235,16 @@ namespace Noname.AvatarTools.Analysis
                         // References, object curves and explicit preservation still root it.
                         Edge(childAnimator.transform, childAnimator);
                 }
-                else if (component is Renderer || component is ParticleSystem || component is VRCContactSender)
+                else if (component is Renderer || component is ParticleSystem || component is VRCContactSender || component is Collider)
                 {
                     if (CanEnable(component)) Root(component);
+                }
+                else if (StationDependencies.IsStation(component))
+                {
+                    // Registration and the client-created interaction collider
+                    // are observable independently of MonoBehaviour.enabled.
+                    // Only an unreachable inactive hierarchy proves no station.
+                    if (CanActivate(component.transform)) Root(component);
                 }
                 else if (component is VRCPhysBoneCollider collider)
                 {

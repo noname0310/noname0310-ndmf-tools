@@ -150,7 +150,10 @@ namespace Noname.AvatarTools.Build
                 var rounding = new AnimationOutputRounding(avatar, entries, null, initialization, policy.Preserved);
                 var result = AnimatorOptimizer.Optimize(avatar, controllers, animator, additive,
                     Read().Reachability, policy.Preserved,
-                    animator.StateLogic ? outputs.IsObservable : null, policy.Roots, entries, finalParameterDeclarations: true,
+                    // Transport preparation still has late generators ahead of it.
+                    // They may address existing layers or read unused declarations.
+                    animator.StateLogic ? outputs.IsObservable : null, policy.Roots, entries,
+                    finalParameterDeclarations: objects.RuntimeDependenciesOnly,
                     allowNumericalDifferences: rounding.Allows);
                 AnimatorOptimizationPass.BakeMaterialOutputs(avatar, entries, null, policy.Preserved, animator, result,
                     initialization, objects, materials, material => save(material));

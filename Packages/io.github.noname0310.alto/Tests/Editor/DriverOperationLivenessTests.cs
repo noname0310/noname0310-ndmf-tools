@@ -208,8 +208,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(descriptor.expressionsMenu != null && descriptor.expressionsMenu.controls.Any(c => c.parameter.name == "Input"),
                 Is.EqualTo(protectScratch));
             Assert.That(descriptor.expressionParameters.parameters.Any(p => p.name == "Input"), Is.EqualTo(protectScratch));
-            Assert.That(built.layers[0].stateMachine.defaultState.behaviours.OfType<VRC_AvatarParameterDriver>().Single().parameters.Count,
-                Is.EqualTo(protectScratch ? 3 : 2));
+            var operations = built.layers[0].stateMachine.defaultState.behaviours.OfType<VRC_AvatarParameterDriver>().Single().parameters;
+            Assert.That(operations.Count, Is.EqualTo(protectScratch ? 3 : sdk ? 1 : 2));
+            if (sdk && !protectScratch)
+            {
+                Assert.That(operations.Single().name, Is.EqualTo("Output"));
+                Assert.That(operations.Single().type, Is.EqualTo(Change.Set));
+                Assert.That(operations.Single().value, Is.EqualTo(.25f));
+            }
             Assert.That(driver.parameters.Count, Is.EqualTo(3));
             Assert.That(parameters.parameters.Length, Is.EqualTo(1));
             Assert.That(menu.controls.Count, Is.EqualTo(1));

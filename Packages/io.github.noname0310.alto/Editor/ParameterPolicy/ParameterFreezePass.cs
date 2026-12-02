@@ -49,6 +49,9 @@ namespace Noname.AvatarTools.ParameterPolicy
                     foreach (var pair in ParameterSpecialization.Prepare(controllers, selected, policy.Preserved, ExternalNames(context.AvatarRootObject),
                         ParameterFreezeSelection.ExternalTypes(context.AvatarRootObject)))
                         state.Constants.Add(pair.Key, pair.Value);
+                    // Keep the original input boundary for later graph rewrites and SDK generators.
+                    // Explicit value overrides can freeze the same external controls as defaults.
+                    state.ControlInputs.IntersectWith(state.Constants.Keys);
                     state.FreezeResolved = true;
                 }
                 if (state.Constants.Count == 0) return;

@@ -191,6 +191,11 @@ namespace Noname.AvatarTools.Analysis
                     (property.Path == "ShapeModule.m_MeshRenderer" ||
                      property.Path == "ShapeModule.m_SkinnedMeshRenderer" ||
                      property.Path == "ShapeModule.m_SpriteRenderer")) continue;
+                // Stations read seat poses to position an occupant. These are
+                // not writable Transform targets on the wearer's hierarchy.
+                // Keep the conservative rule for any other station references.
+                if (owner is Component station && StationDependencies.IsStation(station) &&
+                    (property.Path == "stationEnterPlayerLocation" || property.Path == "stationExitPlayerLocation")) continue;
                 if (AsTransform(reference) is Transform target) result.Add(target, writer);
                 else if (reference is ScriptableObject)
                 {

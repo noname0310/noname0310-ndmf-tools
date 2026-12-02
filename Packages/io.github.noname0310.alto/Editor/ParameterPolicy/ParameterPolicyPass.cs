@@ -24,6 +24,7 @@ namespace Noname.AvatarTools.ParameterPolicy
         internal OptimizationBuildScope Scope;
         internal AnimatorParameterFreezeMode FreezeMode;
         internal bool FreezeResolved;
+        internal readonly HashSet<string> ControlInputs = new(StringComparer.Ordinal);
         internal readonly HashSet<string> DefaultFrozen = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, float> Frozen = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, ParameterConstant> Constants = new(StringComparer.Ordinal);
@@ -169,8 +170,24 @@ namespace Noname.AvatarTools.ParameterPolicy
             }
             result.PreservationRoots = new(result.Preserved, StringComparer.Ordinal);
             if (result.Preserved.Count > 0)
-                result.Preserved.UnionWith(AnimatorParameterDependencies.Collect(context.AvatarRootObject, controllers,
-                    controllerEntries: entries).Expand(result.Preserved));
+            {
+                var dependencies = AnimatorParameterDependencies.Collect(context.AvatarRootObject, controllers, controllerEntries: entries);
+                if (state.FreezeMode == AnimatorParameterFreezeMode.SelectedParameters)
+                    result.Preserved.UnionWith(dependencies.Expand(result.Preserved));
+                else
+                {
+                    var inputs = state.FreezeResolved ? new HashSet<string>(state.ControlInputs, StringComparer.Ordinal) :
+                        ParameterFreezeSelection.AutomaticInputs(context.AvatarRootObject, controllers, result.Preserved);
+                    if (!state.FreezeResolved)
+                    {
+                        state.ControlInputs.Clear();
+                        state.ControlInputs.UnionWith(inputs);
+                    }
+                    foreach (var constant in state.Constants.Values)
+                        if (inputs.Contains(constant.Name)) inputs.Add(constant.InternalName);
+                    result.Preserved.UnionWith(dependencies.ExpandForInputPolicy(result.Preserved, inputs));
+                }
+            }
             int newDiagnostics = 0;
             foreach (var diagnostic in state.Diagnostics.OrderBy(d => d, StringComparer.Ordinal))
                 if (state.Reported.Add(diagnostic))

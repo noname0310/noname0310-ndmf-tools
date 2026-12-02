@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.26
+
+- Recognize VRCStation dependencies and generated collider targets. Remove stations inside features proven permanently inactive while preserving live stations, occupant controllers and referenced transforms.
+- Distinguish parameter value dependencies from feature activation conditions during automatic input freezing. Preserve required calculations without unintentionally keeping unrelated feature toggles adjustable.
+- Keep generated parameter transport layers at zero pose weight so they cannot interfere with animation default restoration when another feature is disabled. Preserve Parameter Driver execution and transport timing.
+- Fold Parameter Driver copies into constant assignments when lifetime invariants or verified state-entry paths prove the value at every read. Track local and remote execution separately, then remove unused buffer writes and declarations through the existing cleanup passes.
+- Extend final SDK cleanup to proven inactive layers, unused duplicate parameter declarations with compatible defaults, and unused frozen local Expression parameters. Preserve state behaviour effects, network channels, retained sensors and late generator interfaces.
+- Expand regression coverage for Station dependencies, low-frame-rate parameter transport, Driver control flow and native Float rounding. Update the numeric reference tests to match Float storage semantics.
+
 ## 0.0.25
 
 - Add `Remove Unused PhysBones` (enabled by default), tracing weighted geometry, indirect transform consumers and parameter outputs before removing a simulation. The analysis repeats after other optimizations and late builders change its consumers.

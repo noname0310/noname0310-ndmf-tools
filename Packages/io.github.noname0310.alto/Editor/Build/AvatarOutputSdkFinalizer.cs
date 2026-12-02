@@ -12,6 +12,7 @@ using Noname.AvatarTools.Meshes;
 using Noname.AvatarTools.Physics;
 using Noname.AvatarTools.ParameterPolicy;
 using Noname.AvatarTools.BlendShapeOptimization;
+using Noname.AvatarTools.Analysis;
 using UnityEditor;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
@@ -28,7 +29,7 @@ namespace Noname.AvatarTools.Build
         private sealed class Session
         {
             internal ExpressionSettings Settings;
-            internal ISet<string> Frozen, LocalCandidates;
+            internal ISet<string> Frozen, LocalCandidates, FrozenDeclarations;
             internal OptimizationBuildReport Report;
             internal Object AssetContainer;
             internal IObjectRegistry Registry;
@@ -87,6 +88,8 @@ namespace Noname.AvatarTools.Build
             session.LocalCandidates = new HashSet<string>(parameters
                 .Where(p => p != null && !p.networkSynced && !string.IsNullOrEmpty(p.name)).Select(p => p.name), StringComparer.Ordinal);
             session.LocalCandidates.ExceptWith(parameters.Where(p => p != null && p.networkSynced).Select(p => p.name));
+            session.FrozenDeclarations = new HashSet<string>(parameters.Where(p => p != null && frozen?.Contains(p.name) == true)
+                .Select(p => p.name), StringComparer.Ordinal);
             return true;
         }
 
@@ -161,11 +164,28 @@ namespace Noname.AvatarTools.Build
                     .ToDictionary(e => e.Key, e => e.Value);
                 GeneratedOutputFilterPass.Apply(session.Context, finalEntries);
                 var policy = ParameterPolicyPass.Resolve(session.Context, finalEntries);
+                var localCandidates = session.LocalCandidates;
+                if (!prepareTransport && localCandidates != null)
+                {
+                    // Explicitly frozen logical inputs no longer accept external writes.
+                    // After late specialization, their unsynchronized declarations may
+                    // be pruned if the final dependency graph has no remaining consumer.
+                    // Wire channels and other compressor-created locals stay protected.
+                    localCandidates = new HashSet<string>(localCandidates, StringComparer.Ordinal);
+                    if (session.FrozenDeclarations != null)
+                    {
+                        // Retained sensors still own their output contract. Do not turn
+                        // pruning a frozen logical input into permission to prune a sensor
+                        // whose declaration was made local by a later generator.
+                        var sensors = new HashSet<string>(AvatarParameterInputs.Sensors(avatar).Select(s => s.Name), StringComparer.Ordinal);
+                        localCandidates.UnionWith(session.FrozenDeclarations.Where(n => !sensors.Contains(n)));
+                    }
+                }
                 using var shapeBoundary = session.Context.GetState<OptimizationState>().Provenance.BeginBoundary();
                 void SettleOutputs() => FinalOutputOptimization.Apply(avatar, finalEntries, policy, session.Frozen ??
                     new HashSet<string>(session.Context.GetState<ParameterPolicyState>().Constants.Keys, StringComparer.Ordinal),
                     session.Context.GetState<ObjectOptimizationState>(), session.Context.GetState<AnimatorOptimizationState>().Settings,
-                    prepareTransport ? null : session.Settings, session.Report, saveForTests ?? saver.SaveAsset, session.LocalCandidates,
+                    prepareTransport ? null : session.Settings, session.Report, saveForTests ?? saver.SaveAsset, localCandidates,
                     prepareTransport ? null : () => MeshOptimizationPass.ApplyFinal(session.Context, finalEntries, policy, saveForTests ?? saver.SaveAsset),
                     prepareTransport ? null : () => PhysBoneOptimizationPass.ApplyFinalChanges(session.Context, finalEntries, policy),
                     prepareTransport ? null : () => StaticTransformOptimizationPass.ApplyFinalChanges(session.Context, finalEntries, policy, mesh => (saveForTests ?? saver.SaveAsset)(mesh)),
