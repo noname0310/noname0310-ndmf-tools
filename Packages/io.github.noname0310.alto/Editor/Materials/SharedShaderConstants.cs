@@ -69,6 +69,8 @@ namespace Noname.AvatarTools.Materials
                     foreach (var original in group)
                     {
                         var copy = new Material(original) { name = original.name + " (shared shader constants)", shader = shader };
+                        // Assigning a shader resets the queue, including on copied materials.
+                        copy.renderQueue = original.renderQueue;
                         copy.shaderKeywords = original.shaderKeywords;
                         replacements.Add(original, copy); generated.Add(copy);
                     }

@@ -55,7 +55,8 @@ namespace Noname.AvatarTools.Analysis
         // since another consumer may observe an intermediate destination value.
         internal static ParameterValues[] Evaluate(VRC_AvatarParameterDriver driver,
             IReadOnlyCollection<VirtualAnimatorController> owners, Func<string, ParameterValues> entryValues,
-            Func<string, IEnumerable<AnimatorControllerParameterType>> declaredTypes = null)
+            Func<string, IEnumerable<AnimatorControllerParameterType>> declaredTypes = null,
+            ParameterDriverStorage storage = null)
         {
             if (Analyze(driver, owners) == null) return null;
             var current = new Dictionary<string, ParameterValues>(StringComparer.Ordinal);
@@ -100,7 +101,7 @@ namespace Noname.AvatarTools.Analysis
                 // operations, just as the global reachability cell does.
                 foreach (var type in Types(operation.name))
                 {
-                    var converted = value.ConvertTo(type);
+                    var converted = storage == null ? value.ConvertTo(type) : storage.Store(operation.name, type, operation.type, value);
                     stored = stored == null ? converted : stored.Union(converted);
                 }
                 result[i] = current[operation.name] = stored;

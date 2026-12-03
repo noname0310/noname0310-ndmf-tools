@@ -252,6 +252,26 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(read.type, Is.EqualTo(readFirst ? Change.Copy : Change.Set));
         }
 
+        [TestCase(false, false)] [TestCase(false, true)]
+        [TestCase(true, false)] [TestCase(true, true)]
+        public void DriverConstantsRetainStorageAccessibleToUnreachableBehaviourInitialization(bool crossController, bool machineBehaviour)
+        {
+            var fixture = ConstantDriverChain();
+            ((VRCAvatarParameterDriver)fixture.snapshot.behaviours.Single()).parameters.Clear();
+            var host = crossController ? Controller(Clip()) : fixture.source;
+            var nested = Track(host.layers[0].stateMachine.AddStateMachine("Opaque initialization"));
+            nested.defaultState = Track(nested.AddState("Unreachable state")); nested.defaultState.motion = Clip();
+            var clone = new CloneContext(GenericPlatformAnimatorBindings.Instance);
+            var controller = clone.Clone(fixture.source); var other = crossController ? clone.Clone(host) : controller;
+            var machine = other.AllReachableNodes().OfType<VirtualStateMachine>().Single(m => m.Name == nested.name);
+            var unknown = Track(ScriptableObject.CreateInstance<UnsupportedReachabilityBehaviour>());
+            if (machineBehaviour) machine.Behaviours = machine.Behaviours.Add(unknown);
+            else machine.DefaultState.Behaviours = machine.DefaultState.Behaviours.Add(unknown);
+            var controllers = crossController ? new[] { controller, other } : new[] { controller };
+            Assert.That(DriverConstantPropagation.Apply(root, controllers), Is.Zero);
+            Assert.That(ConstantRead(controller).parameters.Single().type, Is.EqualTo(Change.Copy));
+        }
+
         [TestCase(false)] [TestCase(true)]
         public void DriverConstantsOnlyRunAfterGeneratorsAndRespectTheOption(bool final)
         {

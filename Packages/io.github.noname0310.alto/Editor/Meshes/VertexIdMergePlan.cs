@@ -104,6 +104,8 @@ namespace Noname.AvatarTools.Meshes
                         if (!materials.TryGetValue(materialKey, out var material))
                         {
                             material = new Material(original) { name = original.name + " (Vertex ID Preserved)", shader = shader };
+                            // Shader adaptation must not reset the source material's draw order.
+                            material.renderQueue = original.renderQueue;
                             material.shaderKeywords = original.shaderKeywords;
                             if (uniform) material.SetInteger(ShaderVertexIdRewriter.OffsetProperty, offset);
                             materials.Add(materialKey, material); plan.generated.Add(material);

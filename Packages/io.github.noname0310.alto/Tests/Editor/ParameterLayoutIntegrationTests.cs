@@ -181,6 +181,68 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(fixture.Store.Read(LayoutId), Is.Null, "A build cannot confirm an upload contract");
         }
 
+        [TestCase(ParameterMultiplexingMode.Disabled)] [TestCase(ParameterMultiplexingMode.AllSynchronizedInputs)]
+        public void SdkTransportPreparationSettlesUnusedSynchronizationBeforeExternalLayoutCapture(ParameterMultiplexingMode mode)
+        {
+            var descriptor = LayoutDescriptor(); Mesh("Face");
+            var controller = TreeController(("Live", StaticCurve(Binding("Face"), 100)));
+            descriptor.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer
+                { type = VRCAvatarDescriptor.AnimLayerType.FX, animatorController = controller } };
+            var source = Track(ScriptableObject.CreateInstance<VRCExpressionParameters>());
+            source.parameters = new[] { LayoutParameter("Live"), LayoutParameter("Unused", ValueType.Bool),
+                LayoutParameter("Preserved", ValueType.Bool), LayoutParameter("Local", ValueType.Bool, synced: false) };
+            descriptor.expressionParameters = source;
+            string original = EditorJsonUtility.ToJson(source);
+            var compression = new ParameterCompressionSettings { RemoveUnused = true, Multiplexing = mode, Budget = 256 };
+            var keep = new ResolvedParameterKeepRule(); keep.Names.Add("Preserved"); compression.Keep.Add(keep);
+            var settings = new ParameterLayoutSettings { Compression = compression };
+            using var fixture = new LayoutTestStore();
+            var context = new BuildContext(root, null); var report = new OptimizationBuildReport(); report.Initialize(root, "PC");
+            ParameterLayoutSdkSession.Begin(root, VRC_SdkBuilder.BuildType.None);
+            ParameterLayoutSdkSession.Defer(context, settings, ParameterLayoutPlatform.PC, report, fixture.Store);
+            context.AssetSaver.Dispose();
+
+            ParameterLayoutSdkSession.Prepare(root, value => Track(value), fixture.Store);
+            Assert.That(descriptor.expressionParameters.parameters.Where(p => p.networkSynced).Select(p => p.name),
+                Is.EqualTo(new[] { "Live", "Preserved" }), "The external layout recorder must see every declaration change, even below budget.");
+            var prepared = descriptor.expressionParameters;
+            ParameterLayoutSdkSession.Prepare(root, value => Track(value), fixture.Store);
+            Assert.That(descriptor.expressionParameters, Is.SameAs(prepared));
+            var external = Track(UnityEngine.Object.Instantiate(prepared));
+            external.parameters = external.parameters.Reverse().ToArray(); descriptor.expressionParameters = external;
+            string externalWire = JsonUtility.ToJson(LayoutRecord(external.parameters));
+            ParameterLayoutSdkSession.Complete(root, value => Track(value), fixture.Store);
+            Assert.That(JsonUtility.ToJson(LayoutRecord(descriptor.expressionParameters.parameters)), Is.EqualTo(externalWire),
+                "Finalization must not desynchronize a declaration after an external recorder has captured it.");
+            Assert.That(EditorJsonUtility.ToJson(source), Is.EqualTo(original));
+            Assert.That(fixture.Store.Read(LayoutId), Is.Null, "Preparing a build must not confirm an upload contract.");
+        }
+
+        [TestCase(ParameterMultiplexingMode.Disabled)] [TestCase(ParameterMultiplexingMode.AllSynchronizedInputs)]
+        public void SdkTransportPreparationAppliesPrecisionBelowBudget(ParameterMultiplexingMode mode)
+        {
+            var descriptor = LayoutDescriptor();
+            var source = Track(ScriptableObject.CreateInstance<VRCExpressionParameters>());
+            source.parameters = new[] { LayoutParameter("Mode", ValueType.Int), LayoutParameter("Amount") };
+            source.parameters[0].defaultValue = 0; descriptor.expressionParameters = source;
+            var compression = new ParameterCompressionSettings { Multiplexing = mode, Budget = 256 };
+            compression.PrecisionRules.Add(IntegerPrecisionRule("Mode", 0, 7));
+            var precision = new ResolvedParameterPrecisionRule { Floats = new() { Bits = 6 } };
+            precision.Names.Add("Amount"); compression.PrecisionRules.Add(precision);
+            using var fixture = new LayoutTestStore();
+            var context = new BuildContext(root, null); var report = new OptimizationBuildReport(); report.Initialize(root, "PC");
+            ParameterLayoutSdkSession.Begin(root, VRC_SdkBuilder.BuildType.None);
+            ParameterLayoutSdkSession.Defer(context, new ParameterLayoutSettings { Compression = compression },
+                ParameterLayoutPlatform.PC, report, fixture.Store);
+            context.AssetSaver.Dispose();
+            ParameterLayoutSdkSession.Prepare(root, value => Track(value), fixture.Store);
+            Assert.That(descriptor.expressionParameters.CalcTotalCost(), Is.EqualTo(9));
+            string externalWire = JsonUtility.ToJson(LayoutRecord(descriptor.expressionParameters.parameters));
+            ParameterLayoutSdkSession.Complete(root, value => Track(value), fixture.Store);
+            Assert.That(JsonUtility.ToJson(LayoutRecord(descriptor.expressionParameters.parameters)), Is.EqualTo(externalWire));
+            Assert.That(source.CalcTotalCost(), Is.EqualTo(16));
+        }
+
         [TestCase("Added")] [TestCase("Removed")] [TestCase("MadeLocal")]
         public void SdkTransportPreparationRejectsUnverifiedEarlierWireChanges(string change)
         {

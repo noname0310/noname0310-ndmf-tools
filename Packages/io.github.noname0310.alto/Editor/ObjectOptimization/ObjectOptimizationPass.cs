@@ -34,14 +34,17 @@ namespace Noname.AvatarTools.ObjectOptimization
         internal bool BakeConstantTransforms;
         // Set only while the SDK finalizer analyzes completed generator output.
         internal bool RuntimeDependenciesOnly;
-        internal Action<UnityEngine.Object> DestroyObject = target => UnityEngine.Object.DestroyImmediate(target);
+        private static readonly Action<UnityEngine.Object> DefaultDestroy = target => UnityEngine.Object.DestroyImmediate(target);
+        internal Action<UnityEngine.Object> DestroyObject = DefaultDestroy;
         internal int DestructionVersion { get; private set; }
+        internal int ExternalDestructionVersion { get; private set; }
         internal bool TryDestroy(UnityEngine.Object target)
         {
             if (target == null) return false;
             // Editor integrations can decline destruction without throwing. Only an
             // observed removal is progress for the dependency fixed point.
             DestructionVersion++;
+            if (DestroyObject != DefaultDestroy) ExternalDestructionVersion++;
             DestroyObject(target);
             return target == null;
         }

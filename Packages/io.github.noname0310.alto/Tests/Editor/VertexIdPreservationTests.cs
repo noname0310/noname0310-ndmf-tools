@@ -172,6 +172,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             var bone = PolicyChild("Bone").transform;
             var material = Track(new Material(Shader.Find("Hidden/Noname/Vertex ID Preservation")));
+            material.renderQueue = 2001;
             var parts = Enumerable.Range(0, 3).Select(i => AssemblyPart("Part " + i, new[] { bone }, Vector3.zero)).ToArray();
             using var plan = VertexIdMergePlan.Create(parts.Select(p => VertexIdCandidate(p, material)).ToArray(), false, 3);
             string path = AssetDatabase.GenerateUniqueAssetPath("Assets/__ALTO_VertexIdTest.asset");
@@ -182,6 +183,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 AssetDatabase.SaveAssetIfDirty(container); AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
                 Assert.That(AssetDatabase.LoadAllAssetsAtPath(path).OfType<Material>().Select(m => m.GetInteger(ShaderVertexIdRewriter.OffsetProperty)).OrderBy(v => v),
                     Is.EqualTo(new[] { -6, -3, 0 }));
+                Assert.That(AssetDatabase.LoadAllAssetsAtPath(path).OfType<Material>().Select(m => m.renderQueue),
+                    Is.All.EqualTo(material.renderQueue), "Shader adaptation must preserve the source draw order after saving.");
             }
             finally { AssetDatabase.DeleteAsset(path); }
         }

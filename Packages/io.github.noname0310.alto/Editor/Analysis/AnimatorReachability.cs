@@ -71,6 +71,7 @@ namespace Noname.AvatarTools.Analysis
         private readonly bool reuseFixedInputs;
         private readonly bool parameterWeightsUncertain;
         private bool valueFlowComplete;
+        private ParameterDriverStorage driverStorage;
         internal int StateCount { get; private set; }
         internal int ReachableStateCount { get; private set; }
         internal string FallbackReason { get; private set; }
@@ -182,6 +183,7 @@ namespace Noname.AvatarTools.Analysis
 
         private void InitializeInputs(GameObject avatar, IReadOnlyDictionary<string, ParameterValues> expressionInputs)
         {
+            driverStorage = ParameterDriverStorage.Capture(avatar);
             foreach (string name in BuiltIns) AddValue(name, ParameterValues.Unknown);
             foreach (string name in AvatarParameterInputs.ExpressionNames(avatar))
                 AddValue(name, expressionInputs != null && expressionInputs.TryGetValue(name, out var values) ? values : ParameterValues.Unknown);
@@ -357,7 +359,7 @@ namespace Noname.AvatarTools.Analysis
                     if (dependencies != null)
                     {
                         Action evaluate = () => {
-                            var writes = ParameterDriverDataflow.Evaluate(driver, owners, Get, name => parameters[name].Types);
+                            var writes = ParameterDriverDataflow.Evaluate(driver, owners, Get, name => parameters[name].Types, driverStorage);
                             for (int i = 0; i < writes.Length; i++) AddValue(driver.parameters[i].name, writes[i]);
                         };
                         foreach (string name in dependencies.SelectMany(s => s).Distinct()) Watch(name, evaluate);
@@ -371,7 +373,7 @@ namespace Noname.AvatarTools.Analysis
                         switch (operation.type)
                         {
                             case VRC_AvatarParameterDriver.ChangeType.Set:
-                                AddValue(operation.name, ParameterValues.Constant(operation.value)); break;
+                                AddDriverValue(operation, ParameterValues.Constant(operation.value)); break;
                             case VRC_AvatarParameterDriver.ChangeType.Random:
                                 var value = ParameterValues.Range(operation.valueMin, operation.valueMax);
                                 if (parameters.TryGetValue(operation.name ?? "", out var destination) && destination.Types.Any(t =>
@@ -381,13 +383,20 @@ namespace Noname.AvatarTools.Analysis
                                     value = destination.Types.All(t => t == AnimatorControllerParameterType.Bool || t == AnimatorControllerParameterType.Trigger)
                                         ? booleans : value.Union(booleans);
                                 }
-                                AddValue(operation.name, value); break;
+                                AddDriverValue(operation, value); break;
                             case VRC_AvatarParameterDriver.ChangeType.Copy:
-                                Action copy = () => AddValue(operation.name, operation.convertRange ? ParameterValues.Unknown : Get(operation.source));
+                                Action copy = () => AddDriverValue(operation, operation.convertRange ? ParameterValues.Unknown : Get(operation.source));
                                 Watch(operation.source, copy); Enqueue(copy); break;
                             case VRC_AvatarParameterDriver.ChangeType.Add:
                                 // Repeated state entry can accumulate without bound, including across other layers.
                                 if (operation.value != 0) AddValue(operation.name, ParameterValues.Unknown);
+                                else
+                                {
+                                    // Add 0 can clamp a value written by Copy. Revisit it
+                                    // when another callback/source grows the input domain.
+                                    Action clamp = () => AddDriverValue(operation, Get(operation.name));
+                                    Watch(operation.name, clamp); Enqueue(clamp);
+                                }
                                 break;
                             default: AddValue(operation.name, ParameterValues.Unknown); break;
                         }
@@ -399,6 +408,18 @@ namespace Noname.AvatarTools.Analysis
                          !(behaviour is VRC_AnimatorTemporaryPoseSpace) && !(behaviour is VRC_AnimatorPlayAudio))
                     PreserveAll("A reachable state uses an unsupported state machine behaviour.");
             }
+        }
+
+        private void AddDriverValue(VRC_AvatarParameterDriver.Parameter operation, ParameterValues value)
+        {
+            if (string.IsNullOrEmpty(operation.name) || !parameters.TryGetValue(operation.name, out var cell)) return;
+            ParameterValues stored = null;
+            foreach (var type in cell.Types)
+            {
+                var converted = driverStorage.Store(operation.name, type, operation.type, value);
+                stored = stored == null ? converted : stored.Union(converted);
+            }
+            AddValue(operation.name, stored ?? ParameterValues.Unknown);
         }
 
         private void Motion(VirtualAnimatorController controller, VirtualLayer layer, VirtualState state)

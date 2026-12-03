@@ -36,17 +36,35 @@ namespace Noname.AvatarTools.ObjectOptimization
                     constraint.Sources.Count == 1 && constraint.Sources[0].Weight == 1 &&
                     constraint.Sources[0].SourceTransform != null) candidates.Add(constraint);
             if (candidates.Count == 0) return 0;
-            var index = snapshot.Index;
-            var mutation = snapshot.Mutations;
-            string unsafeReason = ObjectOptimizationSafety.UnsupportedRuntime(avatar) ?? index.UnsafeReason ?? mutation.Uncertain;
-            if (unsafeReason != null)
-            { messages.Add("Redundant constraint analysis skipped: " + unsafeReason); return 0; }
-            var graph = snapshot.Dependencies(false);
-            var objectKeys = new HashSet<UnityEngine.Object>(index.Bindings.SelectMany(use =>
-                use.ObjectKeys ?? Array.Empty<ObjectReferenceKeyframe>()).Select(key => key.value));
+            AvatarAnimationIndex index = null;
+            TransformMutationAnalysis mutation = null;
+            AvatarDependencyGraph graph = null;
+            HashSet<UnityEngine.Object> objectKeys = null;
+            bool RefreshAnalysis()
+            {
+                index = snapshot.Index; mutation = snapshot.Mutations;
+                string unsafeReason = ObjectOptimizationSafety.UnsupportedRuntime(avatar) ?? index.UnsafeReason ?? mutation.Uncertain;
+                if (unsafeReason != null)
+                { messages.Add("Redundant constraint analysis skipped: " + unsafeReason); return false; }
+                graph = snapshot.Dependencies(false);
+                objectKeys = new HashSet<UnityEngine.Object>(index.Bindings.SelectMany(use =>
+                    use.ObjectKeys ?? Array.Empty<ObjectReferenceKeyframe>()).Select(key => key.value));
+                return true;
+            }
+            if (!RefreshAnalysis()) return 0;
+            int analyzedDestructionVersion = settings.DestructionVersion;
             int removed = 0;
             foreach (var constraint in candidates)
             {
+                // Teardown may add writers or destroy later candidates, including
+                // when an integration declines the requested removal itself.
+                if (analyzedDestructionVersion != settings.DestructionVersion)
+                {
+                    snapshot.Invalidate(externalMutation: true);
+                    if (!RefreshAnalysis()) break;
+                    analyzedDestructionVersion = settings.DestructionVersion;
+                }
+                if (constraint == null) continue;
                 if (constraint.GetType() != typeof(VRCScaleConstraint) || !settings.Scope.Contains(constraint.transform) ||
                     settings.Protected(constraint) || index.ForObject(constraint).Count != 0 || objectKeys.Contains(constraint) ||
                     graph.ReferenceOwners.ContainsKey(constraint) ||
@@ -76,7 +94,7 @@ namespace Noname.AvatarTools.ObjectOptimization
                 if (!settings.TryDestroy(constraint)) continue;
                 // Editor preview teardown can restore its cached pose. Keep the
                 // proven current value, including a non-neutral authored scale.
-                target.localScale = original;
+                if (target != null) target.localScale = original;
                 messages.Add("Redundant local scale constraint: " + path + "; existing target scale preserved.");
                 removed++;
             }

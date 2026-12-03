@@ -101,7 +101,8 @@ namespace Noname.AvatarTools.ObjectOptimization
                     InheritPolicy(numericPolicy, target, constraint.transform);
                     if (!settings.TryDestroy(constraint)) continue;
                     removeCurves();
-                    target.localPosition = position; target.localRotation = rotation; target.localScale = scale;
+                    if (target != null)
+                    { target.localPosition = position; target.localRotation = rotation; target.localScale = scale; }
                     messages.Add("Redundant parent constraint at rest: " + path + "; existing local pose preserved.");
                     appliedProofs.Record(consumed | (roundedPose ? NumericalOptimization.Constraints : NumericalOptimization.None));
                     removed++; continue;
@@ -141,6 +142,12 @@ namespace Noname.AvatarTools.ObjectOptimization
                 InheritPolicy(numericPolicy, target, constraint.transform, parent, target.parent);
                 if (!settings.TryDestroy(constraint)) continue;
                 removeFollowingCurves();
+                if (target == null)
+                {
+                    messages.Add("Parent constraint and target removed during teardown: " + path + ".");
+                    removed++;
+                    continue;
+                }
                 target.SetParent(parent, false);
                 target.localPosition = Vector3.zero; target.localRotation = localRotation; target.localScale = localScale;
                 messages.Add("Parent constraint replaced with hierarchy parenting: " + path + " -> " +

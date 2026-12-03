@@ -161,6 +161,22 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(snapshot.Index.ForObject(animated).Any(u => u.Binding.propertyName == "GlobalWeight"), Is.True);
         }
 
+        [TestCase(false)] [TestCase(true)]
+        public void ParentConstraintToleratesItsTargetRemovedByDeletionCallback(bool atRest)
+        {
+            var input = PolicyChild("Input").transform; var output = PolicyChild("Output").transform;
+            var constraint = FollowingParent(input, output);
+            if (atRest) constraint.GlobalWeight = 0;
+            var settings = ObjectSettings();
+            settings.DestroyObject = target =>
+            {
+                UnityEngine.Object.DestroyImmediate(output.gameObject);
+                UnityEngine.Object.DestroyImmediate(target);
+            };
+            Assert.That(SimplifyParents(settings), Is.EqualTo(1));
+            Assert.That(constraint == null && output == null, Is.True);
+        }
+
         [TestCase(1f)] [TestCase(2f)] [TestCase(0.5f)]
         public void ParentConstraintBecomesParentingWhileItsSourceContinuesMoving(float sourceScale)
         {

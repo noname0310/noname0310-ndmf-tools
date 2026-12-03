@@ -33,6 +33,23 @@ namespace Noname.AvatarTools.Analysis
             => double.IsNaN(min) || double.IsNaN(max) || min > max ? Unknown :
                 min == max ? Constant(min) : new(min, max);
 
+        internal ParameterValues Clamp(double minimum, double maximum)
+        {
+            if (Min >= minimum && Max <= maximum) return this;
+            // Unknown also represents unsupported/non-finite arithmetic. Do not
+            // turn it into a definite finite value merely because bounds exist.
+            if (double.IsInfinity(Min) || double.IsInfinity(Max)) return Unknown;
+            double Bound(double value) => value < minimum ? minimum : value > maximum ? maximum : value;
+            if (values == null) return Range(Bound(Min), Bound(Max));
+            ParameterValues result = null;
+            foreach (double value in values)
+            {
+                var bounded = Constant(Bound(value));
+                result = result == null ? bounded : result.Union(bounded);
+            }
+            return result;
+        }
+
         internal ParameterValues Union(ParameterValues other)
         {
             if (Same(other)) return this;

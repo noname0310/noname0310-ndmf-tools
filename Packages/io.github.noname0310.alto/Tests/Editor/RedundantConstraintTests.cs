@@ -112,6 +112,47 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(RedundantConstraints.Apply(root, ConstraintControllers(), null, settings, null, new List<string>()), Is.Zero);
         }
 
+        [TestCase(false, false)] [TestCase(false, true)]
+        [TestCase(true, false)] [TestCase(true, true)]
+        public void ConstantScaleConstraintsRecheckWritersAfterDeletionCallbacks(bool declined, bool writeSource)
+        {
+            var inputA = PolicyChild("Input A").transform; var outputA = PolicyChild("Output A").transform;
+            var first = LocalScaleConstraint(inputA, outputA); first.name = "First scale writer";
+            var inputB = PolicyChild("Input B").transform; var outputB = PolicyChild("Output B").transform;
+            var second = LocalScaleConstraint(inputB, outputB); second.name = "Second scale writer";
+            var settings = ObjectSettings();
+            settings.DestroyObject = target =>
+            {
+                if (target == first)
+                {
+                    (writeSource ? inputB : outputB).gameObject.AddComponent<ScaleConstraint>();
+                    if (declined) return;
+                }
+                UnityEngine.Object.DestroyImmediate(target);
+            };
+            Assert.That(RedundantConstraints.Apply(root, ConstraintControllers(), null, settings, null, new List<string>()),
+                Is.EqualTo(declined ? 0 : 1));
+            Assert.That(first == null, Is.EqualTo(!declined));
+            Assert.That(second != null, Is.True, "A new writer invalidates the next candidate's fixed-scale proof.");
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void ConstantScaleConstraintsTolerateTargetsRemovedByDeletionCallbacks(bool removeNext)
+        {
+            var input = PolicyChild("Input").transform; var output = PolicyChild("Output").transform;
+            var first = LocalScaleConstraint(input, output); first.name = "First scale writer";
+            var second = LocalScaleConstraint(input, PolicyChild("Output B").transform); second.name = "Second scale writer";
+            var settings = ObjectSettings();
+            settings.DestroyObject = target =>
+            {
+                if (target == first) UnityEngine.Object.DestroyImmediate(removeNext ? second.gameObject : output.gameObject);
+                UnityEngine.Object.DestroyImmediate(target);
+            };
+            Assert.That(RedundantConstraints.Apply(root, ConstraintControllers(), null, settings, null, new List<string>()),
+                Is.EqualTo(removeNext ? 1 : 2));
+            Assert.That(first == null && second == null, Is.True);
+        }
+
         [TestCase("WorldSpace")] [TestCase("FrozenWorld")] [TestCase("GlobalWeight")] [TestCase("SourceWeight")]
         [TestCase("MultipleSources")] [TestCase("Offset")] [TestCase("DifferentInitialScale")]
         [TestCase("RootSource")] [TestCase("RootTarget")] [TestCase("ExternalSource")]

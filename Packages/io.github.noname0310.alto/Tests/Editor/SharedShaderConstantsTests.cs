@@ -100,6 +100,30 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(SpecializeSharedShaders(entries, new()), Is.Zero, "Generated shaders must not multiply on a second pass.");
         }
 
+        [TestCase(-1)] [TestCase(2001)] [TestCase(2460)]
+        public void SharedShaderConstants_PreservesRenderQueuesForRenderersAndMaterialSwaps(int queue)
+        {
+            RequireRuntimeShaderTarget();
+            var original = SharedShaderMaterial(renderer); original.renderQueue = queue;
+            var other = PolicyChild("Other").AddComponent<MeshRenderer>();
+            var second = SharedShaderMaterial(other); second.renderQueue = 3001;
+            var animated = Track(new Material(original)); animated.renderQueue = 2501;
+            var clip = ConstantMaterialClip(original);
+            var slot = AnimationUtility.GetObjectReferenceCurveBindings(clip).Single();
+            AnimationUtility.SetObjectReferenceCurve(clip, slot, new[] {
+                new ObjectReferenceKeyframe { time = 0, value = original },
+                new ObjectReferenceKeyframe { time = .3f, value = animated } });
+            var entries = SharedShaderControllers(clip); var diagnostics = new List<string>();
+            Assert.That(SpecializeSharedShaders(entries, diagnostics), Is.EqualTo(1), string.Join("\n", diagnostics));
+            var keys = entries.Values.Single().AllReachableNodes().OfType<VirtualClip>().Single().GetObjectCurve(slot);
+            Assert.That(renderer.sharedMaterial.shader, Is.Not.SameAs(original.shader));
+            Assert.That(renderer.sharedMaterial.renderQueue, Is.EqualTo(original.renderQueue));
+            Assert.That(other.sharedMaterial.renderQueue, Is.EqualTo(second.renderQueue));
+            Assert.That(((Material)keys[1].value).renderQueue, Is.EqualTo(animated.renderQueue));
+            Assert.That(new[] { renderer.sharedMaterial, other.sharedMaterial, (Material)keys[1].value }
+                .Select(m => m.shader).Distinct().Count(), Is.EqualTo(1));
+        }
+
         [TestCase("Renderer")] [TestCase("Material")] [TestCase("PropertyBlock")]
         [TestCase("MaterialReference")] [TestCase("ShaderReference")]
         public void SharedShaderConstants_AnyUnreplaceableUserProtectsTheEntireShader(string reason)

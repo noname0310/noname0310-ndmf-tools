@@ -215,16 +215,14 @@ namespace Noname.AvatarTools.ParameterLayout
         {
             if (!Sessions.TryGetValue(avatar, out var session) || session.Settings == null || session.Prepared) return;
             var settings = session.Settings;
-            if (session.Platform == settings.ReferencePlatform &&
-                (settings.Compression == null || settings.Compression.Multiplexing == ParameterMultiplexingMode.Disabled ||
-                 MultiplexEncoding.Cost(ParameterLayoutModel.Read(avatar.GetComponent<VRCAvatarDescriptor>()
-                     .expressionParameters?.parameters)) <= settings.Compression.Budget)) return;
-
             using var measurement = OptimizationMeasurement.Begin(session.Report, "SDK preparation", "parameter transport");
             try
             {
                 // Keep generator validation on the original logical declarations, then
                 // prepare transport before late cost-based optimizers can encode it.
+                // Unused synchronization and precision changes also alter the wire contract,
+                // even below budget or with multiplexing disabled. External layout recorders
+                // must observe those changes here, not discover them at finalization.
                 ValidateDeclarations(avatar, session);
                 AvatarOutputSdkFinalizer.PrepareTransport(avatar, saveForTests);
                 if (saveForTests == null && (session.Container == null || !EditorUtility.IsPersistent(session.Container)))

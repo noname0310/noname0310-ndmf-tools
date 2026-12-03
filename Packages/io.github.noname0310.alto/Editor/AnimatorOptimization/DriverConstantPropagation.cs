@@ -17,6 +17,7 @@ namespace Noname.AvatarTools.AnimatorOptimization
     internal sealed class DriverConstantPropagation
     {
         private readonly Dictionary<string, AnimatorControllerParameterType> types = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<AnimatorControllerParameterType>> destinationTypes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, float> defaults = new(StringComparer.Ordinal);
         private readonly HashSet<string> blocked = new(StringComparer.Ordinal);
         private readonly Dictionary<string, HashSet<VirtualLayer>> writers = new(StringComparer.Ordinal);
@@ -25,6 +26,7 @@ namespace Noname.AvatarTools.AnimatorOptimization
         private readonly Dictionary<VRC_AvatarParameterDriver, bool> valid = new();
         private readonly Dictionary<VRC_AvatarParameterDriver, Dictionary<int, float>> proposals = new();
         private Dictionary<string, float> globals;
+        private ParameterDriverStorage storage;
 
         internal static int Apply(GameObject avatar, VirtualAnimatorController[] controllers,
             IEnumerable<string> preserved = null, IDictionary<object, VirtualAnimatorController> entries = null)
@@ -83,6 +85,11 @@ namespace Noname.AvatarTools.AnimatorOptimization
 
         private bool Collect(GameObject avatar, VirtualAnimatorController[] controllers, IEnumerable<string> preserved)
         {
+            // An opaque behaviour can write parameters from Awake/OnEnable even
+            // when its state is unreachable. No private-storage invariant is
+            // established until every callback's parameter effects are known.
+            if (!UnreachableBindingCoverage.HasKnownBehaviourEffects(controllers)) return false;
+            storage = ParameterDriverStorage.Capture(avatar);
             var external = ExternalParameterAccess.Collect();
             if (external.Uncertain) return false;
             blocked.UnionWith(AvatarParameterInputs.ExternalNames(avatar));
@@ -93,6 +100,9 @@ namespace Noname.AvatarTools.AnimatorOptimization
                 foreach (var pair in controller.Parameters)
                 {
                     var p = pair.Value;
+                    if (!destinationTypes.TryGetValue(pair.Key, out var declarations))
+                        destinationTypes.Add(pair.Key, declarations = new());
+                    declarations.Add(p.type);
                     float initial = p.type == AnimatorControllerParameterType.Bool ? (p.defaultBool ? 1 : 0) :
                         p.type == AnimatorControllerParameterType.Int ? p.defaultInt : p.defaultFloat;
                     if (external.IsWritten(pair.Key) || !ParameterDriverDataflow.ValidValue(p.type, initial) ||
@@ -177,7 +187,12 @@ namespace Noname.AvatarTools.AnimatorOptimization
                         types.TryGetValue(operation.name, out var type) && ParameterDriverDataflow.ValidValue(type, source))
                     {
                         value = source;
-                        if (observe && ParameterDriverDataflow.ValidSet(owners[driver],
+                        // A Driver can write the same name in another playable with a
+                        // different native type. Every store must accept the rewrite;
+                        // the last visited declaration is not a runtime type guarantee.
+                        if (observe && destinationTypes[operation.name].All(destination =>
+                            storage.CanReplaceCopyWithSet(operation.name, destination, source)) &&
+                            ParameterDriverDataflow.ValidSet(owners[driver],
                             new Operation { type = Change.Set, name = operation.name, value = source })) replacements.Add(i, source);
                     }
                 }

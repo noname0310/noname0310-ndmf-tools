@@ -22,9 +22,32 @@ namespace Noname.AvatarTools.ObjectOptimization
             // subtree are reconsidered by the worklist, avoiding stale path facts.
             var changedSubtrees = new List<Transform>();
             var nativePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+            int externalDestructionVersion = settings.ExternalDestructionVersion;
+            void CommitPaths()
+            {
+                if (nativePaths.Count != 0 && animations.Paths == null) HierarchyRelocation.CommitNativePaths(animations, nativePaths);
+                nativePaths.Clear();
+            }
             int changed = 0;
             foreach (var frame in avatar.GetComponentsInChildren<Transform>(true).Reverse())
             {
+                // Bare Transform-only frames have no component teardown callbacks.
+                // Keep their normal batched proof. An integration-supplied destroy
+                // hook can add arbitrary writers even when it declines deletion.
+                if (externalDestructionVersion != settings.ExternalDestructionVersion)
+                {
+                    CommitPaths();
+                    if (avatar == null) break;
+                    animations = AvatarAnimationIndex.Create(avatar, animations.ControllerEntries, animations.Paths, animations.PreservedParameters);
+                    references = AvatarDependencyGraph.Create(avatar, animations, settings, false);
+                    proof = new StaticTransformProof(avatar, animations, settings, numericalPolicy: proof.NumericalPolicy);
+                    if (references.UnsafeReason != null || proof.Mutations.Uncertain != null) break;
+                    relocation = new HierarchyRelocation(animations);
+                    keys = animations.Bindings.SelectMany(u => u.ObjectKeys ?? Array.Empty<UnityEditor.ObjectReferenceKeyframe>())
+                        .Select(k => k.value).ToHashSet();
+                    changedSubtrees.RemoveAll(t => t == null);
+                    externalDestructionVersion = settings.ExternalDestructionVersion;
+                }
                 if (!proof.CanSubstitute(frame, settings.Scope) || frame.childCount == 0 ||
                     changedSubtrees.Any(t => t == frame || t.IsChildOf(frame)) ||
                     frame.GetComponents<Component>().Any(c => c == null || !(c is Transform)) ||
@@ -94,19 +117,20 @@ namespace Noname.AvatarTools.ObjectOptimization
                 {
                     foreach (var pose in originals)
                     {
+                        if (pose.Child == null) continue;
                         pose.Child.SetParent(frame, false); pose.Child.name = pose.Name; pose.Child.localPosition = pose.Position;
                         pose.Child.localRotation = pose.Rotation; pose.Child.localScale = pose.Scale; pose.Child.SetSiblingIndex(pose.Index);
                     }
                     continue;
                 }
                 foreach (var pair in plan.Paths) nativePaths[pair.Key] = pair.Value;
-                foreach (var pose in poses) pose.Edit?.Invoke();
-                changedSubtrees.Add(parent);
+                foreach (var pose in poses) if (pose.Child != null) pose.Edit?.Invoke();
+                if (parent != null) changedSubtrees.Add(parent);
                 messages.Add(removeFrame ? "Flattened static grouping object '" + name + "'; " + poses.Count + " children and their animation paths relocated." :
                     "Bypassed static grouping object '" + name + "' for " + poses.Count + " independent branches; retained the frame for its remaining children.");
                 changed++;
             }
-            if (changed != 0 && animations.Paths == null) HierarchyRelocation.CommitNativePaths(animations, nativePaths);
+            CommitPaths();
             return changed;
         }
 

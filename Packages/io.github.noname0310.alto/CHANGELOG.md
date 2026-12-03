@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.28
+
+- Preserve material render queues when generating shaders for shared constants or VertexID preservation, preventing unintended changes to transparent and shadow draw order.
+- Prepare synchronization and precision changes before external parameter layout recorders, including avatars already within budget or with multiplexing disabled. Keep desktop and mobile wire layouts consistent.
+- Account for Expression parameter clamping and SDK integer representations when evaluating ordered Parameter Drivers. Preserve reachable states that depend on clamped writes, including zero-value additions after out-of-range copies.
+- Retain Driver copies when replacing them with constant assignments would change storage behavior. Check every shared parameter declaration and avoid constant assumptions when unknown StateMachineBehaviours can write during initialization.
+- Refresh constraint and static-frame proofs after destruction callbacks introduce new writers or readers. Handle externally destroyed targets and descendants without stale-reference errors, while retaining batched processing for ordinary static-frame removal.
+- Expand regression coverage for nested StateMachines, shared animation roots, low-frame-rate execution, repeated mesh assembly and hierarchy relocation across integration callbacks.
+
 ## 0.0.27
 
 - Fix build failures caused by stale references to removed VRCParentConstraints during consecutive constraint optimizations.
