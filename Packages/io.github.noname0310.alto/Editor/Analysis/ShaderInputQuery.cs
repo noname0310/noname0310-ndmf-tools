@@ -57,6 +57,7 @@ namespace Noname.AvatarTools.Analysis
         internal static ShaderInputQuery Identifier(string name) => new(new[] { name });
         internal static ShaderInputQuery Identifiers(IEnumerable<string> names) => new(names);
         internal static ShaderInputQuery Uniform(string name) => new(new[] { name }, true);
+        internal static ShaderInputQuery Uniforms(IEnumerable<string> names) => new(names, true);
         internal bool QueriesIdentifier(string name) => identifiers?.Contains(name) == true;
         internal bool MayUseIdentifiers(ShaderPropertyUsage.Proof proof) => identifiers?.Any(proof.MayUseProgramIdentifier) == true;
         internal bool MatchesCompiled(D3DShaderInputs.Input input) => UniformQuery

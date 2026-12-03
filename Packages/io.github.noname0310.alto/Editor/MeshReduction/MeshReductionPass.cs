@@ -199,6 +199,16 @@ namespace Noname.AvatarTools.MeshReduction
         }
 
         internal static void Apply(BuildContext context)
+            => ApplyChanges(context);
+
+        internal static OptimizationChanges ApplyChanges(BuildContext context)
+        {
+            if (!context.GetState<MeshReductionState>().Pending) return default;
+            ApplyPending(context);
+            return new OptimizationChanges(0, AnalysisDomain.Meshes | AnalysisDomain.Hierarchy);
+        }
+
+        private static void ApplyPending(BuildContext context)
         {
             var state = context.GetState<MeshReductionState>();
             if (!state.Pending) return;

@@ -18,7 +18,7 @@ namespace Noname.AvatarTools.Meshes
         // Shader source availability and batching eligibility are not prerequisites.
         internal static int Apply(GameObject avatar, MeshOptimizationState settings, ObjectOptimizationState objects,
             AvatarAnimationIndex animations, AvatarDependencyGraph references, StaticTransformProof proof, Action<Mesh> save,
-            BlendShapeOptimization.BlendShapeProvenance shapeProvenance = null)
+            BlendShapeOptimization.BlendShapeProvenance shapeProvenance = null, ICollection<Renderer> changedRenderers = null)
         {
             if (!settings.RebindStaticBones || settings.Scope == null || proof.Mutations.Uncertain != null) return 0;
             int changed = 0;
@@ -57,6 +57,7 @@ namespace Noname.AvatarTools.Meshes
                 for (int i = 0; i < weights.Length; i++) renderer.SetBlendShapeWeight(i, weights[i]);
                 changed += plan.ReboundEntries;
                 settings.Changed = true;
+                changedRenderers?.Add(renderer);
             }
             return changed;
         }

@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
+using UnityEditor.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -10,16 +12,15 @@ namespace Noname.AvatarTools.Analysis
 {
     internal sealed partial class ShaderPropertyUsage
     {
-        private readonly Dictionary<Shader, string> nativeDependencyIdentities = new();
-        private readonly Dictionary<(ShaderData.Pass, string), string> nativeArtifactIdentities = new();
+        private readonly Dictionary<(Shader, BuildTarget, bool), string> nativeDependencyIdentities = new();
+        private readonly Dictionary<(ShaderData.Pass, string, BuildTarget), string> nativeArtifactIdentities = new();
         private readonly Dictionary<string, string> nativeFileDigests = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string[]> nativeImportedDependencies = new(StringComparer.Ordinal);
-        private bool nativeEnvironmentRead;
-        private string nativeEnvironment;
+        private readonly Dictionary<BuildTarget, string> nativeEnvironments = new();
 
-        internal string NativeArtifactIdentity(ShaderData.Pass pass, string compiler)
+        internal string NativeArtifactIdentity(ShaderData.Pass pass, string compiler, BuildTarget target)
         {
-            var key = (pass, compiler);
+            var key = (pass, compiler, target);
             if (nativeArtifactIdentities.TryGetValue(key, out string previous)) return previous;
             Shader owner = null; PassIdentifier identifier = default;
             foreach (var pair in passSnapshots)
@@ -32,34 +33,34 @@ namespace Noname.AvatarTools.Analysis
             // CompileVariant is invoked on this pass, after any UsePass alias has
             // been proved. Its importing consumer is not a compiler input. Keep
             // consumer coverage proofs separate, with their full dependencies.
-            string identity = owner == null ? null : NativePreprocessIdentity(owner, owner, pass, identifier, compiler);
+            string identity = owner == null ? null : NativePreprocessIdentity(owner, owner, pass, identifier, compiler, target, false);
             nativeArtifactIdentities.Add(key, identity); return identity;
         }
 
-        internal string NativePreprocessIdentity(Shader root, Shader owner, ShaderData.Pass pass, PassIdentifier identifier, string compiler)
+        internal string NativePreprocessIdentity(Shader root, Shader owner, ShaderData.Pass pass, PassIdentifier identifier, string compiler, BuildTarget target, bool globalState = true)
         {
             if (!ContentFactCache.Enabled || compiler == null) return null;
             try
             {
-                string dependencies = NativeDependencyIdentity(root);
-                if (dependencies == null) return null;
-                return ContentFactCache.Shared.Key("native shader preprocessing", compiler, dependencies,
+                string dependencies = NativeDependencyIdentity(root, target, globalState), environment = NativeEnvironment(target);
+                if (dependencies == null || environment == null) return null;
+                return ContentFactCache.Shared.Key("native shader preprocessing", compiler, dependencies, environment,
                     ProgramSourceId(owner), identifier.SubshaderIndex.ToString(), identifier.PassIndex.ToString(), pass.Name,
                     ContentFactCache.TextDigest(PassSource(pass)));
             }
             catch (Exception) { return null; }
         }
 
-        private string NativeDependencyIdentity(Shader shader)
+        private string NativeDependencyIdentity(Shader shader, BuildTarget target, bool globalState)
         {
-            if (nativeDependencyIdentities.TryGetValue(shader, out string previous)) return previous;
+            var key = (shader, target, globalState);
+            if (nativeDependencyIdentities.TryGetValue(key, out string previous)) return previous;
             using var cost = AnalysisCost.Measure("Native shader dependency validation");
             var programs = GetPrograms(shader);
             string identity = null;
             var proof = Get(shader);
             if (programs.Uncertain == null && programs.NativeDependenciesComplete &&
-                !proof.MayExpandName("__TIME__") && !proof.MayExpandName("__DATE__") && !proof.MayExpandName("__TIMESTAMP__") &&
-                NativeEnvironment() is string environment)
+                !proof.MayExpandName("__TIME__") && !proof.MayExpandName("__DATE__") && !proof.MayExpandName("__TIMESTAMP__"))
             {
                 // Include all candidate paths, even absent and inactive includes.
                 // A newly installed optional package must invalidate the result.
@@ -72,7 +73,7 @@ namespace Noname.AvatarTools.Analysis
                 {
                     if (ShaderBuildSource.TryGenerated(dependency, out _, out _)) continue;
                     string asset = AssetDatabase.GetAssetPath(dependency);
-                    if (string.IsNullOrEmpty(asset)) { nativeDependencyIdentities.Add(shader, null); return null; }
+                    if (string.IsNullOrEmpty(asset)) { nativeDependencyIdentities.Add(key, null); return null; }
                     if (!nativeImportedDependencies.TryGetValue(asset, out var imported))
                         nativeImportedDependencies.Add(asset, imported = AssetDatabase.GetDependencies(asset, true));
                     foreach (string item in imported)
@@ -81,7 +82,7 @@ namespace Noname.AvatarTools.Analysis
                         if (path != null) paths.Add(path);
                     }
                 }
-                var parts = new List<string> { environment, paths.Count.ToString() };
+                var parts = new List<string> { paths.Count.ToString() };
                 foreach (string path in paths.OrderBy(p => p, StringComparer.Ordinal))
                 {
                     parts.Add(path);
@@ -92,7 +93,7 @@ namespace Noname.AvatarTools.Analysis
                         if (File.Exists(path))
                         {
                             if (nativeFileDigests.Count >= 4096 || new FileInfo(path).Length > 4 * 1024 * 1024)
-                            { nativeDependencyIdentities.Add(shader, null); return null; }
+                            { nativeDependencyIdentities.Add(key, null); return null; }
                             digest = ShaderAnalysisCache.Digest(File.ReadAllBytes(path));
                         }
                         nativeFileDigests.Add(path, digest);
@@ -109,7 +110,7 @@ namespace Noname.AvatarTools.Analysis
                     { record.Add(sourcePath); record.Add(ContentFactCache.TextDigest(source)); }
                     else
                     {
-                        if (string.IsNullOrEmpty(asset)) { nativeDependencyIdentities.Add(shader, null); return null; }
+                        if (string.IsNullOrEmpty(asset)) { nativeDependencyIdentities.Add(key, null); return null; }
                         record.Add(asset); record.Add(AssetDatabase.GetAssetDependencyHash(asset).ToString());
                     }
                     record.Add(dependency.name);
@@ -121,7 +122,10 @@ namespace Noname.AvatarTools.Analysis
                         // Global keywords only override matching, overridable
                         // entries in this shader's imported keyword space. An
                         // unrelated shader import must not invalidate every pass.
-                        if (keyword.isOverridable) record.Add(Shader.IsKeywordEnabled(keyword.name) ? "enabled" : "disabled");
+                        // CompileVariant receives an explicit keyword set. Live
+                        // global state selects coverage, not the bytes of that
+                        // explicitly requested variant.
+                        if (globalState && keyword.isOverridable) record.Add(Shader.IsKeywordEnabled(keyword.name) ? "enabled" : "disabled");
                     }
                     records.Add((ProgramSourceId(dependency), record));
                 }
@@ -138,25 +142,63 @@ namespace Noname.AvatarTools.Analysis
                 foreach (var record in records) parts.AddRange(record.Values);
                 identity = ContentFactCache.Shared.Key("native shader dependencies", parts.ToArray());
             }
-            nativeDependencyIdentities.Add(shader, identity); return identity;
+            nativeDependencyIdentities.Add(key, identity); return identity;
         }
 
-        private string NativeEnvironment()
+        private static readonly MethodInfo PlatformKeywords = typeof(ShaderUtil).GetMethod("GetShaderPlatformKeywordsForBuildTarget",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new[] { typeof(ShaderCompilerPlatform), typeof(BuildTarget), typeof(GraphicsTier) }, null);
+        private static readonly PropertyInfo DisableOptimization = typeof(ShaderUtil).GetProperty("disableShaderOptimization",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        internal string NativeArtifactMiss(ShaderData.Pass pass, string compiler, BuildTarget target, string variant)
         {
-            if (nativeEnvironmentRead) return nativeEnvironment;
-            nativeEnvironmentRead = true;
-            // These are live serialized settings: reading ProjectSettings files
-            // alone would miss edits made through editor APIs without a save.
-            var parts = new List<string> { EditorUserBuildSettings.activeBuildTarget.ToString(),
-                EditorUserBuildSettings.selectedBuildTargetGroup.ToString(), QualitySettings.activeColorSpace.ToString(),
-                QualitySettings.GetQualityLevel().ToString(), Application.unityVersion };
-            foreach (string name in new[] { "GraphicsSettings", "QualitySettings", "PlayerSettings" })
+            foreach (var pair in passSnapshots)
             {
-                var settings = Unsupported.GetSerializedAssetInterfaceSingleton(name);
-                if (settings == null) return null;
-                parts.Add(name); parts.Add(EditorJsonUtility.ToJson(settings));
+                if (pair.Value != pass) continue;
+                var owner = pair.Key.Item1;
+                string origin = AssetDatabase.GetAssetPath(owner);
+                if (string.IsNullOrEmpty(origin)) origin = ProgramSourceId(owner) + "/" + owner.name;
+                return CacheInputHistory.CompareAndRecord(ContentFactCache.Shared,
+                    origin + "/" + pair.Key.Item2 + "/" + pair.Key.Item3 + "/" + variant,
+                    new[] { "compiler", "platform defines/options", "source/import/include dependencies", "pass source" },
+                    new[] { compiler, NativeEnvironment(target), NativeDependencyIdentity(owner, target, false), ContentFactCache.TextDigest(PassSource(pass)) });
             }
-            return nativeEnvironment = ContentFactCache.Shared.Key("native shader environment", parts.ToArray());
+            return "untracked pass";
+        }
+
+        internal string NativeEnvironment(BuildTarget target)
+        {
+            if (nativeEnvironments.TryGetValue(target, out string previous)) return previous;
+            string identity = null;
+            try
+            {
+                // Unity's CompileVariant/PreprocessVariant wrappers obtain these
+                // exact built-in defines for the requested target and tier. This
+                // https://github.com/Unity-Technologies/UnityCsReference/blob/2022.3/Editor/Mono/ShaderUtil.cs
+                // is the compiler input projection, not a hand-maintained list of
+                // project settings. Tier changes, color space and compiler flags
+                // still invalidate; application metadata and other platforms do not.
+                // An unavailable API disables persistence, never shader analysis.
+                var backends = ShaderMeshInputs.Backends(PlayerSettings.GetGraphicsAPIs(target));
+                if (PlatformKeywords != null && DisableOptimization != null && backends != null && backends.Length != 0)
+                {
+                    var parts = new List<string> { Application.unityVersion, target.ToString(),
+                        QualitySettings.activeColorSpace.ToString(), DisableOptimization.GetValue(null).ToString() };
+                    foreach (var backend in backends)
+                    foreach (var tier in ShaderMeshInputs.Tiers)
+                    {
+                        var defines = PlatformKeywords.Invoke(null, new object[] { backend, target, tier }) as BuiltinShaderDefine[];
+                        if (defines == null) { nativeEnvironments.Add(target, null); return null; }
+                        Array.Sort(defines);
+                        parts.Add(backend.ToString()); parts.Add(tier.ToString());
+                        parts.Add(string.Join(";", defines));
+                    }
+                    identity = ContentFactCache.Shared.Key("native shader environment", parts.ToArray());
+                }
+            }
+            catch (Exception) { /* Unknown compiler environments are not persistent. */ }
+            nativeEnvironments.Add(target, identity); return identity;
         }
     }
 }

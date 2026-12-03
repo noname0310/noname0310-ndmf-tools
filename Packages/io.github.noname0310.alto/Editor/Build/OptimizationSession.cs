@@ -20,6 +20,11 @@ namespace Noname.AvatarTools.Build
     // an external-plugin boundary. A failed pass invalidates its possible writes too.
     internal sealed class OptimizationAnalysis
     {
+        internal interface IIncrementalFact
+        {
+            // Return true only when all affected entries have been discarded.
+            bool Invalidate(OptimizationChanges changes);
+        }
         // Differential validation only. The exhaustive path computes the same
         // fixed point while discarding every live-avatar fact at each mutation.
         internal static bool ExhaustiveInvalidation;
@@ -72,14 +77,16 @@ namespace Noname.AvatarTools.Build
             }
             else
             {
-                foreach (var snapshot in avatars) snapshot.Invalidate(changed);
+                foreach (var snapshot in avatars) snapshot.Invalidate(mutation);
                 if (references != null)
                 {
                     if (mutation.ReferenceOwners == null) references.Invalidate(changed);
                     else foreach (var owner in mutation.ReferenceOwners) references.Invalidate(owner);
                 }
             }
-            foreach (var key in entries.Where(p => (p.Value.Dependencies & changed) != 0).Select(p => p.Key).ToArray()) entries.Remove(key);
+            foreach (var key in entries.Where(p => (ExhaustiveInvalidation || (p.Value.Dependencies & changed) != 0) &&
+                (ExhaustiveInvalidation || !(p.Value.Value is IIncrementalFact incremental) || !incremental.Invalidate(mutation)))
+                .Select(p => p.Key).ToArray()) entries.Remove(key);
         }
         internal ShaderPropertyUsage Shaders => Get(typeof(ShaderPropertyUsage), AnalysisDomain.ShaderSources,
             () => new ShaderPropertyUsage(ShaderAnalysisArtifacts.ShareAcrossSnapshots ? shaderArtifacts : new ShaderAnalysisArtifacts()));
@@ -149,14 +156,27 @@ namespace Noname.AvatarTools.Build
         }
 
         internal static void Step(BuildContext context, string name, AnalysisDomain writes, Action<BuildContext> run)
+            => StepChanges(context, name, writes, current => { run(current); return new OptimizationChanges(0, writes); });
+
+        internal static void StepChanges(BuildContext context, string name, AnalysisDomain writes, Func<BuildContext, OptimizationChanges> run)
         {
             var watch = Stopwatch.StartNew();
             var report = context.GetState<OptimizationBuildReport>();
             using var measurement = OptimizationMeasurement.Begin(report, "Step", name);
-            try { run(context); }
+            var changes = new OptimizationChanges(0, writes);
+            try
+            {
+                var actual = run(context);
+                if ((actual.Domains & ~writes) != 0)
+                {
+                    changes = new OptimizationChanges(0, writes | actual.Domains);
+                    throw new InvalidOperationException("Undeclared mutation from " + name + ": " + actual.Domains);
+                }
+                changes = actual;
+            }
             finally
             {
-                context.GetState<OptimizationAnalysis>().Invalidate(writes);
+                context.GetState<OptimizationAnalysis>().Invalidate(changes);
                 if (report.Input != null) report.Messages.Add("Optimization step " + name + ": " + watch.ElapsedMilliseconds + " ms.");
             }
             measurement?.Complete();

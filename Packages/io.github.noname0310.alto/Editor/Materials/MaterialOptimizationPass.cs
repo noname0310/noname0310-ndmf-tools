@@ -17,7 +17,7 @@ namespace Noname.AvatarTools.Materials
     {
         internal ALTOTraceAndOptimizeMaterials Component;
         internal OptimizationBuildScope Scope;
-        internal bool Clean, Share, BakeLilToon, BakeShaderInputs;
+        internal bool Clean, Share, BakeLilToon, BakeShaderInputs, RemoveResources;
         internal readonly HashSet<ObjectReference> Preserved = new();
         internal readonly List<(Renderer Original, bool Protected)> Inputs = new();
     }
@@ -36,6 +36,7 @@ namespace Noname.AvatarTools.Materials
                 state.Clean = component.RemoveUnusedSavedProperties; state.Share = component.ShareEquivalentMaterials;
                 state.BakeLilToon = component.BakeLilToonMainTextures;
                 state.BakeShaderInputs = component.BakeConstantShaderInputs;
+                state.RemoveResources = component.RemoveUnusedMaterialResources;
                 foreach (var material in (component.PreserveMaterials ?? new()).Where(m => m != null)) state.Preserved.Add(ObjectRegistry.GetReference(material));
             }
             foreach (var component in all.Except(enabled)) Object.DestroyImmediate(component);
@@ -62,13 +63,20 @@ namespace Noname.AvatarTools.Materials
         }
 
         internal static void Apply(BuildContext context)
+            => ApplyChanges(context);
+
+        internal static OptimizationChanges ApplyChanges(BuildContext context)
         {
-            try { ApplyCore(context); }
+            OptimizationChanges changes = default;
+            int markers = 0;
+            try { changes = ApplyCore(context); }
             finally
             {
                 CaptureMappedInputs(context.GetState<MaterialOptimizationState>());
-                foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeMaterials>(true)) Object.DestroyImmediate(component);
+                foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeMaterials>(true))
+                { Object.DestroyImmediate(component); markers++; }
             }
+            return changes + OptimizationChanges.From(markers, AnalysisDomain.Hierarchy);
         }
 
         private static void CaptureMappedInputs(MaterialOptimizationState state)
@@ -82,6 +90,7 @@ namespace Noname.AvatarTools.Materials
         }
 
         internal static void BakeBeforeAtlas(BuildContext context) => ApplyCore(context, true);
+        internal static OptimizationChanges BakeBeforeAtlasChanges(BuildContext context) => ApplyCore(context, true);
 
         internal static void SpecializeFinal(BuildContext context)
         {
@@ -108,16 +117,16 @@ namespace Noname.AvatarTools.Materials
             ResolvedParameterPolicy policy, IReadOnlyDictionary<string, string> paths, Action<Object> save)
         {
             var state = context.GetState<MaterialOptimizationState>();
-            if (!state.BakeShaderInputs || state.Scope == null || policy.Uncertain) return default;
+            if ((!state.BakeShaderInputs && !state.RemoveResources) || state.Scope == null || policy.Uncertain) return default;
             var report = context.GetState<OptimizationBuildReport>();
             var objects = context.GetState<ObjectOptimizationState>();
-            using var measurement = OptimizationMeasurement.Begin(report, "final material output", "shared shader constants");
+            using var measurement = OptimizationMeasurement.Begin(report, "final material output", "shader constants and unused resources");
             var analysis = context.GetState<OptimizationAnalysis>();
             AnalysisDomain domains = AnalysisDomain.None;
             var referenceOwners = new HashSet<Object>();
             try
             {
-                int changes = SharedShaderConstants.Apply(context.AvatarRootObject, entries, paths,
+                int changes = state.BakeShaderInputs ? SharedShaderConstants.Apply(context.AvatarRootObject, entries, paths,
                     context.GetState<OptimizationBuildEnvironment>().Target,
                     renderer => state.Scope.Contains(renderer.transform) && !objects.Protected(renderer) && !ProtectedInput(state, renderer),
                     material => state.Preserved.Contains(ObjectRegistry.GetReference(material)), save, report.Messages, policy.Preserved,
@@ -125,7 +134,19 @@ namespace Noname.AvatarTools.Materials
                     renderer => context.GetState<OptimizationPolicy>().AllowsInitialValueChanges(renderer.transform),
                     renderer => context.GetState<OptimizationPolicy>().AllowsShaderConstantFolding(renderer.transform),
                     analysis.Avatar(context.AvatarRootObject, entries, paths, policy.Preserved), changed => domains |= changed,
-                    owner => referenceOwners.Add(owner));
+                    owner => referenceOwners.Add(owner)) : 0;
+                analysis.Invalidate(new OptimizationChanges(changes, domains, referenceOwners));
+                if (state.RemoveResources)
+                {
+                    using var resourcesMeasurement = OptimizationMeasurement.Begin(report, "Step", "unused material resources");
+                    changes += UnusedMaterialResources.Apply(context.AvatarRootObject, entries, paths,
+                        context.GetState<OptimizationBuildEnvironment>().Target,
+                        renderer => state.Scope.Contains(renderer.transform) && !objects.Protected(renderer) && !ProtectedInput(state, renderer),
+                        material => state.Preserved.Contains(ObjectRegistry.GetReference(material)), save, report.Messages, policy.Preserved,
+                        analysis.Shaders, analysis.Avatar(context.AvatarRootObject, entries, paths, policy.Preserved),
+                        changed => domains |= changed, owner => referenceOwners.Add(owner));
+                    resourcesMeasurement?.Complete();
+                }
                 var mutation = new OptimizationChanges(changes, domains, referenceOwners);
                 analysis.Invalidate(mutation);
                 measurement?.Complete();
@@ -134,10 +155,10 @@ namespace Noname.AvatarTools.Materials
             catch { analysis.Invalidate(AnalysisDomain.Materials | AnalysisDomain.Animation); throw; }
         }
 
-        private static void ApplyCore(BuildContext context, bool bakeOnly = false)
+        private static OptimizationChanges ApplyCore(BuildContext context, bool bakeOnly = false)
         {
             var state = context.GetState<MaterialOptimizationState>();
-            if (state.Scope == null || (bakeOnly ? !state.BakeLilToon : !state.Clean && !state.Share && !state.BakeLilToon)) return;
+            if (state.Scope == null || (bakeOnly ? !state.BakeLilToon : !state.Clean && !state.Share && !state.BakeLilToon)) return default;
             var avatar = context.AvatarRootObject; var report = context.GetState<OptimizationBuildReport>();
             report.Initialize(avatar, context.GetState<OptimizationBuildEnvironment>().Target.ToString());
             var watch = Stopwatch.StartNew();
@@ -148,7 +169,7 @@ namespace Noname.AvatarTools.Materials
             var animations = AvatarAnimationIndex.Create(avatar, entries, services.ObjectPathRemapper.GetVirtualToRealPathMap(), policy.Preserved);
             string issue = ObjectOptimizationSafety.UnsupportedRuntime(avatar) ?? animations.UnsafeReason;
             if (policy.Uncertain || issue != null)
-            { report.Messages.Add("Material optimization retained inputs: " + (issue ?? "unverified Preserve mapping")); return; }
+            { report.Messages.Add("Material optimization retained inputs: " + (issue ?? "unverified Preserve mapping")); return default; }
             var objectState = context.GetState<ObjectOptimizationState>();
             var liveInputs = RendererInputLiveness.Analyze(objectState, animations, context.GetState<OptimizationAnalysis>().Shaders);
             var renderers = avatar.GetComponentsInChildren<Renderer>(true).Where(r => (r is SkinnedMeshRenderer || r is MeshRenderer) &&
@@ -213,21 +234,31 @@ namespace Noname.AvatarTools.Materials
                 replacements.Add(source, result);
             }
             foreach (var material in created) context.AssetSaver.SaveAsset(material);
+            var changedOwners = new HashSet<Object>();
+            int changedCurves = 0;
             foreach (var renderer in renderers)
             {
                 var materials = renderer.sharedMaterials;
-                for (int i = 0; i < materials.Length; i++) if (materials[i] != null && replacements.TryGetValue(materials[i], out var replacement)) materials[i] = replacement;
-                renderer.sharedMaterials = materials;
+                bool edited = false;
+                for (int i = 0; i < materials.Length; i++)
+                    if (materials[i] != null && replacements.TryGetValue(materials[i], out var replacement) && materials[i] != replacement)
+                    { materials[i] = replacement; edited = true; }
+                if (edited) { renderer.sharedMaterials = materials; changedOwners.Add(renderer); }
             }
             foreach (var use in safeSwaps)
             {
                 var keys = use.ObjectKeys.ToArray();
+                bool edited = false;
                 for (int i = 0; i < keys.Length; i++)
-                    if (keys[i].value is Material material && replacements.TryGetValue(material, out var replacement)) keys[i].value = replacement;
-                use.Clip.SetObjectCurve(use.Binding, keys);
+                    if (keys[i].value is Material material && replacements.TryGetValue(material, out var replacement) && material != replacement)
+                    { keys[i].value = replacement; edited = true; }
+                if (edited) { use.Clip.SetObjectCurve(use.Binding, keys); changedCurves++; }
             }
             report.Messages.Add("Material optimization: " + removed + " unused saved properties removed; " + shared +
                 " equivalent materials shared; " + baked + " lilToon textures baked across " + renderers.Count + " renderers; " + watch.ElapsedMilliseconds + " ms. Source assets retained.");
+            int changes = changedOwners.Count + changedCurves;
+            return new OptimizationChanges(changes, changes == 0 ? AnalysisDomain.None : AnalysisDomain.Materials |
+                (changedCurves == 0 ? AnalysisDomain.None : AnalysisDomain.Animation), changedOwners);
         }
     }
 }

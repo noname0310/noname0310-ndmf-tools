@@ -126,15 +126,16 @@ namespace Noname.AvatarTools.Analysis
         {
             if (!ContentFactCache.Enabled) return null;
             if (nativeBuildIdentities.TryGetValue((shader, target), out string previous)) return previous;
-            string dependencies = NativeDependencyIdentity(shader), compiler = UnityShaderCompilerIdentity.D3D;
+            string dependencies = NativeDependencyIdentity(shader, target, true), compiler = UnityShaderCompilerIdentity.D3D;
+            string environment = NativeEnvironment(target);
             string decoder = D3DShaderInputs.CompilerFingerprint;
-            if (dependencies == null || compiler == null || decoder == null) return null;
+            if (dependencies == null || environment == null || compiler == null || decoder == null) return null;
             var programs = GetPrograms(shader);
             string imported = string.Join(";", programs.Passes.Select(p =>
                 p.Identifier.SubshaderIndex + ":" + p.Identifier.PassIndex + ":" + ContentFactCache.TextDigest(PassSource(p.Pass))));
             string keywords = string.Join(";", shader.keywordSpace.keywords.OrderBy(k => k.name, StringComparer.Ordinal)
                 .Select(k => k.name + ":" + k.type + ":" + k.isOverridable + ":" + k.isDynamic));
-            string identity = ContentFactCache.Shared.Key("native shader build inputs", dependencies, compiler, decoder, imported,
+            string identity = ContentFactCache.Shared.Key("native shader build inputs", dependencies, environment, compiler, decoder, imported,
                 target.ToString(), "D3D", keywords, string.Join(";", PlayerSettings.GetGraphicsAPIs(target)));
             nativeBuildIdentities.Add((shader, target), identity);
             return identity;

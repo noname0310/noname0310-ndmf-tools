@@ -18,10 +18,13 @@ namespace Noname.AvatarTools.ParameterPolicy
         internal static IEnumerable<string> ExternalNames(GameObject avatar) => AvatarParameterInputs.ExternalNames(avatar);
 
         internal static void Apply(BuildContext context)
+            => ApplyChanges(context);
+
+        internal static OptimizationChanges ApplyChanges(BuildContext context)
         {
             var state = context.GetState<ParameterPolicyState>();
             if (!state.Enabled || (state.Frozen.Count == 0 && state.DefaultFrozen.Count == 0 &&
-                state.FreezeMode == AnimatorParameterFreezeMode.SelectedParameters)) return;
+                state.FreezeMode == AnimatorParameterFreezeMode.SelectedParameters)) return default;
             var watch = Stopwatch.StartNew();
             var animationLease = Noname.AvatarTools.Build.OptimizationSession.Acquire(context);
             var services = animationLease.Services;
@@ -35,7 +38,8 @@ namespace Noname.AvatarTools.ParameterPolicy
                 if (policy.Uncertain)
                     throw new InvalidOperationException("Parameter freezing requires verified Preserve mappings. Fix the parameter-policy diagnostics first.");
                 var report = context.GetState<OptimizationBuildReport>();
-                if (!state.FreezeResolved)
+                bool newlyResolved = !state.FreezeResolved;
+                if (newlyResolved)
                 {
                     if (state.FreezeMode != AnimatorParameterFreezeMode.SelectedParameters)
                     {
@@ -54,7 +58,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                     state.ControlInputs.IntersectWith(state.Constants.Keys);
                     state.FreezeResolved = true;
                 }
-                if (state.Constants.Count == 0) return;
+                if (state.Constants.Count == 0) return OptimizationChanges.From(newlyResolved ? 1 : 0, AnalysisDomain.Animation);
                 ValidateEnvironment(context.AvatarRootObject, state.Constants, policy);
                 ParameterFreezeScope.Validate(context.AvatarRootObject, state.Scope, entries, state.Constants.Keys,
                     services.ObjectPathRemapper.GetVirtualToRealPathMap());
@@ -76,6 +80,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                 var message = "Parameter specialization: " + changes + "; " + watch.ElapsedMilliseconds + " ms.";
                 report.Messages.Add(message);
                 UnityEngine.Debug.Log("[ALTO] " + message, context.AvatarRootObject);
+                return OptimizationChanges.From(changes.Changes + (newlyResolved ? 1 : 0), AnalysisDomain.Animation);
             }
             finally
             {

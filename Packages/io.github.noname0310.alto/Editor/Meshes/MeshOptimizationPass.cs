@@ -129,13 +129,21 @@ namespace Noname.AvatarTools.Meshes
             => ApplyAndCountChanges(context);
 
         internal static int ApplyAndCountChanges(BuildContext context)
+            => ApplyChanges(context).Count;
+
+        internal static OptimizationChanges ApplyChanges(BuildContext context)
         {
-            try { return ApplyCore(context); }
+            int changes = 0;
+            try { changes = ApplyCore(context); }
             finally
             {
                 CaptureMappedInputs(context.GetState<MeshOptimizationState>());
-                foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeMeshes>(true)) Object.DestroyImmediate(component);
+                foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeMeshes>(true))
+                { Object.DestroyImmediate(component); changes++; }
             }
+            var mutation = OptimizationChanges.From(changes, AnalysisDomain.Animation | AnalysisDomain.Hierarchy | AnalysisDomain.Meshes);
+            context.GetState<OptimizationAnalysis>().Invalidate(mutation);
+            return mutation;
         }
 
         internal static void CaptureMappedInputs(MeshOptimizationState settings)
@@ -259,6 +267,8 @@ namespace Noname.AvatarTools.Meshes
                 PreserveParticleRandomSequence = settings.PreserveParticleRandomSequence,
                 PermissionsFor = renderer => permissionsByRenderer[renderer], Mutations = mutations };
             var candidates = new List<MeshMergeCandidate>();
+            var memo = context.GetState<OptimizationAnalysis>().Get(typeof(MeshPlanningCache), AnalysisDomain.All, () => new MeshPlanningCache());
+            memo.Begin(animations, shaderSources, mergePolicy, reset: converted != 0 || hiddenTriangles != 0 || independentlyRebound != 0);
             var invariants = animations.Bindings.Any(u => u.Binding.propertyName == MeshMergeAnalysis.UpdateWhenOffscreenProperty) ?
                 new InvariantComponentSettings(animations, animations.Reachability, entries) : null;
             foreach (var renderer in renderers)
@@ -267,7 +277,11 @@ namespace Noname.AvatarTools.Meshes
                 { report.Messages.Add("Mesh retained '" + renderer.name + "': explicit preservation."); continue; }
                 if (InputProtected(settings, renderer, out var inputReason))
                 { report.Messages.Add("Mesh retained '" + renderer.name + "': " + inputReason + "."); continue; }
-                var candidate = MeshMergeAnalysis.Inspect(renderer, avatar, animations, references, context.GetState<OptimizationAnalysis>().Shaders, out string reason, mergePolicy, invariants);
+                var candidate = memo.Inspect(renderer, () =>
+                {
+                    var inspected = MeshMergeAnalysis.Inspect(renderer, avatar, animations, references, shaderSources, out string issue, mergePolicy, invariants);
+                    return (inspected, issue);
+                }, out string reason);
                 if (candidate != null)
                 {
                     if (mergePolicy.ConvertsRigid(renderer) && RigidMeshConversion.Unweighted(renderer.sharedMesh))
@@ -282,7 +296,7 @@ namespace Noname.AvatarTools.Meshes
             phaseWatch.Restart();
             var skinning = new Dictionary<SkinnedMeshRenderer, StaticSkinningPlan>();
             int removed = 0, slots = 0, groups = 0, vertices = 0, palette = 0, rebound = independentlyRebound, equivalentVisibility = 0;
-            var planning = new MeshMergePlanning(mergePolicy);
+            var planning = memo.Planning;
             var partitions = MeshMergeAnalysis.Group(candidates, settings.MergeRenderers, mergePolicy, planning);
             foreach (var partition in partitions.Skip(1))
             {
@@ -375,8 +389,10 @@ namespace Noname.AvatarTools.Meshes
                 " unweighted meshes assigned rigid skinning; material-slot reordering permitted for " +
                 permissionsByRenderer.Values.Count(p => (p & MeshOptimizationPermissions.MaterialSlotReordering) != 0) + " inspected renderers" +
                 "; " + equivalentVisibility + " groups use equivalent Animator visibility outputs; " + watch.ElapsedMilliseconds + " ms.");
-            context.GetState<OptimizationAnalysis>().Invalidate(AnalysisDomain.Animation | AnalysisDomain.Hierarchy | AnalysisDomain.Meshes);
-            return groups + converted + weighted + independentlyRebound + hiddenTriangles;
+            int changes = groups + converted + weighted + independentlyRebound + hiddenTriangles;
+            context.GetState<OptimizationAnalysis>().Invalidate(OptimizationChanges.From(changes,
+                AnalysisDomain.Animation | AnalysisDomain.Hierarchy | AnalysisDomain.Meshes));
+            return changes;
         }
 
         internal static void Merge(IReadOnlyList<MeshMergeCandidate> group, string destinationPath, bool mergeSlots, Action<Mesh> save, bool removeUnusedData = false,

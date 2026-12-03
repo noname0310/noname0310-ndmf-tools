@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.ObjectOptimization;
+using Noname.AvatarTools.Build;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Analysis
@@ -18,7 +19,7 @@ namespace Noname.AvatarTools.Analysis
         private readonly Func<IReadOnlyDictionary<string, string>> currentPaths;
         private readonly ObjectOptimizationState settings;
         private readonly IEnumerable<string> preserved;
-        private readonly ShaderPropertyUsage shaders;
+        private ShaderPropertyUsage shaders;
         private readonly AvatarAnalysisSnapshot shared;
         private AvatarAnimationIndex index;
         private AvatarDependencyGraph transforms, objects;
@@ -61,10 +62,12 @@ namespace Noname.AvatarTools.Analysis
             ? objects ??= AvatarDependencyGraph.Create(avatar, Index, settings, true, shaders, References)
             : transforms ??= AvatarDependencyGraph.Create(avatar, Index, settings, false, shaders, References);
 
-        internal int Rewrite(Func<int> run)
+        internal int Rewrite(Func<int> run, AnalysisDomain writes = AnalysisDomain.All & ~AnalysisDomain.ShaderSources,
+            bool preservesParameterFlow = false, bool knownDestruction = false)
         {
             using var cost = AnalysisCost.Measure("Object snapshot/rewrite transaction");
             int destructionVersion = settings.DestructionVersion;
+            int externalVersion = settings.ExternalDestructionVersion;
             bool unchanged = false, completed = false;
             try
             {
@@ -76,16 +79,29 @@ namespace Noname.AvatarTools.Analysis
                 completed = true;
                 return changes;
             }
-            finally { if (!unchanged) Invalidate(!completed || settings.DestructionVersion != destructionVersion); }
+            finally
+            {
+                if (!unchanged)
+                {
+                    bool external = !completed || settings.ExternalDestructionVersion != externalVersion ||
+                        !knownDestruction && settings.DestructionVersion != destructionVersion;
+                    Invalidate(new OptimizationChanges(0, external ? AnalysisDomain.All : writes,
+                        preservesParameterFlow: !external && preservesParameterFlow));
+                }
+            }
         }
 
         internal void Invalidate(bool externalMutation = false)
+            => Invalidate(new OptimizationChanges(0, externalMutation ? AnalysisDomain.All : AnalysisDomain.All & ~AnalysisDomain.ShaderSources));
+
+        internal void Invalidate(OptimizationChanges changes)
         {
             using var cost = AnalysisCost.Measure("Object snapshot/invalidation requested");
             if (index != null || transforms != null || objects != null || references != null || mutations != null || initialReaders != null)
                 AnalysisCost.Count("Object snapshot/captured facts discarded");
             index = null; transforms = objects = null; references = null; mutations = null; initialReaders = null;
-            shared?.Invalidate(externalMutation);
+            if ((changes.Domains & AnalysisDomain.ShaderSources) != 0) shaders = new ShaderPropertyUsage();
+            shared?.Commit(changes);
         }
     }
 }

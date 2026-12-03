@@ -27,7 +27,7 @@ namespace Noname.AvatarTools.Build
             OptimizationSession.Step(context, "rendering exclusions", AnalysisDomain.Hierarchy | AnalysisDomain.Meshes | AnalysisDomain.Materials | AnalysisDomain.Animation,
                 MaterialFilterPass.Apply);
             OptimizationSession.Step(context, "mesh renderer settings", AnalysisDomain.Hierarchy | AnalysisDomain.Meshes, MeshRendererSettingsOverridePass.Apply);
-            OptimizationSession.Step(context, "parameter specialization", AnalysisDomain.Animation, ParameterFreezePass.Apply);
+            OptimizationSession.StepChanges(context, "parameter specialization", AnalysisDomain.Animation, ParameterFreezePass.ApplyChanges);
             OptimizationSession.Step(context, "physics filtering", AnalysisDomain.Physics | AnalysisDomain.Hierarchy | AnalysisDomain.Animation, PhysBoneFilterPass.Apply);
             OptimizationSession.Step(context, "Contact filtering", AnalysisDomain.ExternalInputs | AnalysisDomain.Hierarchy | AnalysisDomain.Animation, ContactFilterPass.Apply);
             OptimizationFixedPoint.PrepareInputs(context);
@@ -37,7 +37,7 @@ namespace Noname.AvatarTools.Build
                 OptimizationSession.Step(context, "occluded region removal", AnalysisDomain.Meshes, OcclusionPass.Apply);
                 OptimizationSession.Step(context, "BlendShape simplification", AnalysisDomain.Animation | AnalysisDomain.Meshes | AnalysisDomain.Hierarchy, ALTOPlugin.Apply);
             }
-            OptimizationSession.Step(context, "static material texture baking", AnalysisDomain.Materials | AnalysisDomain.Animation, MaterialOptimizationPass.BakeBeforeAtlas);
+            OptimizationSession.StepChanges(context, "static material texture baking", AnalysisDomain.Materials | AnalysisDomain.Animation, MaterialOptimizationPass.BakeBeforeAtlasChanges);
         });
 
         internal static void AfterAtlas(BuildContext context) => OptimizationSession.RunBoundary(context, "after atlas", () =>
@@ -68,11 +68,12 @@ namespace Noname.AvatarTools.Build
         internal static void AfterExternalOptimizers(BuildContext context) => OptimizationSession.RunBoundary(context, "after external optimizers", () =>
         {
             MaterialAtlasPass.CaptureMappedInputs(context);
-            OptimizationSession.Step(context, "late generated output filtering", AnalysisDomain.ExternalInputs | AnalysisDomain.Hierarchy |
-                AnalysisDomain.Animation | AnalysisDomain.Physics | AnalysisDomain.Meshes | AnalysisDomain.Materials, GeneratedOutputFilterPass.Apply);
-            OptimizationSession.Step(context, "material data simplification", AnalysisDomain.Materials | AnalysisDomain.Animation, MaterialOptimizationPass.Apply);
-            OptimizationSession.Step(context, "combined parameter validation", AnalysisDomain.Animation, ParameterFreezePass.Apply);
-            OptimizationSession.Step(context, "final initial visibility policy", AnalysisDomain.Animation | AnalysisDomain.Hierarchy, InitialVisibilityPolicy.Apply);
+            OptimizationSession.StepChanges(context, "late generated output filtering", AnalysisDomain.ExternalInputs | AnalysisDomain.Hierarchy |
+                AnalysisDomain.Animation | AnalysisDomain.Physics | AnalysisDomain.Meshes | AnalysisDomain.Materials, GeneratedOutputFilterPass.ApplyChanges);
+            OptimizationSession.StepChanges(context, "material data simplification", AnalysisDomain.Materials | AnalysisDomain.Animation | AnalysisDomain.Hierarchy, MaterialOptimizationPass.ApplyChanges);
+            OptimizationSession.StepChanges(context, "combined parameter validation", AnalysisDomain.Animation, ParameterFreezePass.ApplyChanges);
+            OptimizationSession.StepChanges(context, "final initial visibility policy", AnalysisDomain.Animation | AnalysisDomain.Hierarchy,
+                current => OptimizationChanges.From(InitialVisibilityPolicy.ApplyAndCountChanges(current), AnalysisDomain.Animation | AnalysisDomain.Hierarchy));
             OptimizationFixedPoint.Apply(context);
             MaterialAtlasPass.ValidateOmittedInputs(context);
         });

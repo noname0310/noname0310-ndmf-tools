@@ -12,7 +12,7 @@ namespace Noname.AvatarTools.Meshes
     internal sealed class MeshMergePlanning
     {
         internal static bool Reuse = true;
-        private readonly MeshMergePolicy policy;
+        private MeshMergePolicy policy;
         private readonly Dictionary<(MeshMergeCandidate, MeshMergeCandidate, bool), string> pairs = new();
         private readonly Dictionary<GroupKey, MeshMaterialAnimationPlan> plans = new();
         private readonly Dictionary<MeshMergeCandidate, Candidate> candidates = new();
@@ -40,6 +40,7 @@ namespace Noname.AvatarTools.Meshes
             }
             public override bool Equals(object obj) => obj is GroupKey key && Equals(key);
             public override int GetHashCode() => hash;
+            internal bool Contains(MeshMergeCandidate candidate) => Array.IndexOf(members, candidate) >= 0;
         }
 
         private sealed class Candidate
@@ -49,7 +50,15 @@ namespace Noname.AvatarTools.Meshes
         }
 
         internal MeshMergePlanning(MeshMergePolicy policy) { this.policy = policy; }
+        internal void UpdatePolicy(MeshMergePolicy value) => policy = value;
         internal void Clear() { pairs.Clear(); plans.Clear(); candidates.Clear(); reads.Clear(); }
+        internal void Invalidate(MeshMergeCandidate candidate)
+        {
+            candidates.Remove(candidate);
+            foreach (var key in pairs.Keys.Where(k => k.Item1 == candidate || k.Item2 == candidate).ToArray()) pairs.Remove(key);
+            foreach (var key in plans.Keys.Where(k => k.Contains(candidate)).ToArray()) plans.Remove(key);
+            foreach (var key in reads.Keys.Where(k => k.Item1 == candidate).ToArray()) reads.Remove(key);
+        }
 
         internal string Incompatibility(MeshMergeCandidate first, MeshMergeCandidate second, bool materialAnimations = true)
         {

@@ -13,6 +13,8 @@ namespace Noname.AvatarTools.Analysis
         internal static bool CacheCompleteCoverage = true;
         internal static bool CacheCompletedUnits = true;
         internal int CoverageCacheHits { get; private set; }
+        internal int RetainedInputCacheHits { get; private set; }
+        private const string RetainedInputKind = "retained shader input inspection";
         private const string UnitCoverageKind = "completed shader unit coverage";
 
         // This certificate includes the completed keyword fixed point, not just
@@ -41,6 +43,26 @@ namespace Noname.AvatarTools.Analysis
 
         private static void StoreCoverage(string key) => ContentFactCache.Shared.Store(CoverageKind, key, writer => writer.Write(true));
 
+        // A successfully inspected possible read is also reusable for the exact
+        // program, variant universe and complete constant premise set. It never
+        // authorizes removal. Do not persist compiler failures or incomplete
+        // inspections: they must be retried at a later build/snapshot boundary.
+        private bool HasRetainedInput(string coverage)
+        {
+            if (coverage == null) return false;
+            var cache = ContentFactCache.Shared;
+            string key = cache.Key(RetainedInputKind, coverage);
+            if (!cache.TryRead(RetainedInputKind, key, reader => reader.ReadBoolean(), out bool retained) || !retained) return false;
+            RetainedInputCacheHits++; return true;
+        }
+
+        private static void StoreRetainedInput(string coverage, string result)
+        {
+            if (coverage == null || result != IndexIssue) return;
+            var cache = ContentFactCache.Shared;
+            cache.Store(RetainedInputKind, cache.Key(RetainedInputKind, coverage), writer => writer.Write(true));
+        }
+
         // One complete pass/stage/tier keyword proof remains useful when a later
         // unit is live or unsupported. Only its actually observed constant
         // premises belong in the certificate; the exact source/environment and
@@ -48,7 +70,7 @@ namespace Noname.AvatarTools.Analysis
         private string UnitCoverageKey(InspectionUnit unit, BuildTarget target, ShaderInputQuery query, string keywords)
         {
             if (!CacheCompletedUnits || !ContentFactCache.Enabled ||
-                !preprocessingIdentities.TryGetValue(unit.Pass, out string identity) || identity == null) return null;
+                !preprocessingIdentities.TryGetValue((unit.Pass, target), out string identity) || identity == null) return null;
             return ContentFactCache.Shared.Key(UnitCoverageKind, identity, unit.Stage.ToString(), unit.Backend.ToString(),
                 unit.Tier.ToString(), target.ToString(), query.Signature, keywords);
         }

@@ -18,6 +18,9 @@ namespace Noname.AvatarTools
         [Tooltip("Remove saved properties and texture references only when no shader branch, dependency or VRChat fallback can use them. Source assets and Material Variants are retained.")]
         public bool RemoveUnusedSavedProperties = true;
 
+        [Tooltip("Remove texture references only after proving that no executable shader pass, reachable variant, animation, sampler state, derived texture value or VRChat fallback can observe them. Uses immutable material values for analysis without requiring shader replacement. Unknown uses and externally produced textures are retained.")]
+        public bool RemoveUnusedMaterialResources = true;
+
         [Tooltip("Share materials only when their serialized rendering settings, shader, keywords, tags, properties and textures match exactly. Editor labels may differ.")]
         public bool ShareEquivalentMaterials = true;
 

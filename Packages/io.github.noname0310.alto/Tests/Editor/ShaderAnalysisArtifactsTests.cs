@@ -332,7 +332,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 string Identity()
                 {
                     var sources = new ShaderPropertyUsage(); var pass = sources.GetPrograms(shader).Passes[0];
-                    return sources.NativePreprocessIdentity(shader, pass.Shader, pass.Pass, pass.Identifier, "test compiler");
+                    return sources.NativePreprocessIdentity(shader, pass.Shader, pass.Pass, pass.Identifier, "test compiler", BuildTarget.StandaloneWindows64);
                 }
                 string original = Identity(); Assert.That(original, Is.Not.Null); Assert.That(Identity(), Is.EqualTo(original));
                 // No AssetDatabase refresh: imported dependency hashes may still

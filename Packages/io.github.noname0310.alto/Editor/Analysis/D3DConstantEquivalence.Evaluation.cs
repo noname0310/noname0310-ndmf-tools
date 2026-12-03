@@ -19,8 +19,15 @@ namespace Noname.AvatarTools.Analysis
         { "add", "div", "max", "min", "mul", "eq", "ge", "lt", "ne", "and", "or", "xor", "iadd", "imax", "imin", "ieq", "ine", "ige", "ilt",
           "ishl", "ishr", "ushr", "umax", "umin", "uge", "ult" };
         private static readonly HashSet<string> Ternary = new(StringComparer.Ordinal) { "mad", "imad", "ubfe", "ibfe" };
+        // Read-only SM4/SM5 resource operations. Keep resource, sampler, address,
+        // comparison, gradient, LOD and control dependencies; do not numerically
+        // approximate their results. Unlisted opcodes fail the proof below.
+        // https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/shader-model-5-assembly--directx-hlsl-
+        // https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/resinfo--sm4---asm-
+        // https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/gather4-po-c--sm5---asm-
         private static readonly HashSet<string> Loads = new(StringComparer.Ordinal)
-        { "sample", "sample_l", "sample_b", "sample_d", "sample_c", "sample_c_lz", "ld", "ld_ms", "resinfo", "lod", "gather4", "gather4_c" };
+        { "sample", "sample_l", "sample_b", "sample_d", "sample_c", "sample_c_lz", "ld", "ld_ms",
+          "resinfo", "resinfo_uint", "resinfo_rcpFloat", "resinfo_rcpfloat", "lod", "gather4", "gather4_c", "gather4_po", "gather4_po_c" };
 
         // Pure lane-wise operations can share an evaluator without knowing a
         // host approximation of their numerical results. Output roles, operand

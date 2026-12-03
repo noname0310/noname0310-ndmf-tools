@@ -11,11 +11,11 @@ namespace Noname.AvatarTools.Analysis
         private const string Imported = Lexical + "/imported-programs/1";
         private const string Declarations = Lexical + "/declarations/2";
         private const string Preprocessing = Imported + "/preprocessing/1";
-        private const string NativeEnvironment = "native-environment/1";
+        private const string NativeEnvironment = "native-environment/2";
         private const string NativeDependencies = Imported + "/" + NativeEnvironment + "/dependencies/1";
         private const string NativeProgram = NativeDependencies + "/native-artifact/1";
         internal const string CompiledInputs = "compiled-input-inventory/1";
-        private const string NativeInputs = NativeProgram + "/" + Declarations + "/" + CompiledInputs + "/native-expression-proof/2";
+        private const string NativeInputs = NativeProgram + "/" + Declarations + "/" + CompiledInputs + "/native-expression-proof/3";
         private const string Slices = Preprocessing + "/" + Declarations + "/" + CompiledInputs + "/input-slices/1";
         private const string Coverage = NativeInputs + "/" + Slices + "/keyword-coverage/1";
         private const string Rewrite = Preprocessing + "/" + Declarations + "/source-rewrite/2";
@@ -24,6 +24,7 @@ namespace Noname.AvatarTools.Analysis
         // requires choosing its invalidation dependencies here.
         internal static string Revision(string kind) => kind switch
         {
+            "cache input history" => "input-history/1",
             "shader lexical summary" => Lexical,
             "shaderlab summary" => Lexical + "/shaderlab/1",
             "shader declarations" => Declarations,
@@ -37,6 +38,7 @@ namespace Noname.AvatarTools.Analysis
             "shader input slices" => Slices,
             "native shader build inputs" => NativeDependencies + "/" + Coverage,
             "complete shader input coverage" => Coverage,
+            "retained shader input inspection" => Coverage + "/retained-input/1",
             "completed shader unit coverage" => Coverage,
             "shader source rewrite dependencies" => Rewrite,
             "source shader constants" => Rewrite,

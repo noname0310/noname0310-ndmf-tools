@@ -37,6 +37,7 @@ namespace Noname.AvatarTools.Installer
         public List<AnimationClip> AdditionalExcludedAnimations = new();
         public bool BakeLilToonMainTextures;
         public bool BakeConstantShaderInputs;
+        public bool RemoveUnusedMaterialResources = true;
         public bool RemovePermanentlyHiddenGeometry = true;
         public bool CommonAllowCoordinateSpaceChanges;
         public bool CommonAllowTransparentSortingChanges;

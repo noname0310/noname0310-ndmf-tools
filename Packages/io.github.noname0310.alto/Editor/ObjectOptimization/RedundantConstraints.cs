@@ -21,7 +21,8 @@ namespace Noname.AvatarTools.ObjectOptimization
             ObjectAnalysisSnapshot snapshot = null)
         {
             snapshot ??= new ObjectAnalysisSnapshot(avatar, controllers, paths, settings, preservedParameters, shaders);
-            return snapshot.Rewrite(() => ApplyCore(avatar, controllers, paths, settings, preservedParameters, messages, shaders, snapshot));
+            return snapshot.Rewrite(() => ApplyCore(avatar, controllers, paths, settings, preservedParameters, messages, shaders, snapshot),
+                AnalysisDomain.Hierarchy, preservesParameterFlow: true, knownDestruction: true);
         }
 
         private static int ApplyCore(GameObject avatar, IDictionary<object, VirtualAnimatorController> controllers,
@@ -53,6 +54,7 @@ namespace Noname.AvatarTools.ObjectOptimization
             }
             if (!RefreshAnalysis()) return 0;
             int analyzedDestructionVersion = settings.DestructionVersion;
+            int analyzedExternalVersion = settings.ExternalDestructionVersion;
             int removed = 0;
             foreach (var constraint in candidates)
             {
@@ -60,9 +62,12 @@ namespace Noname.AvatarTools.ObjectOptimization
                 // when an integration declines the requested removal itself.
                 if (analyzedDestructionVersion != settings.DestructionVersion)
                 {
-                    snapshot.Invalidate(externalMutation: true);
+                    bool external = analyzedExternalVersion != settings.ExternalDestructionVersion;
+                    snapshot.Invalidate(new OptimizationChanges(0, external ? AnalysisDomain.All : AnalysisDomain.Hierarchy,
+                        preservesParameterFlow: !external));
                     if (!RefreshAnalysis()) break;
                     analyzedDestructionVersion = settings.DestructionVersion;
+                    analyzedExternalVersion = settings.ExternalDestructionVersion;
                 }
                 if (constraint == null) continue;
                 if (constraint.GetType() != typeof(VRCScaleConstraint) || !settings.Scope.Contains(constraint.transform) ||

@@ -48,7 +48,7 @@ namespace Noname.AvatarTools.Build
             const AnalysisDomain affected = AnalysisDomain.Animation | AnalysisDomain.Hierarchy | AnalysisDomain.Meshes | AnalysisDomain.Physics;
             OptimizationWorklist.Run(new[] { OptimizationWorklist.Stage.WithChanges("static frame closure", affected, affected,
                 () => { var next = iteration(); changes += next; return next; }) },
-                context.GetState<OptimizationAnalysis>().Invalidate,
+                invalidateChanges: context.GetState<OptimizationAnalysis>().Invalidate,
                 report: context.GetState<OptimizationBuildReport>());
             return changes;
         }
@@ -72,10 +72,12 @@ namespace Noname.AvatarTools.Build
             var records = facts.References;
             var references = AvatarDependencyGraph.Create(avatar, animations, referenceSettings, false, shaders, records);
             var proof = new StaticTransformProof(avatar, animations, objects, records, context.GetState<OptimizationPolicy>());
+            var changedRenderers = new List<Renderer>();
             int changes = StaticSkinningOptimization.Apply(avatar, context.GetState<MeshOptimizationState>(), objects,
-                animations, references, proof, save, context.GetState<BlendShapeOptimization.OptimizationState>().Provenance);
+                animations, references, proof, save, context.GetState<BlendShapeOptimization.OptimizationState>().Provenance, changedRenderers);
             if (changes > 0) report.Messages.Add("Independently rebound " + changes + " static skin-bone entries; renderer batching eligibility was not required.");
-            var result = OptimizationChanges.From(changes, AnalysisDomain.Meshes);
+            var result = new OptimizationChanges(changes, changes == 0 ? AnalysisDomain.None : AnalysisDomain.Meshes,
+                referenceOwners: changedRenderers, preservesParameterFlow: true, meshInputs: changedRenderers);
             int colliders = StaticColliderRoots.Apply(avatar, context.GetState<PhysBoneOptimizationState>(), objects,
                 animations, references, proof, report.Messages);
             result += OptimizationChanges.From(colliders, AnalysisDomain.Physics);

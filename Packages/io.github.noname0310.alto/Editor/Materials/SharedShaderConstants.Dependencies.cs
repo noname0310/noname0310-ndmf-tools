@@ -32,7 +32,7 @@ namespace Noname.AvatarTools.Materials
             internal bool Contains(string name) => All || Names.Contains(name);
         }
 
-        private static Dictionary<Shader, Shader> PlanDependencies(AvatarAnimationIndex index, UseSet uses,
+        private static Dictionary<Shader, Shader> PlanDependencies(AvatarAnimationIndex index, MaterialUseAnalysis uses,
             BuildTarget target, ShaderPropertyUsage sources, Func<Renderer, bool> allowInitialChanges, IList<string> diagnostics,
             Func<Renderer, bool> allowCompilerConstantFolding)
         {
@@ -182,7 +182,7 @@ namespace Noname.AvatarTools.Materials
             }
         }
 
-        private static void ComputeSharedValues(InputCollection inputs, UseSet uses, ShaderUsers set,
+        private static void ComputeSharedValues(InputCollection inputs, MaterialUseAnalysis uses, ShaderUsers set,
             Dictionary<(Renderer, Material), (Dictionary<string, float> Constants, HashSet<string> Initial)> captured,
             Dictionary<Material, ConstantDemand> demands)
         {

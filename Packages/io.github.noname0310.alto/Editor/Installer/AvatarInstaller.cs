@@ -224,6 +224,7 @@ namespace Noname.AvatarTools.Installer
                 ? draft.AfkCandidates.Where(c => c.Selected).Select(c => c.Clip) : Enumerable.Empty<AnimationClip>()).Where(c => c != null).Distinct().ToList();
             Get<ALTOTraceAndOptimizeMaterials>().BakeLilToonMainTextures = draft.BakeLilToonMainTextures;
             Get<ALTOTraceAndOptimizeMaterials>().BakeConstantShaderInputs = draft.BakeConstantShaderInputs;
+            Get<ALTOTraceAndOptimizeMaterials>().RemoveUnusedMaterialResources = draft.RemoveUnusedMaterialResources;
             Get<ALTOTraceAndOptimizeMeshes>().RemovePermanentlyHiddenGeometry = draft.RemovePermanentlyHiddenGeometry;
             var platformFilter = Get<ALTOOptimizationPlatformFilter>();
             platformFilter.enabled = draft.CommonMobileOnly;

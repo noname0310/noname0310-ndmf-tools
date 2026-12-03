@@ -120,10 +120,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             })
                 .Then.RunReported("Record provisional PhysBone resources", context => PhysBoneFilterPass.CheckBudget(context, final: false))
                 .Then.RunReported("Reduce surviving meshes to the triangle budget", context =>
-                    OptimizationSession.Step(context, "mesh reduction", AnalysisDomain.Meshes, MeshReductionPass.Apply))
+                    OptimizationSession.StepChanges(context, "mesh reduction", AnalysisDomain.Meshes | AnalysisDomain.Hierarchy, MeshReductionPass.ApplyChanges))
                 .Then.RunReported("Merge compatible surviving meshes", context =>
-                    OptimizationSession.Step(context, "mesh assembly", AnalysisDomain.Hierarchy | AnalysisDomain.Meshes |
-                        AnalysisDomain.Animation | AnalysisDomain.Materials, MeshOptimizationPass.Apply))
+                    OptimizationSession.StepChanges(context, "mesh assembly", AnalysisDomain.Hierarchy | AnalysisDomain.Meshes |
+                        AnalysisDomain.Animation | AnalysisDomain.Materials, MeshOptimizationPass.ApplyChanges))
                 .Then.RunReported("Clean up dependencies after mesh changes", OptimizationPipeline.AfterMeshes)
                 .Then.RunReported("Remove object optimization markers", ObjectOptimizationPass.RemoveMarkers)
                 .Then.RunReported("Record optimization analysis", AvatarBuildAnalysis.PublishReport);

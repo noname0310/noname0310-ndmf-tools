@@ -1235,6 +1235,13 @@ swap clips. It runs after external optimizers and before final mesh merging.
 - **Remove Unused Saved Properties** removes obsolete serialized values and texture
   references from generated copies. All shader branches, includes, fallbacks and
   VRChat's Safety Fallback properties contribute to the usage analysis.
+- **Remove Unused Material Resources** (ON by default) removes texture references
+  whose input families cannot affect any executable pass or reachable variant.
+  Analysis uses immutable material values, independently of shader replacement.
+  Texture sampling, loads, dimensions, shared samplers, derived values and Safety
+  Fallbacks remain protected. Texture scale/offset is unchanged. Unknown uses and
+  externally produced RenderTextures are retained. Cleanup runs after late material
+  generators and remaps safe material-swap animation keys to the generated copies.
 - **Share Equivalent Materials** shares materials with identical serialized render
   state, shader, keywords, tags, values and texture references. Names may differ.
 - **Bake Constant Shader Inputs** replaces verified immutable scalar floating-point uniforms

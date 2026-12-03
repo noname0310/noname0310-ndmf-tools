@@ -30,12 +30,18 @@ namespace Noname.AvatarTools.Build
         }
 
         internal static void Apply(BuildContext context)
+            => ApplyChanges(context);
+
+        internal static OptimizationChanges ApplyChanges(BuildContext context)
         {
-            if (!HasPendingRemovals(context) && context.GetState<PhysBoneFilterState>().Scope == null) return;
+            if (!HasPendingRemovals(context) && context.GetState<PhysBoneFilterState>().Scope == null) return default;
             using var lease = OptimizationSession.Acquire(context);
             Apply(context, lease.Services.ControllerContext.Controllers
                 .Where(e => !(e.Key is Object owner) || owner != null).ToDictionary(e => e.Key, e => e.Value),
                 lease.Services.ObjectPathRemapper.GetVirtualToRealPathMap());
+            // Individual filters may invoke external teardown callbacks. Until
+            // those callbacks provide a mutation contract retain their full cut.
+            return new OptimizationChanges(0, AnalysisDomain.All & ~AnalysisDomain.ShaderSources);
         }
 
         internal static void Apply(BuildContext context, IDictionary<object, VirtualAnimatorController> controllers,

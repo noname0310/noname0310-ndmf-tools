@@ -15,6 +15,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             RequireD3DAnalysis(); ShaderMeshInputs.CacheNativePrograms = true;
             string suffix = Guid.NewGuid().ToString("N"), directory = "Assets/__ALTOSharedPass_" + suffix;
+            string product = PlayerSettings.productName;
+            bool automatic = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.iOS);
             Directory.CreateDirectory(directory);
             try
             {
@@ -44,6 +46,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 var first = new ShaderPropertyUsage().MeshInputs;
                 Assert.That(first.Issue(firstMaterial, renderer, FrameIndex(), false, BuildTarget.StandaloneWindows64), Does.Contain("may depend"));
                 Assert.That(first.NativeProgramCompileCalls, Is.GreaterThan(0));
+                PlayerSettings.productName = product + " ALTO cache test";
+                PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.iOS, !automatic);
                 var secondMaterial = Track(new Material(AssetDatabase.LoadAssetAtPath<Shader>(secondPath))); renderer.sharedMaterial = secondMaterial;
                 var second = new ShaderPropertyUsage().MeshInputs;
                 Assert.That(second.Issue(secondMaterial, renderer, FrameIndex(), false, BuildTarget.StandaloneWindows64), Does.Contain("may depend"));
@@ -51,7 +55,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Assert.That(second.NativeProgramCompileCalls, Is.Zero,
                     "After imported ownership and preprocessing are proved equal, the compiler artifact belongs to the effective pass.");
             }
-            finally { AssetDatabase.DeleteAsset(directory); }
+            finally
+            {
+                PlayerSettings.productName = product;
+                PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.iOS, automatic);
+                AssetDatabase.DeleteAsset(directory);
+            }
         }
 
         [Test]
@@ -65,18 +74,31 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             {
                 string path = directory + "/Proof.shader";
                 File.WriteAllText(path, "Shader \"Hidden/ALTO/KeywordIdentity/" + suffix + "\" { SubShader { Pass { HLSLPROGRAM\n" +
-                    "#pragma vertex vert\n#pragma fragment frag\n#pragma multi_compile _ " + relevant + "\n" +
-                    "float4 vert(float4 p:POSITION):SV_POSITION{return p;}\nfloat4 frag():SV_Target{return 1;}\nENDHLSL\n} } Fallback Off }");
+                    "#pragma target 4.5\n#pragma vertex vert\n#pragma fragment frag\n#pragma multi_compile _ " + relevant + "\n" +
+                    "float4 vert(float4 p:POSITION,uint id:SV_VertexID):SV_POSITION{\n#if defined(" + relevant + ")\np.x+=id;\n#endif\nreturn p;}\nfloat4 frag():SV_Target{return 1;}\nENDHLSL\n} } Fallback Off }");
                 AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                 var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
                 string Identity() => new ShaderPropertyUsage().NativeBuildIdentity(shader, BuildTarget.StandaloneWindows64);
                 string before = Identity(); Assert.That(before, Is.Not.Null);
+                var beforeSources = new ShaderPropertyUsage();
+                var pass = beforeSources.GetPrograms(shader).Passes[0].Pass;
+                string artifact = beforeSources.NativeArtifactIdentity(pass, "test compiler", BuildTarget.StandaloneWindows64);
+                var beforeBytes = pass.CompileVariant(UnityEditor.Rendering.ShaderType.Vertex, Array.Empty<string>(),
+                    UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, UnityEngine.Rendering.GraphicsTier.Tier1, true);
+                Assert.That(beforeBytes.Success, Is.True);
                 Shader.EnableKeyword(unrelated);
                 Assert.That(Identity(), Is.EqualTo(before), "An unrelated global keyword does not affect this program.");
                 Shader.DisableKeyword(unrelated);
                 Assert.That(Identity(), Is.EqualTo(before), "Registering another shader's keyword must not invalidate this shader.");
                 Shader.EnableKeyword(relevant);
                 Assert.That(Identity(), Is.Not.EqualTo(before), "Relevant global state remains an explicit dependency.");
+                var afterSources = new ShaderPropertyUsage(); var afterPass = afterSources.GetPrograms(shader).Passes[0].Pass;
+                Assert.That(afterSources.NativeArtifactIdentity(afterPass, "test compiler", BuildTarget.StandaloneWindows64), Is.EqualTo(artifact));
+                var afterBytes = afterPass.CompileVariant(UnityEditor.Rendering.ShaderType.Vertex, Array.Empty<string>(),
+                    UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, UnityEngine.Rendering.GraphicsTier.Tier1, true);
+                Assert.That(afterBytes.Success, Is.True);
+                Assert.That(afterBytes.ShaderData, Is.EqualTo(beforeBytes.ShaderData),
+                    "Explicit variant inputs, rather than the live global keyword selection, determine compiler bytes.");
                 Shader.DisableKeyword(relevant);
                 Assert.That(Identity(), Is.EqualTo(before));
             }

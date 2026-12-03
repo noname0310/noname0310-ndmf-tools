@@ -45,8 +45,8 @@ namespace Noname.AvatarTools.Analysis
         private readonly Dictionary<(ShaderData.Pass, ShaderType, string, ShaderCompilerPlatform, BuildTarget, GraphicsTier), ShaderData.Pass> nativeProgramOwners = new();
         private readonly Dictionary<(ShaderData.Pass, ShaderType, string, ShaderCompilerPlatform, BuildTarget, GraphicsTier, string, string, bool),
             (D3DShaderInputs.Input[] Inputs, string Error, string[] Constants)> nativeConstantFacts = new();
-        private readonly Dictionary<ShaderData.Pass, string> passCompilerIdentities = new();
-        private readonly Dictionary<ShaderData.Pass, string> preprocessingIdentities = new();
+        private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> passCompilerIdentities = new();
+        private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> preprocessingIdentities = new();
         private static readonly Lazy<string> UnityCompilerIdentity = new(() => UnityShaderCompilerIdentity.D3D);
         private readonly Dictionary<(ShaderData.Pass, ShaderType, ShaderCompilerPlatform, bool), ShaderKeywordPlan.DeclarationSet> keywordDeclarations = new();
         private readonly Dictionary<(ShaderData.Pass, ShaderType, ShaderCompilerPlatform, bool), LocalKeyword[]> passKeywords = new();
@@ -109,10 +109,12 @@ namespace Noname.AvatarTools.Analysis
             {
                 string coverage = CoverageKey(shader, target.Value, query, null);
                 if (HasCoverage(coverage)) result = null;
+                else if (HasRetainedInput(coverage)) result = IndexIssue;
                 else
                 {
                     result = Inspect(shader, target.Value, query, null, null, out _);
                     if (result == null) StoreCoverage(coverage);
+                    else StoreRetainedInput(coverage, result);
                 }
             }
             catch (Exception exception) { result = Unknown("variant inspection failed: " + exception.Message); }
@@ -154,8 +156,10 @@ namespace Noname.AvatarTools.Analysis
             {
                 string coverage = CoverageKey(shader, target.Value, query, signature);
                 if (HasCoverage(coverage)) { materialCache.Add(key, null); return null; }
+                if (HasRetainedInput(coverage)) { materialCache.Add(key, IndexIssue); return IndexIssue; }
                 result = Inspect(shader, target.Value, query, constants, stableKeywords ? material : null, out var observed);
                 if (result == null) StoreCoverage(coverage);
+                else StoreRetainedInput(coverage, result);
                 if (result == null && observed != null)
                 {
                     if (certificates == null) inputCertificates.Add(certificateKey, certificates = new List<Dictionary<string, int>>());
@@ -263,14 +267,14 @@ namespace Noname.AvatarTools.Analysis
             var units = programs.Passes.Where(p => ShaderPassSchedule.MayExecute(p.Pass)).SelectMany(p => Stages.Where(p.Pass.HasShaderStage)
                 .SelectMany(stage => backends.SelectMany(backend => Tiers.Select(tier => {
                     var id = p.Identifier;
-                    if (!passCompilerIdentities.ContainsKey(p.Pass))
+                    if (!passCompilerIdentities.ContainsKey((p.Pass, target)))
                     {
                         string asset = AssetDatabase.GetAssetPath(p.Shader);
                         string sourceIdentity = ShaderBuildSource.TryGenerated(p.Shader, out string generatedSource, out _) ?
                             ContentFactCache.TextDigest(generatedSource) : string.IsNullOrEmpty(asset) ? null : AssetDatabase.GetAssetDependencyHash(asset).ToString();
-                        passCompilerIdentities[p.Pass] = UnityCompilerIdentity.Value == null || sourceIdentity == null ? null :
-                            UnityCompilerIdentity.Value + "/" + sourceIdentity + "/" + ContentFactCache.TextDigest(PassSource(p.Pass));
-                        preprocessingIdentities[p.Pass] = sources.NativePreprocessIdentity(shader, p.Shader, p.Pass, id, UnityCompilerIdentity.Value);
+                        passCompilerIdentities[(p.Pass, target)] = UnityCompilerIdentity.Value == null || sourceIdentity == null || sources.NativeEnvironment(target) == null ? null :
+                            UnityCompilerIdentity.Value + "/" + sourceIdentity + "/" + sources.NativeEnvironment(target) + "/" + ContentFactCache.TextDigest(PassSource(p.Pass));
+                        preprocessingIdentities[(p.Pass, target)] = sources.NativePreprocessIdentity(shader, p.Shader, p.Pass, id, UnityCompilerIdentity.Value, target);
                     }
                     // Unity 2022's pass-keyword API cannot address imported
                     // UsePass entries or built-in fallback pass indices reliably.
@@ -579,7 +583,7 @@ namespace Noname.AvatarTools.Analysis
                 else
                 {
                     CountNativeProgramRequest(pass, stage, keywords, backend, target, tier);
-                    string programKey = passCompilerIdentities.TryGetValue(pass, out string identity) && identity != null
+                    string programKey = passCompilerIdentities.TryGetValue((pass, target), out string identity) && identity != null
                         ? ShaderAnalysisCache.Shared.Key(program, entry, stage, identity + "/" + backend + "/" + target + "/" + tier + "/" + string.Join(";", keywords))
                         : null;
                     proof = ShaderAnalysisCache.Shared.Compile(programKey, () =>
@@ -627,7 +631,7 @@ namespace Noname.AvatarTools.Analysis
             ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier,
             out ShaderNativeProgram program, out string issue)
         {
-            preprocessingIdentities.TryGetValue(pass, out string consumerIdentity);
+            preprocessingIdentities.TryGetValue((pass, target), out string consumerIdentity);
             pass = NativeProgramOwner(pass, stage, keywords, backend, target, tier);
             var key = (pass, stage, string.Join(";", keywords), backend, target, tier);
             if (nativePrograms.TryGetValue(key, out var cached))
@@ -641,7 +645,7 @@ namespace Noname.AvatarTools.Analysis
             const string artifactKind = "native shader program";
             string artifactKey = null;
             string requestedIdentity = CacheNativePrograms && ContentFactCache.Enabled
-                ? sources.NativeArtifactIdentity(pass, UnityCompilerIdentity.Value) ?? consumerIdentity : null;
+                ? sources.NativeArtifactIdentity(pass, UnityCompilerIdentity.Value, target) ?? consumerIdentity : null;
             if (CacheNativePrograms && ContentFactCache.Enabled && requestedIdentity != null)
             {
                 artifactKey = ContentFactCache.Shared.Key(artifactKind, requestedIdentity, ContentFactCache.TextDigest(PassSource(pass)),
@@ -666,6 +670,13 @@ namespace Noname.AvatarTools.Analysis
                         nativePrograms.Add(key, (program, null)); return true;
                     }
                 }
+            }
+            if (artifactKey != null)
+            {
+                string reason = sources.NativeArtifactMiss(pass, UnityCompilerIdentity.Value, target,
+                    stage + "/" + key.Item3 + "/" + backend + "/" + target + "/" + tier);
+                AnalysisCost.Count("Native shader cache miss/" + reason);
+                UnitDiagnostics.Add("Native program cache miss: " + pass.Name + " / " + stage + " / " + tier + ": " + reason + ".");
             }
             var timer = Stopwatch.StartNew(); NativeProgramCompileCalls++;
             try
@@ -727,7 +738,7 @@ namespace Noname.AvatarTools.Analysis
             var key = (pass, stage, string.Join(";", keywords), backend, target, tier);
             if (nativeSemanticFacts.TryGetValue(key, out var cached)) return cached;
             CountNativeProgramRequest(pass, stage, keywords, backend, target, tier);
-            string identity = preprocessingIdentities.TryGetValue(pass, out var preprocessing) ? preprocessing : null;
+            string identity = preprocessingIdentities.TryGetValue((pass, target), out var preprocessing) ? preprocessing : null;
             string decoder = D3DShaderInputs.CompilerFingerprint;
             // Never infer an environment identity from bytecode size or a shader
             // name. The preprocessing identity covers the complete include graph
@@ -800,7 +811,7 @@ namespace Noname.AvatarTools.Analysis
             // The preprocessing identity covers live graphics/player/quality
             // settings and the complete source/include dependency closure. The
             // older compiler-only identity is insufficient for this native proof.
-            string identity = preprocessingIdentities.TryGetValue(pass, out var preprocessing) ? preprocessing : null;
+            string identity = preprocessingIdentities.TryGetValue((pass, target), out var preprocessing) ? preprocessing : null;
             string decoder = D3DShaderInputs.CompilerFingerprint;
             string contentKey = string.IsNullOrEmpty(identity) || decoder == null ? null : ShaderAnalysisCache.Shared.Key(
                 (semanticInputsOnly ? "native-expression-dependencies-v4/semantics/" : "native-expression-dependencies-v2/named-inputs/") +
@@ -875,7 +886,7 @@ namespace Noname.AvatarTools.Analysis
         private (bool Success, string Code) NativePreprocess(ShaderData.Pass pass, ShaderType stage, string[] keywords,
             ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier)
         {
-            preprocessingIdentities.TryGetValue(pass, out string identity);
+            preprocessingIdentities.TryGetValue((pass, target), out string identity);
             string signature = string.Join(";", keywords);
             if (artifacts.TryPreprocessed(identity, stage, signature, backend, target, tier, out string previous))
             { NativePreprocessCacheHits++; return (true, previous); }

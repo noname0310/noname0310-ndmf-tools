@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.29
+
+- Add `Remove Unused Material Resources`, enabled by default. Remove texture references only after proving their sampling, loads, dimension queries, sampler states and derived inputs unused across all relevant shader passes and variants. Preserve fallback inputs, animated resources, unsupported producers and protected consumers.
+- Share material ownership analysis between shader constant baking and resource cleanup. Rewrite eligible material copies and animation swap keys without changing source assets, texture scale/offset or Material Variant inheritance.
+- Improve shader cache reuse by tracking actual compiler inputs instead of unrelated project settings, and cache completed possible-read inspections without caching compiler failures. Keep constant assumptions, source/include dependencies, keyword coverage and target settings in the validation contract.
+- Reuse mesh merge planning and unaffected analysis snapshots after known mutations. Retain invalidation at external mutation boundaries and record shader cache miss causes for build diagnostics.
+- Simplify proven effect-free nested state machines while preserving Write Defaults and externally addressed layers. Protect shared states and machines, as well as source layers with synchronized consumers that can override their motions or behaviours.
+- Expand regression coverage for synchronized animation output, shared state ownership, material resource consumers and shader cache invalidation.
+
 ## 0.0.28
 
 - Preserve material render queues when generating shaders for shared constants or VertexID preservation, preventing unintended changes to transparent and shadow draw order.

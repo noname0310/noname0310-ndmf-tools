@@ -9,6 +9,9 @@ namespace Noname.AvatarTools.Analysis
     // Implicit defaults are supplied at the state boundary, not multiplied by the
     // weights of ordinary generic motions. Explicit curves still need their own
     // output/dependency analysis; this is not permission to merge weighted poses.
+    // WD contract: https://docs.unity3d.com/2022.3/Documentation/Manual/class-State.html
+    // The uniform-motion restriction below is ALTO's sufficient condition,
+    // additionally checked against Unity evaluation in UnusedStateLogicTests.
     internal sealed class DefaultWriteAnalysis
     {
         private readonly Dictionary<VirtualMotion, bool> cache = new();

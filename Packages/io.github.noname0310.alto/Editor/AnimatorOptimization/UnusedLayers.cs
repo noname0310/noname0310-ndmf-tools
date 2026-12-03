@@ -36,6 +36,10 @@ namespace Noname.AvatarTools.AnimatorOptimization
                 var synced = new HashSet<int>(layers.Where(l => l.SyncedLayerIndex >= 0).Select(l => l.SyncedLayerIndex));
                 var keep = new HashSet<int>(synced);
                 int prefix = 0; // Unity gives the first layer special weight semantics.
+                // SDK controls address an index within a playable, and base-layer
+                // weight is fixed. Keep referenced indices or their entire prefix
+                // where the binding system cannot relocate cross-playable controls.
+                // https://creators.vrchat.com/avatars/state-behaviors/#animator-layer-controller
                 if (controls.Length != 0)
                 {
                     var owners = entries.Where(e => e.Value == controller).Select(e => e.Key).ToArray();

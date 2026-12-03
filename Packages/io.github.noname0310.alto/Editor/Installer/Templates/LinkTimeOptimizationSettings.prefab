@@ -527,6 +527,7 @@ MonoBehaviour:
   BakeLilToonMainTextures: 0
   BakeConstantShaderInputs: 0
   RemoveUnusedSavedProperties: 1
+  RemoveUnusedMaterialResources: 1
   ShareEquivalentMaterials: 1
   PreserveMaterials: []
 --- !u!114 &8710185334513273255

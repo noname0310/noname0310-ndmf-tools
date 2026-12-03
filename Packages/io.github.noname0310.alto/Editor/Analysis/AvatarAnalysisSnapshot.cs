@@ -17,7 +17,7 @@ namespace Noname.AvatarTools.Analysis
         internal readonly IReadOnlyDictionary<string, string> Paths;
         internal readonly HashSet<string> Preserved;
         private readonly VirtualAnimatorController[] controllers;
-        private readonly Action<AnalysisDomain> invalidate;
+        private readonly Action<OptimizationChanges> invalidate;
         private readonly Func<SerializedReferenceSnapshot> references;
         private AvatarAnimationIndex index;
         private AnimatorReachability reachability;
@@ -27,7 +27,7 @@ namespace Noname.AvatarTools.Analysis
 
         internal AvatarAnalysisSnapshot(GameObject avatar, IDictionary<object, VirtualAnimatorController> entries,
             IReadOnlyDictionary<string, string> paths, IEnumerable<string> preserved,
-            Action<AnalysisDomain> invalidate, Func<SerializedReferenceSnapshot> references)
+            Action<OptimizationChanges> invalidate, Func<SerializedReferenceSnapshot> references)
         {
             Avatar = avatar;
             Entries = new Dictionary<object, VirtualAnimatorController>(entries);
@@ -97,7 +97,13 @@ namespace Noname.AvatarTools.Analysis
         internal void Invalidate(bool externalMutation = false)
         {
             Reset();
-            invalidate(externalMutation ? AnalysisDomain.All : AnalysisDomain.All & ~AnalysisDomain.ShaderSources);
+            invalidate(new OptimizationChanges(0, externalMutation ? AnalysisDomain.All : AnalysisDomain.All & ~AnalysisDomain.ShaderSources));
+        }
+        internal void Commit(OptimizationChanges changes)
+        {
+            // A lexical consumer can still own this snapshot after an external
+            // boundary retired it from the shared lookup.
+            Invalidate(changes); invalidate(changes);
         }
         internal void Reset()
         {
@@ -106,7 +112,11 @@ namespace Noname.AvatarTools.Analysis
         }
 
         internal void Invalidate(AnalysisDomain changed)
+            => Invalidate(new OptimizationChanges(0, changed));
+
+        internal void Invalidate(OptimizationChanges changes)
         {
+            var changed = changes.Domains;
             // Parameter flow reads controller graphs, expression declarations,
             // sensor declarations and native tracking settings. Mesh/material
             // data do not change these inputs. Ownership/hierarchy edits do.
@@ -114,7 +124,10 @@ namespace Noname.AvatarTools.Analysis
                 AnalysisDomain.Physics | AnalysisDomain.ExternalInputs;
             if ((changed & parameterInputs) != 0)
             {
-                index = null; reachability = null; instances = null; instancesCaptured = false;
+                index = null;
+                if (!changes.PreservesParameterFlow)
+                { reachability = null; instances = null; instancesCaptured = false; }
+                else AnalysisCost.Count("Avatar snapshot/parameter flow retained by mutation proof");
                 Array.Clear(dependencies, 0, dependencies.Length);
                 AnalysisCost.Count("Avatar snapshot/parameter facts dirtied");
             }

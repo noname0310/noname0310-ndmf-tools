@@ -518,6 +518,8 @@ namespace Noname.AvatarTools.Installer
             {
                 draft.BakeConstantShaderInputs = EditorGUILayout.Toggle(new GUIContent("Fold shared fixed shader values",
                     "Keep one shader shared by its materials and fold only values that every use proves constant. Animated inputs stay editable; unsupported shaders are retained."), draft.BakeConstantShaderInputs);
+                draft.RemoveUnusedMaterialResources = EditorGUILayout.Toggle(new GUIContent("Remove unused texture references",
+                    "Keep textures only when a shader, animation or Safety Fallback can use them. Uncertain uses are preserved."), draft.RemoveUnusedMaterialResources);
                 draft.BakeLilToonMainTextures = EditorGUILayout.Toggle("Bake lilToon colors and layers", draft.BakeLilToonMainTextures);
                 Text("Combine supported static color corrections and secondary textures into the main texture. Animated or unsupported settings are left for the shader. Texture filtering, mipmaps and Safety Fallback appearance may differ.");
             });

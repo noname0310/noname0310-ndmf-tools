@@ -207,10 +207,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 
         private static void ImportedNativeIdentities(ShaderPropertyUsage sources, Shader root)
         {
-            var values = (Dictionary<ShaderData.Pass, string>)typeof(ShaderMeshInputs)
+            var values = (Dictionary<(ShaderData.Pass, BuildTarget), string>)typeof(ShaderMeshInputs)
                 .GetField("preprocessingIdentities", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(sources.MeshInputs);
             foreach (var pass in sources.GetPrograms(root).Passes)
-                values[pass.Pass] = sources.NativePreprocessIdentity(root, pass.Shader, pass.Pass, pass.Identifier, "native import cache regression");
+                values[(pass.Pass, BuildTarget.StandaloneWindows64)] = sources.NativePreprocessIdentity(root, pass.Shader, pass.Pass, pass.Identifier, "native import cache regression", BuildTarget.StandaloneWindows64);
             Assert.That(values.Values.All(v => v != null), Is.True);
         }
 

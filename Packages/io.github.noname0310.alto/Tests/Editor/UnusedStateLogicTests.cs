@@ -17,6 +17,153 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
     public sealed partial class BlendShapeOptimizationTests
     {
+        [TestCase(false)] [TestCase(true)]
+        public void StateLogicSharedLeafRetainsTransitionsForBehaviourOwningMachine(bool nested)
+        {
+            var fixture = NestedEmptyFixture(nested ? 2 : 0, true);
+            Track(fixture.inner.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+            fixture.first.transitions[0].destinationState = null;
+            fixture.first.transitions[0].isExit = true;
+            var other = Track(new AnimatorStateMachine { name = "Shared leaf owner" });
+            other.states = new[] { new ChildAnimatorState { state = fixture.first } };
+            other.defaultState = fixture.first;
+            fixture.source.layers = fixture.source.layers.Concat(new[] {
+                new AnimatorControllerLayer { name = "Shared leaf owner", stateMachine = other, defaultWeight = 1 }
+            }).ToArray();
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.source);
+            var shared = controller.Layers.Last().StateMachine.DefaultState;
+            Assert.That(shared.Transitions, Is.Not.Empty);
+            var before = shared.Transitions.ToArray();
+            UnusedStateLogic.Apply(new[] { controller }, new AnimatorOptimizationReport(), (c, b) => false);
+            Assert.That(shared.Transitions, Is.EqualTo(before), "Other owners can observe state exit/entry even if this owner has no output");
+        }
+
+        [TestCase(0)] [TestCase(2)]
+        public void StateLogicRetainsSyncedSourceWithMotionOverrides(int depth)
+        {
+            var fixture = NestedEmptyFixture(depth, true);
+            var synced = new AnimatorControllerLayer { name = "Observable synced poses", syncedLayerIndex = 1,
+                stateMachine = Track(new AnimatorStateMachine()), defaultWeight = 1 };
+            synced.SetOverrideMotion(fixture.first, StaticCurve(Binding("a"), 20));
+            synced.SetOverrideMotion(fixture.second, StaticCurve(Binding("a"), 80));
+            fixture.source.layers = fixture.source.layers.Concat(new[] { synced }).ToArray();
+            void Input(UnityEngine.Animations.AnimatorControllerPlayable p, int i) => p.SetBool("NestedGate", i % 8 > 3);
+            var expected = SampleFrozen(fixture.source, Input, 32);
+            Assert.That(expected.Max() - expected.Min(), Is.GreaterThan(10), "The synced consumer must produce different poses");
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.source);
+            var source = controller.Layers.Skip(1).First().StateMachine;
+            int count = source.States.Count;
+            UnusedStateLogic.Apply(new[] { controller }, new AnimatorOptimizationReport(), (c, b) => b.propertyName.StartsWith("blendShape.", StringComparison.Ordinal));
+            Assert.That(source.States.Count, Is.EqualTo(count));
+            Assert.That(source.DefaultState.Transitions, Is.Not.Empty);
+            renderer.SetBlendShapeWeight(0, 0);
+            var actual = SampleFrozen(CommitAnimator(controller, root), Input, 32);
+            Assert.That(actual, Is.EqualTo(expected).Within(1e-5));
+        }
+
+        private (AnimatorController source, AnimatorStateMachine outer, AnimatorStateMachine inner,
+            AnimatorState first, AnimatorState second) NestedEmptyFixture(int depth, bool defaults)
+        {
+            Mesh("a");
+            var source = Controller(StaticCurve(Binding("a"), 70));
+            source.AddParameter("NestedGate", AnimatorControllerParameterType.Bool);
+            var outer = Track(new AnimatorStateMachine { name = "Nested empty output" });
+            var inner = outer;
+            for (int i = 0; i < depth; i++) inner = Track(inner.AddStateMachine("Scope " + i));
+            var first = Track(inner.AddState("Nested first")); var second = Track(inner.AddState("Nested second"));
+            first.motion = Clip(); second.motion = Clip();
+            first.writeDefaultValues = second.writeDefaultValues = defaults;
+            inner.defaultState = outer.defaultState = first;
+            Edge(first, second, "NestedGate", 0, AnimatorConditionMode.If);
+            Edge(second, first, "NestedGate", 0, AnimatorConditionMode.IfNot);
+            Track(outer.AddEntryTransition(second)).AddCondition(AnimatorConditionMode.If, 0, "NestedGate");
+            source.layers = source.layers.Concat(new[] {
+                new AnimatorControllerLayer { name = "Nested empty output", stateMachine = outer, defaultWeight = 1 }
+            }).ToArray();
+            return (source, outer, inner, first, second);
+        }
+
+        [TestCase(1, false)] [TestCase(1, true)] [TestCase(3, false)] [TestCase(3, true)]
+        public void NestedEmptyStateLogicPromotesOwnedDefaultAndPreservesNativeOutput(int depth, bool defaults)
+        {
+            var fixture = NestedEmptyFixture(depth, defaults);
+            bool visited = false;
+            void Input(UnityEngine.Animations.AnimatorControllerPlayable p, int i)
+            {
+                p.SetBool("NestedGate", i % 8 > 3);
+                int state = p.GetCurrentAnimatorStateInfo(1).shortNameHash;
+                visited |= state == Animator.StringToHash("Nested first") || state == Animator.StringToHash("Nested second");
+            }
+            var expected = SampleFrozen(fixture.source, Input, 32);
+            Assert.That(visited, Is.True, "Exercise Unity's descendant default and entry routing");
+            var result = OptimizeDefaultTree(fixture.source);
+            Assert.That(result.report.StateMachines, Is.EqualTo(1));
+            var layer = result.controller.Layers.Last();
+            Assert.That(layer.StateMachine.StateMachines, Is.Empty);
+            Assert.That(layer.StateMachine.States.Single().State, Is.SameAs(layer.StateMachine.DefaultState));
+            Assert.That(layer.StateMachine.DefaultState.Name, Is.EqualTo("Nested first"));
+            renderer.SetBlendShapeWeight(0, 0);
+            var actual = SampleFrozen(CommitAnimator(result.controller, root), Input, 32);
+            Assert.That(actual, Is.EqualTo(expected).Within(1e-5));
+            Assert.That(RemoveEmptyLayers(result.controller).Layers, Is.EqualTo(defaults ? 1 : 0));
+            Assert.That(fixture.outer.stateMachines.Length, Is.EqualTo(1), "Do not mutate the source controller");
+            Assert.That(fixture.inner.states.Length, Is.EqualTo(2));
+        }
+
+        [TestCase("StateBehaviour")] [TestCase("MachineBehaviour")]
+        [TestCase("Event")] [TestCase("LiveCurve")] [TestCase("MixedDefaults")]
+        [TestCase("NullMotion")] [TestCase("OutsideDefault")] [TestCase("SharedState")]
+        [TestCase("SyncedLayer")]
+        public void NestedEmptyStateLogicRetainsObservableOrUnownedGraphs(string reason)
+        {
+            var fixture = NestedEmptyFixture(2, true);
+            if (reason == "StateBehaviour") Track(fixture.second.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+            if (reason == "MachineBehaviour") Track(fixture.inner.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+            if (reason == "Event") AnimationUtility.SetAnimationEvents((AnimationClip)fixture.second.motion,
+                new[] { new AnimationEvent { time = 0, functionName = "ObservableEvent" } });
+            if (reason == "LiveCurve") fixture.second.motion = StaticCurve(Binding("a"), 45);
+            if (reason == "MixedDefaults") fixture.second.writeDefaultValues = false;
+            if (reason == "NullMotion") fixture.second.motion = null;
+            if (reason == "OutsideDefault") fixture.outer.defaultState = fixture.source.layers[0].stateMachine.defaultState;
+            if (reason == "SharedState")
+            {
+                var shared = Track(new AnimatorStateMachine { name = "Another owner" });
+                shared.states = new[] { new ChildAnimatorState { state = fixture.first } }; shared.defaultState = fixture.first;
+                fixture.source.layers = fixture.source.layers.Concat(new[] {
+                    new AnimatorControllerLayer { name = "Another owner", stateMachine = shared, defaultWeight = 1 }
+                }).ToArray();
+            }
+            if (reason == "SyncedLayer") fixture.source.layers = fixture.source.layers.Concat(new[] {
+                new AnimatorControllerLayer { name = "Synced", stateMachine = Track(new AnimatorStateMachine()),
+                    syncedLayerIndex = 1, defaultWeight = 1 }
+            }).ToArray();
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.source);
+            // Import may normalize a source default outside its state machine.
+            // Exercise the invalid virtual graph directly as well.
+            if (reason == "OutsideDefault") controller.Layers.Skip(1).First().StateMachine.DefaultState =
+                controller.Layers.First().StateMachine.DefaultState;
+            var report = new AnimatorOptimizationReport();
+            UnusedStateLogic.Apply(new[] { controller }, report, (c, b) => b.propertyName.StartsWith("blendShape.", StringComparison.Ordinal));
+            Assert.That(controller.Layers.Skip(1).First().StateMachine.StateMachines, Is.Not.Empty, reason);
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void NestedEmptyStateLogicKeepsAddressedLayerAfterPromotion(bool crossPlayable)
+        {
+            var fixture = NestedEmptyFixture(2, true);
+            var owner = crossPlayable ? Controller(Clip()) : fixture.source;
+            var control = Track(owner.layers[0].stateMachine.defaultState.AddStateMachineBehaviour<VRCAnimatorLayerControl>());
+            control.playable = VRC_AnimatorLayerControl.BlendableLayer.FX; control.layer = 1; control.goalWeight = .5f;
+            var clone = new CloneContext(VRChatPlatformAnimatorBindings.Instance);
+            var entries = new Dictionary<object, VirtualAnimatorController> {
+                [VRCAvatarDescriptor.AnimLayerType.FX] = clone.Clone(fixture.source, VRCAvatarDescriptor.AnimLayerType.FX) };
+            if (crossPlayable) entries.Add(VRCAvatarDescriptor.AnimLayerType.Action, clone.Clone(owner, VRCAvatarDescriptor.AnimLayerType.Action));
+            var report = new AnimatorOptimizationReport();
+            UnusedStateLogic.Apply(entries.Values.ToArray(), report, (c, b) => b.propertyName.StartsWith("blendShape.", StringComparison.Ordinal));
+            Assert.That(entries[VRCAvatarDescriptor.AnimLayerType.FX].Layers.Last().StateMachine.StateMachines, Is.Empty);
+            Assert.That(RemoveEmptyLayers(entries[VRCAvatarDescriptor.AnimLayerType.FX], entries).Layers, Is.Zero);
+        }
+
         private (AnimatorController source, AnimatorState first, AnimatorState second, BlendTree tree)
             DefaultTreeFixture(string kind, float firstWeight, float secondWeight, string output = "BlendShape")
         {

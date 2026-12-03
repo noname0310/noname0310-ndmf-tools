@@ -49,6 +49,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeObjects>().BakeConstantComponentProperties, Is.True);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMeshes>().RemovePermanentlyHiddenGeometry, Is.True);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().BakeConstantShaderInputs, Is.False);
+            Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().RemoveUnusedMaterialResources, Is.True);
             var initialization = template.GetComponentInChildren<ALTOOptimizationPolicy>();
             Assert.That(initialization.transform, Is.EqualTo(template.transform.Find("Common/Policies")));
             Assert.That(initialization.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.All));
