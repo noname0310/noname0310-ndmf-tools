@@ -38,6 +38,49 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void UnusedLayerAndStateLogicPreserveDirectMaterialRestoration(
+            [Values(false, true)] bool defaults, [Values(0f, .4f, 1f)] float weight,
+            [Values(false, true)] bool above, [Values("Empty", "StateMachine", "DeadParameter")] string kind)
+        {
+            Mesh("Unused");
+            var material = Track(new Material(Shader.Find("Standard")));
+            material.SetColor("_Color", new Color(.2f, .3f, .4f, .5f)); renderer.sharedMaterial = material;
+            var clip = Clip();
+            foreach (char channel in "rgba")
+                AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("", typeof(SkinnedMeshRenderer), "material._Color." + channel),
+                    AnimationCurve.Constant(0, 0, .8f));
+            var source = TreeController(("Toggle", clip));
+            source.layers[0].stateMachine.defaultState.writeDefaultValues = true;
+            var writer = source.layers[0];
+            var basis = EmptyLayer("Base");
+            var candidate = EmptyLayer("Candidate", defaults); candidate.defaultWeight = weight;
+            if (kind == "StateMachine")
+            {
+                source.AddParameter("UnusedGate", AnimatorControllerParameterType.Bool);
+                var second = Track(candidate.stateMachine.AddState("Other empty state"));
+                second.motion = Clip(); second.writeDefaultValues = defaults;
+                Edge(candidate.stateMachine.defaultState, second, "UnusedGate", 0, AnimatorConditionMode.If);
+                Edge(second, candidate.stateMachine.defaultState, "UnusedGate", 0, AnimatorConditionMode.IfNot);
+            }
+            if (kind == "DeadParameter")
+            {
+                source.AddParameter("DeadOutput", AnimatorControllerParameterType.Float);
+                candidate.stateMachine.defaultState.motion = StaticCurve(ParameterBinding("DeadOutput"), 1);
+            }
+            source.layers = above ? new[] { basis, writer, candidate } : new[] { basis, candidate, writer };
+            var expected = SampleTransportMaterial(source);
+            Assert.That(Vector4.Distance(expected[0], expected[40]), Is.GreaterThan(.1f));
+            var optimized = OptimizeDefaultTree(source, new[] { "Toggle" });
+            if (kind == "StateMachine") Assert.That(optimized.report.StateMachines, Is.EqualTo(1));
+            if (kind == "DeadParameter") Assert.That(optimized.report.ParameterCurves, Is.EqualTo(1));
+            Assert.That(RemoveEmptyLayers(optimized.controller).Layers, Is.EqualTo(defaults || weight == 0 ? 1 : 0));
+            var actual = SampleTransportMaterial(CommitAnimator(optimized.controller, root));
+            for (int i = 0; i < expected.Length; i++)
+                Assert.That(Vector4.Distance(actual[i], expected[i]), Is.LessThan(1e-5),
+                    "Removing unused logic changed another layer's material defaults at frame " + i);
+        }
+
+        [Test]
         public void EmptyOverrideLayerPreservesNativeOutputs(
             [Values(false, true)] bool defaults, [Values(false, true)] bool above,
             [Values(false, true)] bool missingBinding, [Values(false, true)] bool writerDefaults,
