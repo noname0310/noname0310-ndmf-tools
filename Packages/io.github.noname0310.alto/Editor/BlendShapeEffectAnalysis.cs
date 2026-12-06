@@ -57,6 +57,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             void Read(Object owner)
             {
                 if (owner == null || !inspected.Add(owner)) return;
+                if (owner is Component helper && ObjectOptimizationSafety.IsNdmfInternal(helper)) return;
                 foreach (var reference in references.Get(owner)) Reference(reference.Value);
             }
             // A renderer reader can consume unindexed vertices (for example a particle

@@ -2,6 +2,7 @@ using System.Linq;
 using System.Collections.Generic;
 using Noname.AvatarTools.Analysis;
 using nadena.dev.ndmf;
+using nadena.dev.ndmf.runtime;
 using UnityEditor.Compilation;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
@@ -25,9 +26,25 @@ namespace Noname.AvatarTools.ObjectOptimization
         private static readonly HashSet<string> EditorAssemblies = new(CompilationPipeline.GetAssemblies(AssembliesType.Editor)
             .Where(a => (a.flags & AssemblyFlags.EditorAssembly) != 0).Select(a => a.name));
         private static readonly Dictionary<System.Type, bool> SupportedTypes = new();
+        private static readonly Dictionary<System.Type, bool> NdmfInternalTypes = new();
         private static readonly Dictionary<System.Reflection.Assembly, string> AssemblyNames = new();
 
+        // NDMF exposes this contract specifically so optimizers can ignore its build
+        // bookkeeping. Some helpers live in its runtime assembly even in Edit Mode.
+        // https://github.com/bdunderscore/ndmf/blob/main/Runtime/Attributes/NDMFInternal.cs
+        // Ignoring their runtime effects does not permit destroying them: NDMF owns
+        // their lifetime, including activation and build deduplication in Play Mode.
+        internal static bool IsNdmfInternal(Component component)
+        {
+            if (component == null) return false;
+            var type = component.GetType();
+            if (!NdmfInternalTypes.TryGetValue(type, out bool value))
+                NdmfInternalTypes.Add(type, value = type.IsDefined(typeof(NDMFInternal), inherit: true));
+            return value;
+        }
+
         internal static bool IsBuildOnly(Component component) => component is INDMFEditorOnly || component is IEditorOnly ||
+            IsNdmfInternal(component) ||
             component != null && EditorAssemblies.Contains(AssemblyName(component.GetType()));
 
         // Type/assembly identity is immutable for the lifetime of this Editor
@@ -44,11 +61,11 @@ namespace Noname.AvatarTools.ObjectOptimization
         {
             var type = component.GetType();
             if (SupportedTypes.TryGetValue(type, out bool supported)) return supported;
-            supported = !(component is MonoBehaviour) || component is INDMFEditorOnly || component is IEditorOnly ||
+            supported = !(component is MonoBehaviour) || IsBuildOnly(component) ||
                 component is VRCAvatarDescriptor || component is VRCContactReceiver || component is VRCContactSender ||
                 component is VRCPhysBone || component is VRCPhysBoneCollider || component is VRCRaycast ||
                 component is VRCHeadChop || component is VRCSpatialAudioSource || component is VRC.Core.PipelineManager ||
-                IsParentChangeDetector(component) || StationDependencies.IsStation(component) || EditorAssemblies.Contains(AssemblyName(type)) ||
+                IsParentChangeDetector(component) || StationDependencies.IsStation(component) ||
                 type.FullName == "ONSPAudioSource" && AssemblyName(type) == "VRC.SDKBase" ||
                 // Custom subclasses outside the SDK assembly remain unsafe.
                 AssemblyName(type) == "VRC.SDK3.Dynamics.Constraint";

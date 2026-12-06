@@ -52,6 +52,7 @@ namespace Noname.AvatarTools.Analysis
             void Read(Object owner)
             {
                 if (owner == null || !visited.Add(owner)) return;
+                if (owner is Component helper && ObjectOptimization.ObjectOptimizationSafety.IsNdmfInternal(helper)) return;
                 if (owner is Transform transform) { Pose(transform, result.Frames); return; }
                 if (owner is GameObject go) { Pose(go.transform, result.Frames); return; }
                 if (owner is Component component)

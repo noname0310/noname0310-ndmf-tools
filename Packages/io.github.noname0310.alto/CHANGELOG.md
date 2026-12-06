@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.30
+
+- Fix optimizations being skipped when entering Play Mode without Avatars 3.0 Emulator. Recognize NDMF's internal activation and build-state helpers through the public `NDMFInternal` marker instead of treating them as unsupported runtime scripts.
+- Preserve NDMF helper components until NDMF completes their lifecycle, while excluding their bookkeeping references from runtime dependency, transform and vertex-reader analysis. Keep conservative handling of unknown runtime scripts.
+- Add regression coverage for active and inactive helpers, BlendShape baking, late SDK cleanup and repeated finalization. Verify equivalent optimization results through manual NDMF and SDK build paths.
+
 ## 0.0.29
 
 - Add `Remove Unused Material Resources`, enabled by default. Remove texture references only after proving their sampling, loads, dimension queries, sampler states and derived inputs unused across all relevant shader passes and variants. Preserve fallback inputs, animated resources, unsupported producers and protected consumers.

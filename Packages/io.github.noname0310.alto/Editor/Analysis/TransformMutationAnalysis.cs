@@ -114,7 +114,8 @@ namespace Noname.AvatarTools.Analysis
             foreach (var component in avatar.GetComponentsInChildren<Component>(true))
             {
                 if (component == null || component is Transform || component is Renderer || component is MeshFilter ||
-                    component is Animator || component is INDMFEditorOnly || component is IEditorOnly) continue;
+                    component is Animator || component is INDMFEditorOnly || component is IEditorOnly ||
+                    ObjectOptimization.ObjectOptimizationSafety.IsNdmfInternal(component)) continue;
                 var type = component.GetType();
                 if (type == typeof(VRCAvatarDescriptor))
                 {
@@ -180,6 +181,7 @@ namespace Noname.AvatarTools.Analysis
             ISet<Object> inspected, SerializedReferenceSnapshot references)
         {
             if (owner == null || inspected != null && !inspected.Add(owner)) return;
+            if (owner is Component helper && ObjectOptimization.ObjectOptimizationSafety.IsNdmfInternal(helper)) return;
             using var cost = AnalysisCost.Measure("Mutation references by type", owner.GetType());
             foreach (var property in references == null ? SerializedReferenceSnapshot.Read(owner) : references.Get(owner))
             {

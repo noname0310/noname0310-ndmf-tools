@@ -143,6 +143,14 @@ namespace Noname.AvatarTools.Analysis
             {
                 if (component is Transform transform) Edge(transform, transform.parent);
                 else Edge(component, component.transform);
+                if (ObjectOptimizationSafety.IsNdmfInternal(component))
+                {
+                    // Keep the helper and its host through SDK finalization, even when
+                    // collecting authoring metadata. NDMF's private bookkeeping does
+                    // not make referenced avatar outputs into runtime consumers.
+                    Root(component);
+                    continue;
+                }
                 if (TryConstraintTarget(component, out var target))
                 {
                     Constraints.Add(component, target);
@@ -341,6 +349,7 @@ namespace Noname.AvatarTools.Analysis
         private void ReadReferences(Object owner)
         {
             if (owner == null || !inspected.Add(owner)) return;
+            if (owner is Component helper && ObjectOptimizationSafety.IsNdmfInternal(helper)) return;
             using var cost = AnalysisCost.Measure("Object serialized references");
             using var typedCost = AnalysisCost.Measure("Object references by type", owner.GetType());
             bool fixedExclusions = owner is VRCPhysBone bone && PhysBoneHierarchy.FixedExclusions(bone, animations);
