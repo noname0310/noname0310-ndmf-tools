@@ -16,8 +16,8 @@ namespace Noname.AvatarTools.Analysis
         private const string NativeProgram = NativeDependencies + "/native-artifact/1";
         internal const string CompiledInputs = "compiled-input-inventory/1";
         private const string NativeInputs = NativeProgram + "/" + Declarations + "/" + CompiledInputs + "/native-expression-proof/3";
-        private const string Slices = Preprocessing + "/" + Declarations + "/" + CompiledInputs + "/input-slices/1";
-        private const string Coverage = NativeInputs + "/" + Slices + "/keyword-coverage/1";
+        private const string Slices = Preprocessing + "/" + Declarations + "/" + CompiledInputs + "/input-slices/2";
+        private const string Coverage = NativeInputs + "/" + Slices + "/keyword-coverage/2";
         private const string Rewrite = Preprocessing + "/" + Declarations + "/source-rewrite/2";
 
         // Unknown producers are deliberately not persistent. Adding a cache

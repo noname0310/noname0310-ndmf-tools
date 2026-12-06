@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.31
+
+- Fix conservative mesh-merge rejection on Android OpenGLES3 by distinguishing mesh inputs from values passed between shader stages. Validate complete pass interfaces and their preprocessor dependencies without shader-name exceptions or increasing keyword enumeration limits.
+- Reuse verified interface coverage through the shader analysis cache while retaining conservative handling of actual index inputs, unsupported stages and incomplete shader sources.
+- Enable `Allow Shader Index Changes` by default in the mobile template and Installer settings for Android and iOS. Keep the Common/PC default disabled.
+- Add regression coverage for combined shader stages, conditional input declarations, minimum-precision input types, cache reuse and platform-specific Installer defaults.
+
 ## 0.0.30
 
 - Fix optimizations being skipped when entering Play Mode without Avatars 3.0 Emulator. Recognize NDMF's internal activation and build-state helpers through the public `NDMFInternal` marker instead of treating them as unsupported runtime scripts.

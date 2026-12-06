@@ -371,6 +371,17 @@ namespace Noname.AvatarTools.Analysis
                     ShaderKeywordPlan UnitPlan(ShaderPreprocessorGraph graph, Func<string, bool> representative = null)
                         => Plan(shader, unit, material, graph, representative);
                     string sliceIssue = null;
+                    if (SemanticOnly(query) && (unit.Backend == ShaderCompilerPlatform.GLES3x ||
+                        unit.Backend == ShaderCompilerPlatform.OpenGLCore || unit.Backend == ShaderCompilerPlatform.Vulkan))
+                    {
+                        var proof = CombinedInterface(shader, unit, material, target, query, keywordSignature);
+                        if (proof.InputLive) return IndexIssue;
+                        if (!proof.Complete) return Unknown(proof.Issue + " in " + unit.Shader.name + "/" + unit.Pass.Name + ", " + unit.Backend);
+                        // Interface absence has no material-uniform assumptions.
+                        certificates.Add(new Dictionary<string, int>(StringComparer.Ordinal));
+                        StoreUnitCoverage(storedCertificateKey, certificates);
+                        continue;
+                    }
                     if (unit.Backend == ShaderCompilerPlatform.D3D && Application.platform == RuntimePlatform.WindowsEditor &&
                         Entry(unit.Pass, unit.Stage) is string entry)
                     {
@@ -429,7 +440,7 @@ namespace Noname.AvatarTools.Analysis
                     observedConstants = null;
                     var plan = UnitPlan(dependencies);
                     if (plan.Issue != null)
-                        return Unknown(plan.Issue + " in " + unit.Pass.Name + ", " + unit.Stage + ", " + unit.Backend +
+                        return Unknown(plan.Issue + " in " + unit.Shader.name + "/" + unit.Pass.Name + ", " + unit.Stage + ", " + unit.Backend +
                             (sliceIssue == null ? "" : "; input-use query: " + sliceIssue) +
                             (dependencies.Issue == null ? "" : "; " + dependencies.Issue));
                     foreach (var enabled in plan.Variants)
@@ -508,8 +519,9 @@ namespace Noname.AvatarTools.Analysis
         {
             raw = null;
             // Unity 2022's combined-stage backends can return empty, concatenated
-            // or malformed source with Success=true. Only the all-stage source
-            // proof may grant safety there; a single returned snippet cannot.
+            // or malformed source with Success=true. Source absence or the
+            // complete pass-interface proof handles them separately; a single
+            // returned stage snippet cannot grant safety here.
             if (backend != ShaderCompilerPlatform.D3D && backend != ShaderCompilerPlatform.Metal)
                 return Unknown("preprocessed stage coverage is not independently verifiable for this graphics backend");
             var variantKey = (pass, stage, string.Join(";", keywords), backend, target, tier);

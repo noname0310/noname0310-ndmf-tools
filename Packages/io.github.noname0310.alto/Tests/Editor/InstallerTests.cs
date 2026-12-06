@@ -65,7 +65,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Assert.That(policy.enabled, Is.EqualTo(mobile));
                 Assert.That(policy.AllowCoordinateSpaceChanges, Is.EqualTo(mobile));
                 Assert.That(policy.AllowTransparentSortingChanges, Is.EqualTo(mobile));
-                Assert.That(policy.AllowShaderIndexChanges, Is.False);
+                Assert.That(policy.AllowShaderIndexChanges, Is.EqualTo(mobile));
                 Assert.That(policy.AllowAnimatedMaterialDefaultChanges, Is.EqualTo(mobile));
             }
         }
@@ -89,6 +89,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             bool allowChanges = mobileSetup && mobileTarget ? allowMobileChanges : allowCommonChanges;
             var expected = MeshOptimizationPolicies.Permissions(commonApplies && allowChanges, true,
                 mobileSetup && mobileTarget, commonApplies && allowChanges,
+                shaderIndices: mobileSetup && mobileTarget,
                 animatedMaterialDefaults: mobileSetup && mobileTarget);
             var state = context.GetState<MeshOptimizationState>();
             Assert.That(state.Enabled, Is.EqualTo(commonApplies));
@@ -96,7 +97,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test, Category("Installer")]
-        public void InstallerKeepsShaderInputProofsEnabledOnEveryPlatform()
+        public void InstallerAllowsShaderIndexChangesOnlyOnMobileByDefault()
         {
             var draft = InstallerChoices(true);
             draft.CommonAllowCoordinateSpaceChanges = true;
@@ -106,7 +107,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(common.enabled, Is.True);
             Assert.That(common.AllowShaderIndexChanges, Is.False);
             Assert.That(common.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.PC));
-            Assert.That(mobile.AllowShaderIndexChanges, Is.False);
+            Assert.That(mobile.AllowShaderIndexChanges, Is.True);
             Assert.That(mobile.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.Android | OptimizationPlatforms.IOS));
         }
 

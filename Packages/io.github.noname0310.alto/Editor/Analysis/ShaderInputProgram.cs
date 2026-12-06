@@ -49,14 +49,15 @@ namespace Noname.AvatarTools.Analysis
         }
         private static readonly HashSet<string> Qualifiers = new(new[] { "static", "inline", "const", "uniform", "precise", "in", "out", "inout" }, StringComparer.Ordinal);
 
-        internal ShaderInputProgram(string source, string defaultFile = "")
+        internal ShaderInputProgram(string source, string defaultFile = "", bool analyzeInitializers = true)
         {
             using var cost = AnalysisCost.Measure("Shader input program parsing");
             Tokens = Array.Empty<PpToken>(); Partner = Array.Empty<int>();
             try
             {
                 Tokens = LocatedTokens(source, defaultFile).ToArray(); Partner = Enumerable.Repeat(-1, Tokens.Length).ToArray();
-                MatchDelimiters(); ParseTopLevel(); ReadImmutableInitializers();
+                MatchDelimiters(); ParseTopLevel();
+                if (analyzeInitializers) ReadImmutableInitializers();
             }
             catch (PpException exception) { Issue = exception.Message; }
         }
@@ -174,7 +175,8 @@ namespace Noname.AvatarTools.Analysis
                     if (declaration + 2 != stop || Tokens[declaration + 1].Kind != PpTokenKind.Identifier)
                         throw new PpException("Unsupported HLSL aggregate declaration");
                     Types.Add(At(declaration + 1));
-                    Structs[At(declaration + 1)] = (stop + 1, close);
+                    if (Structs.ContainsKey(At(declaration + 1))) throw new PpException("Duplicate HLSL aggregate declaration");
+                    Structs.Add(At(declaration + 1), (stop + 1, close));
                 }
                 else if (At(declaration) == "cbuffer" || At(declaration) == "tbuffer")
                 {

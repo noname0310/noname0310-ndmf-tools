@@ -31,7 +31,8 @@ namespace Noname.AvatarTools.Analysis
             Func<ShaderPreprocessorGraph, Func<string, bool>, ShaderKeywordPlan> plan,
             Func<string, string, ShaderType, (D3DShaderInputs.Input[] Inputs, string Error)> compile,
             Func<Sample, ShaderInputUseSlice> analyzeSlice = null,
-            Func<IReadOnlyList<string[]>, IDisposable> prefetch = null)
+            Func<IReadOnlyList<string[]>, IDisposable> prefetch = null,
+            Func<ShaderPreprocessorGraph, string> validateDependencies = null)
         {
             var result = new Result();
             var demand = new ShaderInputDemand(query);
@@ -63,6 +64,8 @@ namespace Noname.AvatarTools.Analysis
                 }
                 var graph = dependencies(demand);
                 if (graph.Issue != null) { result.Issue = graph.Issue; return result; }
+                string dependencyIssue = validateDependencies?.Invoke(graph);
+                if (dependencyIssue != null) { result.Issue = dependencyIssue; return result; }
                 choices = plan(graph, keyword => !graph.CodeDependencies.Contains(keyword));
                 if (choices.Issue != null) { result.Issue = choices.Issue; return result; }
                 if (choices.Variants.All(v => visited.Contains(string.Join(";", v))))

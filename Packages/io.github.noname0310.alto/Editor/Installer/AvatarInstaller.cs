@@ -283,7 +283,7 @@ namespace Noname.AvatarTools.Installer
             var meshes = settings.transform.Find("Mobile/Policies").GetComponent<ALTOMeshOptimizationPolicy>();
             meshes.AllowCoordinateSpaceChanges = draft.AllowCoordinateSpaceChanges;
             meshes.AllowTransparentSortingChanges = draft.AllowTransparentSortingChanges;
-            meshes.AllowShaderIndexChanges = false;
+            meshes.AllowShaderIndexChanges = true;
             meshes.AllowAnimatedMaterialDefaultChanges = draft.AllowAnimatedMaterialDefaultChanges;
             meshes.ConvertRigidMeshes = true;
             meshes.AllowMaterialSlotReordering = draft.AllowMaterialSlotReordering;

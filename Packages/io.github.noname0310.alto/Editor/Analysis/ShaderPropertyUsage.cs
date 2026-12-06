@@ -241,8 +241,8 @@ namespace Noname.AvatarTools.Analysis
             => PreprocessorGraphCore(root, owner, pass, query, target, backend, stage, tier, null);
 
         internal ShaderPreprocessorGraph InputDemand(Shader root, Shader owner, ShaderData.Pass pass, ShaderInputDemand demand,
-            BuildTarget target, ShaderCompilerPlatform backend, ShaderType stage, UnityEngine.Rendering.GraphicsTier tier)
-            => PreprocessorGraphCore(root, owner, pass, demand.Query, target, backend, stage, tier, demand);
+            BuildTarget target, ShaderCompilerPlatform backend, ShaderType stage, UnityEngine.Rendering.GraphicsTier tier, bool allStages = false)
+            => PreprocessorGraphCore(root, owner, pass, demand.Query, target, backend, stage, tier, demand, allStages);
 
         internal static string ProgramSourceId(Shader owner)
         {
@@ -252,7 +252,7 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private ShaderPreprocessorGraph PreprocessorGraphCore(Shader root, Shader owner, ShaderData.Pass pass, ShaderInputQuery query,
-            BuildTarget? target, ShaderCompilerPlatform? backend, ShaderType? stage, UnityEngine.Rendering.GraphicsTier? tier, ShaderInputDemand demand)
+            BuildTarget? target, ShaderCompilerPlatform? backend, ShaderType? stage, UnityEngine.Rendering.GraphicsTier? tier, ShaderInputDemand demand, bool allStages = false)
         {
             string context = target.HasValue && backend.HasValue && stage.HasValue ? target + ":" + backend + ":" + stage + ":" + tier : "";
             Dictionary<string, string> definitions = null;
@@ -262,10 +262,11 @@ namespace Noname.AvatarTools.Analysis
                 if (!preprocessorContexts.TryGetValue(contextKey, out var common))
                     preprocessorContexts.Add(contextKey, common = ShaderPreprocessorContext.Definitions(target.Value, backend.Value, stage.Value, tier));
                 var keywords = owner.keywordSpace.keywords.Select(k => k.name).ToHashSet(StringComparer.Ordinal);
-                definitions = common.Where(d => !keywords.Contains(d.Key)).ToDictionary(d => d.Key, d => d.Value, StringComparer.Ordinal);
+                definitions = common.Where(d => !keywords.Contains(d.Key) && (!allStages || !d.Key.StartsWith("SHADER_STAGE_", StringComparison.Ordinal)))
+                    .ToDictionary(d => d.Key, d => d.Value, StringComparer.Ordinal);
                 // A source graph depends on macro facts, not the tier's label.
                 // Native probes still cover every tier independently.
-                context = target + ":" + backend + ":" + stage + ":" + string.Join(";", definitions.OrderBy(d => d.Key, StringComparer.Ordinal)
+                context = target + ":" + backend + ":" + (allStages ? "all-stages" : stage.ToString()) + ":" + string.Join(";", definitions.OrderBy(d => d.Key, StringComparer.Ordinal)
                     .Select(d => d.Key + "=" + (d.Value ?? "<undefined>")));
             }
             var program = GetPrograms(root);

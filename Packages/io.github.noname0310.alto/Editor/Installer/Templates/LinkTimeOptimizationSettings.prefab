@@ -170,7 +170,7 @@ MonoBehaviour:
   AllowCoordinateSpaceChanges: 1
   ConvertRigidMeshes: 1
   AllowTransparentSortingChanges: 1
-  AllowShaderIndexChanges: 0
+  AllowShaderIndexChanges: 1
   AllowAnimatedMaterialDefaultChanges: 1
   AllowMaterialSlotReordering: 1
 --- !u!1 &2097906271171728990
