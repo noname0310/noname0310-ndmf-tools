@@ -21,15 +21,15 @@ project's `Packages/manifest.json`. For the following sibling checkout layout:
 ```text
 Projects/
   noname0310-ndmf-tools/Packages/...
-  vrc-shinano-2/VrcShinano2/Packages/manifest.json
+  UnityProject/Packages/manifest.json
 ```
 
 Add these entries to the existing `dependencies` object:
 
 ```json
-"io.github.noname0310.normal-field-offset": "file:../../../noname0310-ndmf-tools/Packages/io.github.noname0310.normal-field-offset",
-"io.github.noname0310.blendshape-pose-override": "file:../../../noname0310-ndmf-tools/Packages/io.github.noname0310.blendshape-pose-override",
-"io.github.noname0310.alto": "file:../../../noname0310-ndmf-tools/Packages/io.github.noname0310.alto"
+"io.github.noname0310.normal-field-offset": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.normal-field-offset",
+"io.github.noname0310.blendshape-pose-override": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.blendshape-pose-override",
+"io.github.noname0310.alto": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.alto"
 ```
 
 Paths are relative to the directory containing `manifest.json`. For a different
