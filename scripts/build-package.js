@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
+import { extractReleaseNotes } from './release-notes.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGES = {
@@ -67,6 +68,8 @@ function buildPackage(shortName) {
     }
   }
 
+  const releaseNotes = extractReleaseNotes(readFileSync(path.join(packageDir, 'CHANGELOG.md'), 'utf8'), version);
+
   const files = [];
   const guids = new Set();
   for (const { filename, entry } of walk(packageDir)) {
@@ -100,16 +103,18 @@ function buildPackage(shortName) {
 
   const outputDir = path.join(ROOT, 'dist', shortName);
   const archivePath = path.join(outputDir, archiveName);
+  const notesPath = path.join(outputDir, 'release-notes.md');
   mkdirSync(outputDir, { recursive: true });
   writeFileSync(archivePath, archiveData);
   writeFileSync(path.join(outputDir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  writeFileSync(notesPath, releaseNotes);
   return {
     package_id: packageId,
     version,
     tag,
     title: `${manifest.displayName} ${version}`,
     archive: relativePath(ROOT, archivePath),
-    notes: relativePath(ROOT, path.join(packageDir, 'CHANGELOG.md')),
+    notes: relativePath(ROOT, notesPath),
     sha256: createHash('sha256').update(archiveData).digest('hex'),
   };
 }

@@ -9,6 +9,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "test": "node --test scripts/*.test.js",
     "build:package": "node scripts/build-package.js",
     "build": "node scripts/build-package.js normal-field-offset && node scripts/build-package.js blendshape-pose-override && node scripts/build-package.js alto"
   },

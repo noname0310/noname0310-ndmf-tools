@@ -20,5 +20,7 @@ jobs:
           cache: npm
       - name: Install build dependencies
         run: npm ci
+      - name: Test release notes
+        run: npm test
       - name: Validate and build all packages
         run: npm run build
