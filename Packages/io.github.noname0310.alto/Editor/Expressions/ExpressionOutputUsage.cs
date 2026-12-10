@@ -15,7 +15,7 @@ namespace Noname.AvatarTools.Expressions
     {
         private readonly Transform avatar;
         private readonly IReadOnlyDictionary<string, string> paths;
-        private readonly Dictionary<VirtualClip, HashSet<Transform>> roots = new();
+        private readonly Dictionary<VirtualClip, HashSet<AnimatorBindingRoot>> roots = new();
         private readonly Dictionary<(VirtualClip, EditorCurveBinding), bool> cache = new();
         private readonly Dictionary<(Transform, string, Type), bool> destinations = new();
 
@@ -24,11 +24,14 @@ namespace Noname.AvatarTools.Expressions
         {
             this.avatar = avatar.transform; this.paths = paths;
             foreach (var entry in controllers)
+            {
+                var root = AnimatorBindingRoot.For(avatar, entry.Key);
                 foreach (var clip in entry.Value.AllReachableNodes().OfType<VirtualClip>())
                 {
                     if (!roots.TryGetValue(clip, out var owners)) roots.Add(clip, owners = new());
-                    owners.Add(entry.Key is Animator animator ? animator.transform : avatar.transform);
+                    owners.Add(root);
                 }
+            }
         }
 
         internal bool IsObservable(VirtualClip clip, EditorCurveBinding binding)
@@ -39,10 +42,11 @@ namespace Noname.AvatarTools.Expressions
             if (binding.type != typeof(GameObject) && !typeof(Component).IsAssignableFrom(binding.type)) return cache[key] = true;
             foreach (var root in owners)
             {
-                if (root == null) return cache[key] = true;
-                var destination = (root, binding.path, binding.type);
+                var bindingRoot = root.ForBinding(binding);
+                if (bindingRoot == null) return cache[key] = true;
+                var destination = (bindingRoot, binding.path, binding.type);
                 if (!destinations.TryGetValue(destination, out bool exists))
-                    destinations.Add(destination, exists = AnimationUsage.Resolve(avatar, root, binding.path, paths).Any(target =>
+                    destinations.Add(destination, exists = root.Resolve(avatar, binding, paths).Any(target =>
                         binding.type == typeof(GameObject) || target.GetComponents(binding.type).Length > 0 ||
                         StationDependencies.HasGeneratedTarget(target, binding.type) ||
                         typeof(Renderer).IsAssignableFrom(binding.type) && target.GetComponent<Renderer>() != null));

@@ -404,7 +404,7 @@ namespace Noname.AvatarTools.Meshes
                 // another controller. Keep every mask within a relevant controller:
                 // Write Defaults can affect bindings absent from the current layer.
                 if (!animations.MayAnimateType(entry.Value, bindingType)) continue;
-                var owner = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var owner = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 foreach (var mask in entry.Value.Layers.Select(l => l.AvatarMask).Where(m => m != null).Distinct())
                 {
                     if (!target.IsChildOf(owner)) { profiles.Add("outside"); continue; }

@@ -39,11 +39,14 @@ namespace Noname.AvatarTools.AnimatorOptimization
             Shaders = shaders ?? new ShaderPropertyUsage();
             this.avatar = avatar.transform; this.paths = paths;
             foreach (var entry in entries)
+            {
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 foreach (var clip in entry.Value.AllReachableNodes().OfType<VirtualClip>())
                 {
                     if (!roots.TryGetValue(clip, out var owners)) roots.Add(clip, owners = new());
-                    owners.Add(entry.Key is Animator animator ? animator.transform : avatar.transform);
+                    owners.Add(root);
                 }
+            }
             foreach (var clip in roots.Keys)
                 foreach (var binding in clip.GetObjectCurveBindings().Where(b => b.type != null && typeof(Renderer).IsAssignableFrom(b.type) &&
                     (b.propertyName ?? "").StartsWith("m_Materials", StringComparison.Ordinal)))

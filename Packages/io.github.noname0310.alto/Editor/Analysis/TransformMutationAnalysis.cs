@@ -106,6 +106,9 @@ namespace Noname.AvatarTools.Analysis
                                 if (result.writers.TryGetValue(target, out var known) && known.Contains(animator)) break;
                                 result.Add(target, animator, !assumeFixedHumanoidBoneScale);
                             }
+                // Add this after the humanoid ancestor walk: pre-marking a nested
+                // frame would prematurely stop that walk and omit its ancestors.
+                result.Add(AnimatorBindingRoot.Current(animator), animator, false);
                 if (animator.applyRootMotion && !animator.isHuman)
                     foreach (var target in animator.GetComponentsInChildren<Transform>(true)) result.Add(target, animator);
             }

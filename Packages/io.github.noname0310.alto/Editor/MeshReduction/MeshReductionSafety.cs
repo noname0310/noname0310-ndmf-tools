@@ -1,3 +1,4 @@
+using Noname.AvatarTools.Analysis;
 using System.Collections.Generic;
 using System.Linq;
 using nadena.dev.ndmf.animator;
@@ -25,7 +26,7 @@ namespace Noname.AvatarTools.MeshReduction
             }
             foreach (var entry in controllers.Where(e => !(e.Key is Object owner) || owner != null))
             {
-                var root = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 foreach (var clip in entry.Value.AllReachableNodes().OfType<VirtualClip>().Distinct())
                 foreach (var binding in clip.GetObjectCurveBindings())
                 {

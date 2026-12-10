@@ -50,7 +50,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 result.Reachability = AnimatorReachability.Analyze(avatar, entries.Select(e => e.Value), preservedParameters);
             foreach (var entry in entries)
             {
-                var root = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 bool additivePlayable = entry.Key is VRCAvatarDescriptor.AnimLayerType type &&
                                         type == VRCAvatarDescriptor.AnimLayerType.Additive;
                 var additiveClips = new HashSet<VirtualClip>();
@@ -122,6 +122,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         }
 
         internal static List<Transform> Resolve(Transform avatar, Transform root, string path,
+            IReadOnlyDictionary<string, string> pathMap)
+            => AnimatorBindingRoot.ResolvePath(avatar, root, path, pathMap);
+
+        internal static List<Transform> ResolveHierarchy(Transform avatar, Transform root, string path,
             IReadOnlyDictionary<string, string> pathMap)
         {
             if (root == avatar && pathMap != null && pathMap.TryGetValue(path, out var mapped))

@@ -98,7 +98,7 @@ namespace Noname.AvatarTools.Build
             var destinations = new Dictionary<(VirtualClip clip, EditorCurveBinding binding), HashSet<int>>();
             foreach (var entry in controllers)
             {
-                var root = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 foreach (var clip in entry.Value.AllReachableNodes().OfType<VirtualClip>().Distinct())
                     foreach (var binding in clip.GetObjectCurveBindings())
                     {

@@ -28,7 +28,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                 throw new InvalidOperationException("Frozen inputs affect another Expression Parameter outside Scope Root. Use the avatar root scope.");
             foreach (var entry in entries)
             {
-                var animationRoot = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var animationRoot = AnimatorBindingRoot.For(avatar, entry.Key);
                 foreach (var layer in entry.Value.Layers)
                 {
                     var nodes = layer.AllReachableNodes().ToArray();
@@ -43,7 +43,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                         foreach (var binding in clip.GetFloatCurveBindings().Concat(clip.GetObjectCurveBindings()))
                         {
                             if (graph.IsParameter(clip, binding)) continue;
-                            var targets = AnimationUsage.Resolve(avatar.transform, animationRoot, binding.path, paths);
+                            var targets = animationRoot.Resolve(avatar.transform, binding, paths);
                             if (targets.Count == 0 || targets.Any(t => !scope.Contains(t)))
                                 throw new InvalidOperationException("Frozen parameter affects an animation target outside Scope Root or an unresolved target: " + clip.Name + " / " + binding.path);
                             // Transform/constraint/physics changes can influence external renderers through

@@ -154,6 +154,7 @@ namespace Noname.AvatarTools.Build
             // Reopen current controllers through NDMF's public serialization API. A fresh
             // virtual context includes late SDK edits and avoids reusing pre-SDK graphs or
             // path mappings. The original build's asset saver owns generated controllers.
+            var bindingRoots = new AnimatorRootPathRemapping(avatar);
             var current = new VirtualControllerContext();
             current.OnActivate(session.Context);
             var analysis = session.Context.GetState<OptimizationAnalysis>();
@@ -214,6 +215,7 @@ namespace Noname.AvatarTools.Build
                 try { AnimatorAssetPersistence.Commit(session.Context, current, saveForTests ?? saver.SaveAsset); }
                 finally { analysis.Invalidate(AnalysisDomain.All); }
             }
+            bindingRoots.Validate();
         }
     }
 

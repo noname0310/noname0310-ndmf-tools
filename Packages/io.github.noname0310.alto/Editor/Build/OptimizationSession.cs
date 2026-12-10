@@ -98,6 +98,7 @@ namespace Noname.AvatarTools.Build
     {
         private BuildContext context;
         private AnimatorServicesContext services;
+        private AnimatorRootPathRemapping bindingRoots;
         private int users;
         private bool boundary;
 
@@ -117,19 +118,30 @@ namespace Noname.AvatarTools.Build
         internal static AnimationLease Acquire(BuildContext context)
         {
             var state = context.GetState<OptimizationSession>(); state.context = context;
-            state.services ??= context.ActivateExtensionContextRecursive<AnimatorServicesContext>();
+            if (state.services == null)
+            {
+                state.bindingRoots = new AnimatorRootPathRemapping(context.AvatarRootObject);
+                state.services = context.ActivateExtensionContextRecursive<AnimatorServicesContext>();
+            }
             return new AnimationLease(state);
         }
 
         private void Release()
         {
             if (services == null) return;
-            try { context.DeactivateExtensionContext<AnimatorServicesContext>(); }
+            var roots = bindingRoots;
+            try
+            {
+                roots.Commit(services, () => context.DeactivateExtensionContext<AnimatorServicesContext>());
+            }
             finally
             {
                 services = null;
-                context.DeactivateExtensionContext<VirtualControllerContext>();
+                bindingRoots = null;
+                try { context.DeactivateExtensionContext<AnimatorServicesContext>(); }
+                finally { context.DeactivateExtensionContext<VirtualControllerContext>(); }
             }
+            roots.Validate();
         }
 
         internal static void RunBoundary(BuildContext context, string name, Action run)

@@ -1,3 +1,4 @@
+using Noname.AvatarTools.Analysis;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -97,7 +98,7 @@ namespace Noname.AvatarTools.Build
         {
             foreach (var entry in controllers)
             {
-                var root = entry.Key is Animator animator ? animator.transform : avatar.transform;
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
                 foreach (var clip in entry.Value.AllReachableNodes().OfType<VirtualClip>().Distinct())
                     foreach (var binding in clip.GetObjectCurveBindings())
                         if (binding.type == typeof(SkinnedMeshRenderer) && binding.propertyName == "m_Mesh" &&

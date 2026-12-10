@@ -190,6 +190,7 @@ namespace Noname.AvatarTools.Analysis
                     foreach (var output in AudioOutputDependencies.Outputs(component)) Edge(output, component);
                 if (component is Animator animator)
                 {
+                    Edge(component, AnimatorBindingRoot.Current(animator));
                     if (animator.isHuman)
                         for (var bone = HumanBodyBones.Hips; bone < HumanBodyBones.LastBone; bone++) Edge(component, animator.GetBoneTransform(bone));
                     if (animator.applyRootMotion && !animator.isHuman)

@@ -96,7 +96,7 @@ namespace Noname.AvatarTools.ObjectOptimization
             if (!settings.HoistComponents || settings.Scope == null || references.UnsafeReason != null) return 0;
             var options = settings.ComponentHoisting ?? new ComponentHoistingOptions();
             var avatar = context.AvatarRootObject;
-            if (animations.ControllerEntries.Keys.OfType<Animator>().Any(a => a != null && a.gameObject != avatar)) return 0;
+            if (animations.HasNonAvatarBindingRoots) return 0;
             var relocation = new HierarchyRelocation(animations);
             var sharedOutputs = SharedSensorWriters(avatar);
             var movedTo = new HashSet<Transform>();

@@ -45,6 +45,7 @@ namespace Noname.AvatarTools.Analysis
         internal IDictionary<object, VirtualAnimatorController> ControllerEntries;
         internal IReadOnlyDictionary<string, string> Paths;
         internal string UnsafeReason;
+        internal bool HasNonAvatarBindingRoots;
         private readonly HashSet<(UnityEngine.Object, string)> writes = new();
         private readonly Dictionary<UnityEngine.Object, List<BindingUse>> writers = new();
         private readonly Dictionary<VirtualAnimatorController, HashSet<Type>> controllerBindingTypes = new();
@@ -81,15 +82,17 @@ namespace Noname.AvatarTools.Analysis
             using var cost = AnalysisCost.Measure("Animation index");
             var result = new AvatarAnimationIndex { Avatar = avatar, Controllers = controllers.Values.Distinct().ToArray(), ControllerEntries = controllers, Paths = paths };
             result.reachabilityFactory = reachabilityFactory;
-            var owners = new Dictionary<VirtualClip, HashSet<Transform>>();
+            var owners = new Dictionary<VirtualClip, HashSet<AnimatorBindingRoot>>();
             var clipControllers = new Dictionary<VirtualClip, HashSet<VirtualAnimatorController>>();
             foreach (var pair in controllers)
             {
+                var owner = AnimatorBindingRoot.For(avatar, pair.Key);
+                result.HasNonAvatarBindingRoots |= owner.Root != avatar.transform;
                 if (!result.controllerBindingTypes.ContainsKey(pair.Value)) result.controllerBindingTypes.Add(pair.Value, new());
                 foreach (var clip in pair.Value.AllReachableNodes().OfType<VirtualClip>())
                 {
                     if (!owners.TryGetValue(clip, out var roots)) owners.Add(clip, roots = new());
-                    roots.Add(pair.Key is Animator animator ? animator.transform : avatar.transform);
+                    roots.Add(owner);
                     if (!clipControllers.TryGetValue(clip, out var users)) clipControllers.Add(clip, users = new());
                     users.Add(pair.Value);
                 }
@@ -98,16 +101,18 @@ namespace Noname.AvatarTools.Analysis
             preserved.UnionWith(preservedParameters ?? Array.Empty<string>());
             var dependencies = preserved.Count == 0 ? null : parameterDependencies ?? AnimatorParameterDependencies.Collect(avatar, result.Controllers,
                 forExpressions: true, controllerEntries: controllers);
-            var resolutions = new Dictionary<(VirtualClip, string), (Transform[] Targets, bool Complete)>();
+            var resolutions = new Dictionary<(VirtualClip, string, bool), (Transform[] Targets, bool Complete)>();
             // Clips share animation roots and paths. Resolve each root/path once
             // while constructing this immutable snapshot, including missing and
             // ambiguous paths. Never reuse these results after a hierarchy edit.
-            var rootPaths = new Dictionary<(Transform, string), List<Transform>>();
+            var rootPaths = new Dictionary<(AnimatorBindingRoot, string, bool), List<Transform>>();
             var components = new Dictionary<(Transform, Type), UnityEngine.Object[]>();
             foreach (var pair in owners)
             {
                 var clip = pair.Key;
                 var roots = pair.Value.ToArray();
+                var ordinaryRoots = roots.Select(r => r.Root).Distinct().ToArray();
+                var animatorRoots = roots.Select(r => r.Animator != null ? r.Animator.transform : r.Root).Distinct().ToArray();
                 var source = MotionAnalysis.Source(clip);
                 if (source == null || source.events.Length > 0)
                     result.UnsafeReason ??= "animation events or unavailable clip metadata: " + clip.Name;
@@ -119,22 +124,24 @@ namespace Noname.AvatarTools.Analysis
                 foreach (var binding in floats.Concat(objects))
                 {
                     foreach (var controller in clipControllers[clip]) result.controllerBindingTypes[controller].Add(binding.type);
-                    if (!resolutions.TryGetValue((clip, binding.path), out var resolution))
+                    bool animatorBinding = binding.type == typeof(Animator) && string.IsNullOrEmpty(binding.path);
+                    if (!resolutions.TryGetValue((clip, binding.path, animatorBinding), out var resolution))
                     {
                         var targets = new HashSet<Transform>();
                         bool complete = true;
                         foreach (var owner in roots)
                         {
-                            if (!rootPaths.TryGetValue((owner, binding.path), out var found))
-                                rootPaths.Add((owner, binding.path), found = AnimationUsage.Resolve(avatar.transform, owner, binding.path, paths));
+                            if (!rootPaths.TryGetValue((owner, binding.path, animatorBinding), out var found))
+                                rootPaths.Add((owner, binding.path, animatorBinding), found = owner.Resolve(avatar.transform, binding, paths));
                             complete &= found.Count == 1;
                             targets.UnionWith(found);
                         }
-                        resolutions.Add((clip, binding.path), resolution = (targets.ToArray(), complete));
+                        resolutions.Add((clip, binding.path, animatorBinding), resolution = (targets.ToArray(), complete));
                     }
                     var use = new BindingUse
                     {
-                        Clip = clip, Binding = binding, Targets = resolution.Targets, Roots = roots, Complete = resolution.Complete,
+                        Clip = clip, Binding = binding, Targets = resolution.Targets,
+                        Roots = animatorBinding ? animatorRoots : ordinaryRoots, Complete = resolution.Complete,
                         Immutable = immutable, PreservedInput = preservedInput,
                         Curve = binding.isPPtrCurve ? null : clip.IsMarkerClip && source != null ?
                             AnimationUtility.GetEditorCurve(source, binding) : clip.GetFloatCurve(binding),

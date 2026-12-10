@@ -48,42 +48,45 @@ namespace Noname.AvatarTools.ObjectOptimization
             var unsafeTransforms = TransformMutationAnalysis.NativeWriters(avatar);
             var unsafeVisibility = VisibilityMutationAnalysis.NativeWriters(avatar);
             foreach (var entry in controllers)
-            foreach (var layer in entry.Value.Layers)
-            foreach (var clip in layer.AllReachableNodes().OfType<VirtualClip>().Distinct())
             {
-                var root = entry.Key is Animator animator ? animator.transform : avatar.transform;
-                if (roots.TryGetValue(clip, out var other) && root != other) ambiguous.Add(clip); else roots[clip] = root;
-                foreach (var binding in clip.GetObjectCurveBindings())
-                    foreach (var key in clip.GetObjectCurve(binding))
-                        if (key.value is Transform transform) unsafeTransforms.Add(transform);
-                foreach (var binding in clip.GetFloatCurveBindings())
+                var root = AnimatorBindingRoot.For(avatar, entry.Key).Root;
+                foreach (var layer in entry.Value.Layers)
+                foreach (var clip in layer.AllReachableNodes().OfType<VirtualClip>().Distinct())
                 {
-                    if (binding.type != typeof(Transform) && binding.type != typeof(GameObject) &&
-                        !typeof(Renderer).IsAssignableFrom(binding.type)) continue;
-                    var target = Resolve(root, avatar.transform, binding.path, paths);
-                    if (target == null) continue;
-                    if (binding.type == typeof(Transform) && !TransformGroups.Values.Any(g => g.Contains(binding.propertyName)))
-                    { unsafeTransforms.Add(target); continue; }
-                    if (target == avatar.transform || !settings.Scope.Contains(target) || settings.Protected(target)) continue;
-                    var use = new Use { Owner = entry.Key, Layer = layer, Clip = clip, Binding = binding, Transform = target };
-                    if (binding.type == typeof(GameObject) && binding.propertyName == "m_IsActive" && settings.Component.BakeConstantVisibility)
-                    { use.Target = target.gameObject; use.Group = binding.propertyName; use.Initial = target.gameObject.activeSelf ? 1 : 0; }
-                    else if (typeof(Renderer).IsAssignableFrom(binding.type) && binding.propertyName == "m_Enabled" && settings.Component.BakeConstantVisibility)
+                    if (roots.TryGetValue(clip, out var other) && root != other) ambiguous.Add(clip); else roots[clip] = root;
+                    foreach (var binding in clip.GetObjectCurveBindings())
+                        foreach (var key in clip.GetObjectCurve(binding))
+                            if (key.value is Transform transform) unsafeTransforms.Add(transform);
+                    foreach (var binding in clip.GetFloatCurveBindings())
                     {
-                        var renderers = target.GetComponents(binding.type).OfType<Renderer>().ToArray();
-                        if (renderers.Length != 1 || settings.Protected(renderers[0])) continue;
-                        use.Target = renderers[0]; use.Group = binding.propertyName; use.Initial = renderers[0].enabled ? 1 : 0;
+                        if (binding.type != typeof(Transform) && binding.type != typeof(GameObject) &&
+                            !typeof(Renderer).IsAssignableFrom(binding.type)) continue;
+                        var target = Resolve(root, avatar.transform, binding.path, paths);
+                        if (target == null) continue;
+                        if (binding.type == typeof(Transform) && !TransformGroups.Values.Any(g => g.Contains(binding.propertyName)))
+                        { unsafeTransforms.Add(target); continue; }
+                        if (target == avatar.transform || !settings.Scope.Contains(target) || settings.Protected(target)) continue;
+                        var use = new Use { Owner = entry.Key, Layer = layer, Clip = clip, Binding = binding, Transform = target };
+                        if (binding.type == typeof(GameObject) && binding.propertyName == "m_IsActive" && settings.Component.BakeConstantVisibility)
+                        { use.Target = target.gameObject; use.Group = binding.propertyName; use.Initial = target.gameObject.activeSelf ? 1 : 0; }
+                        else if (typeof(Renderer).IsAssignableFrom(binding.type) && binding.propertyName == "m_Enabled" && settings.Component.BakeConstantVisibility)
+                        {
+                            var renderers = target.GetComponents(binding.type).OfType<Renderer>().ToArray();
+                            if (renderers.Length != 1 || settings.Protected(renderers[0])) continue;
+                            use.Target = renderers[0]; use.Group = binding.propertyName; use.Initial = renderers[0].enabled ? 1 : 0;
+                        }
+                        else if (binding.type == typeof(Transform) && settings.Component.BakeConstantTransforms && !(target is RectTransform))
+                        {
+                            use.Target = target; use.Group = binding.propertyName.Substring(0, binding.propertyName.LastIndexOf('.'));
+                            int channel = "xyzw".IndexOf(binding.propertyName[binding.propertyName.Length - 1]);
+                            use.Initial = use.Group == "m_LocalPosition" ? target.localPosition[channel] :
+                                use.Group == "m_LocalScale" ? target.localScale[channel] : target.localRotation[channel];
+                        }
+                        else continue;
+                        uses.Add(use);
                     }
-                    else if (binding.type == typeof(Transform) && settings.Component.BakeConstantTransforms && !(target is RectTransform))
-                    {
-                        use.Target = target; use.Group = binding.propertyName.Substring(0, binding.propertyName.LastIndexOf('.'));
-                        int channel = "xyzw".IndexOf(binding.propertyName[binding.propertyName.Length - 1]);
-                        use.Initial = use.Group == "m_LocalPosition" ? target.localPosition[channel] :
-                            use.Group == "m_LocalScale" ? target.localScale[channel] : target.localRotation[channel];
-                    }
-                    else continue;
-                    uses.Add(use);
                 }
+
             }
 
             var removals = new Dictionary<VirtualClip, HashSet<EditorCurveBinding>>();
@@ -175,16 +178,8 @@ namespace Noname.AvatarTools.ObjectOptimization
 
         private static Transform Resolve(Transform root, Transform avatar, string path, IReadOnlyDictionary<string, string> paths)
         {
-            if (root == avatar && paths != null && paths.TryGetValue(path, out var mapped)) path = mapped;
-            var target = root;
-            foreach (var part in (path ?? "").Split('/'))
-            {
-                if (part.Length == 0) continue;
-                var children = target.Cast<Transform>().Where(t => t.name == part).ToArray();
-                if (children.Length != 1) return null;
-                target = children[0];
-            }
-            return target;
+            var targets = AnimatorBindingRoot.ResolvePath(avatar, root, path, paths);
+            return targets.Count == 1 ? targets[0] : null;
         }
 
     }

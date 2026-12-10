@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.32
+
+- Resolve animation bindings from the Animator's actual avatar root, including nested armatures, while keeping root Animator parameter curves bound to their owning component.
+- Preserve relative clip, material-swap and Avatar Mask paths through NDMF serialization, including shared source clips and repeated optimization boundaries.
+- Retain and validate animation binding roots without applying animated defaults. Preserve existing optimization behavior for ordinary avatar-root controllers.
+- Add regression coverage for nested and inactive rigs, removed Avatar assignments, shared clips, missing targets, masks and animation-path relocation.
+
 ## 0.0.31
 
 - Fix conservative mesh-merge rejection on Android OpenGLES3 by distinguishing mesh inputs from values passed between shader stages. Validate complete pass interfaces and their preprocessor dependencies without shader-name exceptions or increasing keyword enumeration limits.

@@ -139,6 +139,9 @@ namespace Noname.AvatarTools.MaterialAtlas
 
         internal static EarlyMaterialConversion Apply(BuildContext context, MaterialAtlasState state)
         {
+            // This conversion may run before AnimatorServices captures the rig.
+            // Refresh once, without writing defaults, before following clip readers.
+            AnimatorBindingRoot.Capture(context.AvatarRootObject);
             var result = new EarlyMaterialConversion { avatarRoot = context.AvatarRootTransform };
             var selected = new HashSet<Renderer>(MaterialAtlasPass.SelectRenderers(context.AvatarRootObject, state));
             var initialMaterials = selected.ToDictionary(r => r, r => r.sharedMaterials);
@@ -260,11 +263,11 @@ namespace Noname.AvatarTools.MaterialAtlas
                     if (reader is Component component)
                     {
                         if (component is Animator animator && UsesClip(animator.runtimeAnimatorController, clip))
-                            roots.Add(animator.transform);
+                            roots.Add(AnimatorBindingRoot.Current(animator));
                         else if (component is VRCAvatarDescriptor descriptor && descriptor.transform == context.AvatarRootTransform &&
                                  (descriptor.baseAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
                                  .Concat(descriptor.specialAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>())
-                                 .Any(layer => UsesClip(layer.animatorController, clip))) roots.Add(descriptor.transform);
+                                 .Any(layer => UsesClip(layer.animatorController, clip))) roots.Add(AnimatorBindingRoot.For(descriptor.gameObject, null).Root);
                         else return null;
                         continue;
                     }

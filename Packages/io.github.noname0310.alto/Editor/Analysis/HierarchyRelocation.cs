@@ -62,7 +62,7 @@ namespace Noname.AvatarTools.Analysis
             var avatar = animations.Avatar.transform;
             if (animations.Paths != null || frame == null || parent == null || frame == avatar ||
                 !frame.IsChildOf(avatar) || !parent.IsChildOf(avatar) || parent.IsChildOf(frame)) return false;
-            if (animations.ControllerEntries.Keys.OfType<Animator>().Any(a => a != null && a.transform != avatar) ||
+            if (animations.HasNonAvatarBindingRoots ||
                 frame.GetComponentsInChildren<Animator>(true).Length != 0 ||
                 animations.Controllers.SelectMany(c => c.Layers).Any(l => l.AvatarMask != null)) return false;
             var moved = frame.GetComponentsInChildren<Transform>(true).ToHashSet();
@@ -111,7 +111,7 @@ namespace Noname.AvatarTools.Analysis
             var avatar = animations.Avatar.transform;
             // Independent controller roots may share clips with different relative
             // interpretations. Retain these frames until a per-root clone is proved.
-            if (animations.ControllerEntries.Keys.OfType<Animator>().Any(a => a != null && a.transform != avatar)) return false;
+            if (animations.HasNonAvatarBindingRoots) return false;
             if (children.Length == 0 || children.Any(c => c == null || c.parent != frame)) return false;
             // Source ambiguity cannot be fixed by choosing a unique destination:
             // one original path may already refer to multiple different objects.
