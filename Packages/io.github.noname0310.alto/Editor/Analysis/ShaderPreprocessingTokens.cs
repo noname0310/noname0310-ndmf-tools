@@ -77,9 +77,26 @@ namespace Noname.AvatarTools.Analysis
             new PpToken(Text, Kind, File, Line, space, Dependencies, Hidden);
     }
 
-    internal sealed class PpException : Exception { internal PpException(string message) : base(message) { } }
+    internal sealed class PpException : Exception
+    {
+        internal readonly bool HitLimit;
+        internal PpException(string message, bool hitLimit = false) : base(message) { HitLimit = hitLimit; }
+    }
     internal sealed class PpBudget
     {
+        // Only per-analysis bounds are reproducible for an identical input.
+        // Shared file-cache capacity, I/O and compiler failures are independent.
+        internal const int MaximumFiles = 512, MaximumSourceTokens = 1000000;
+        internal const int MaximumIncludeDepth = 64, MaximumInstructions = 100000, MaximumEmitted = 1000000;
+        internal const int MaximumAlternatives = 256, MaximumExpansions = 100000;
+        internal const int MaximumMacroDepth = 128, MaximumSteps = 200000, MaximumTokens = 100000;
+        private const int MaximumWork = 1000000;
+        internal static readonly string Signature = string.Join("/", new[]
+        {
+            MaximumFiles, MaximumSourceTokens, MaximumIncludeDepth, MaximumInstructions, MaximumEmitted,
+            MaximumAlternatives, MaximumExpansions, MaximumMacroDepth, MaximumSteps, MaximumTokens, MaximumWork
+        });
+
         // Shared by every abstract successor. If the standard execution never
         // observes a dialect-dependent operation, its trace covers both models.
         internal PpDialectEffects DialectEffects;
@@ -89,10 +106,10 @@ namespace Noname.AvatarTools.Analysis
         internal long ExpansionTicks, TextTicks, JoinTicks;
         internal int ExpansionCalls, Choices;
         internal int TextProjectionHits;
-        private int remaining = 1000000;
+        private int remaining = MaximumWork;
         internal int Remaining => remaining;
         internal void Charge(int work = 1)
-        { if ((remaining -= work) < 0) throw new PpException("Preprocessor total work limit exceeded"); }
+        { if ((remaining -= work) < 0) throw new PpException("Preprocessor total work limit exceeded", hitLimit: true); }
     }
 
     // Translation phases: splice physical lines, then recognize comments and
@@ -275,7 +292,7 @@ namespace Noname.AvatarTools.Analysis
 
         internal List<PpToken> Expand(IEnumerable<PpToken> source, int depth = 0)
         {
-            if (depth > 128) throw new PpException("Macro expansion depth limit exceeded");
+            if (depth > PpBudget.MaximumMacroDepth) throw new PpException("Macro expansion depth limit exceeded", hitLimit: true);
             var work = new List<PpToken>(source is ICollection<PpToken> collection ? collection.Count : 0); bool newline = false;
             foreach (var token in source)
                 if (token.Kind == PpTokenKind.Newline) newline = true;
@@ -283,7 +300,8 @@ namespace Noname.AvatarTools.Analysis
             for (int cursor = 0; cursor < work.Count;)
             {
                 budget.Charge();
-                if (++steps > 200000 || work.Count > 100000) throw new PpException("Macro expansion work limit exceeded");
+                if (++steps > PpBudget.MaximumSteps || work.Count > PpBudget.MaximumTokens)
+                    throw new PpException("Macro expansion work limit exceeded", hitLimit: true);
                 var token = work[cursor];
                 if (token.Kind != PpTokenKind.Identifier) { cursor++; continue; }
                 if (token.Text == "_Pragma" || token.Text == "__pragma")

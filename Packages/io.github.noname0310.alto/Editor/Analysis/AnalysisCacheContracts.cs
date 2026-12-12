@@ -39,6 +39,7 @@ namespace Noname.AvatarTools.Analysis
             "native shader build inputs" => NativeDependencies + "/" + Coverage,
             "complete shader input coverage" => Coverage,
             "retained shader input inspection" => Coverage + "/retained-input/1",
+            "shader input analysis limit" => Coverage + "/analysis-limit/1",
             "completed shader unit coverage" => Coverage,
             "shader source rewrite dependencies" => Rewrite,
             "source shader constants" => Rewrite,

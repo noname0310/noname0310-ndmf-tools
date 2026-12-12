@@ -4,6 +4,7 @@ using System.Linq;
 using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.Analysis;
+using Noname.AvatarTools.AnimatorOptimization;
 using Noname.AvatarTools.Build;
 using Noname.AvatarTools.Materials;
 using Noname.AvatarTools.ParameterPolicy;
@@ -54,6 +55,44 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOConditional") != null, Is.EqualTo(animated));
             Assert.That(pair.First.sharedMaterial, Is.SameAs(pair.Second.sharedMaterial));
             Assert.That(material.GetTexture("_ALTOConditional"), Is.Not.Null);
+        }
+
+        [Test]
+        public void MaterialResourcesRecheckAfterFoldingAConstantGate()
+        {
+            RequireD3DAnalysis(); ShaderMeshInputs.CacheCompleteCoverage = true;
+            var pair = MergePair(); var source = ResourceMaterial(pair.First); pair.Second.sharedMaterial = source;
+            var clip = Clip();
+            AnimationUtility.SetEditorCurve(clip, UniformBinding("Second", "_Gate"), AnimationCurve.Constant(0, 1, 0));
+            var entries = SharedShaderControllers(clip);
+            RemoveResources(entries);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOConditional"), Is.Not.Null);
+            var report = new AnimatorOptimizationReport();
+            MaterialConstants.Optimize(root, entries, null, m => Track(m), report);
+            Assert.That(report.MaterialCurves, Is.Positive);
+            Assert.That(RemoveResources(entries), Is.Positive);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOConditional"), Is.Null);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOLoad"), Is.Not.Null);
+            Assert.That(source.GetTexture("_ALTOConditional"), Is.Not.Null);
+            Assert.That(RemoveResources(entries), Is.Zero);
+        }
+
+        [Test]
+        public void MaterialResourcesRecheckAfterAnAnimatedConsumerIsRemoved()
+        {
+            RequireD3DAnalysis(); ShaderMeshInputs.CacheCompleteCoverage = true;
+            var pair = MergePair(); var source = ResourceMaterial(pair.First); pair.Second.sharedMaterial = source;
+            var clip = Clip();
+            AnimationUtility.SetEditorCurve(clip, UniformBinding("Second", "_Gate"), AnimationCurve.Linear(0, 0, 1, 1));
+            var entries = SharedShaderControllers(clip);
+            RemoveResources(entries);
+            Assert.That(RemoveResources(entries), Is.Zero);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOConditional"), Is.Not.Null);
+            pair.Second.sharedMaterials = Array.Empty<Material>();
+            Assert.That(RemoveResources(entries), Is.Positive);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOConditional"), Is.Null);
+            Assert.That(pair.First.sharedMaterial.GetTexture("_ALTOLoad"), Is.Not.Null);
+            Assert.That(source.GetTexture("_ALTOConditional"), Is.Not.Null);
         }
 
         [Test]

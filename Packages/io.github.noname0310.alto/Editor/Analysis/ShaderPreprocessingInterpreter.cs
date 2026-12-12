@@ -40,7 +40,8 @@ namespace Noname.AvatarTools.Analysis
         internal void Run(PpDocument document, PpState state) { rootFile = document.Id; File(document, state, BigInteger.Zero, 0); }
         private void File(PpDocument document, PpState state, BigInteger guard, int depth)
         {
-            if (depth > 64) throw new PpException("Preprocessor include nesting limit exceeded: " + document.Id);
+            if (depth > PpBudget.MaximumIncludeDepth)
+                throw new PpException("Preprocessor include nesting limit exceeded: " + document.Id, hitLimit: true);
             var once = state.Once.TryGetValue(document.Id, out var value) ? value : new PpValue(0);
             if (once.Truth == true) return;
             if (!once.Truth.HasValue)
@@ -65,7 +66,8 @@ namespace Noname.AvatarTools.Analysis
                     throw new PpException("Pragma operators require compiler preprocessing");
                 Dependencies |= token.Dependencies;
             }
-            if ((emitted += output.Length) > 1000000) throw new PpException("Preprocessor emitted-token limit exceeded");
+            if ((emitted += output.Length) > PpBudget.MaximumEmitted)
+                throw new PpException("Preprocessor emitted-token limit exceeded", hitLimit: true);
             if (output.Length != 0) Output.Add(output);
         }
         private void Execute(List<PpInstruction> body, string file, PpState state, BigInteger guard, int depth)
@@ -73,7 +75,8 @@ namespace Noname.AvatarTools.Analysis
             foreach (var instruction in body)
             {
                 state.Budget.Charge();
-                if (++instructions > 100000) throw new PpException("Preprocessor instruction limit exceeded");
+                if (++instructions > PpBudget.MaximumInstructions)
+                    throw new PpException("Preprocessor instruction limit exceeded", hitLimit: true);
                 var tokens = instruction.Tokens;
                 switch (instruction.Directive)
                 {
@@ -227,7 +230,8 @@ namespace Noname.AvatarTools.Analysis
                     }
                     PpValue value;
                     try { value = PpExpression.Evaluate(expanded); }
-                    catch (PpException exception) { throw new PpException(exception.Message + " in " + file + ": " + PpLexer.Spell(expanded)); }
+                    catch (PpException exception)
+                    { throw new PpException(exception.Message + " in " + file + ": " + PpLexer.Spell(expanded), exception.HitLimit); }
                     allTrue &= value.Truth == true; allFalse &= value.Truth == false;
                     dependencies |= value.Dependencies;
                 }
@@ -322,11 +326,11 @@ namespace Noname.AvatarTools.Analysis
             int cases = 0;
             while (true)
             {
-                if (++cases > 256 || ++expansions > 100000)
+                if (++cases > PpBudget.MaximumAlternatives || ++expansions > PpBudget.MaximumExpansions)
                 {
                     var site = tokens.FirstOrDefault();
                     throw new PpException("Preprocessor expansion alternative limit exceeded" +
-                        (site == null ? "" : " at " + site.File + ":" + site.Line + " (" + site.Text + ")"));
+                        (site == null ? "" : " at " + site.File + ":" + site.Line + " (" + site.Text + ")"), hitLimit: true);
                 }
                 var counter = state.Counter;
                 state.Budget.Charge((chosen?.Count ?? 0) + tokens.Length);

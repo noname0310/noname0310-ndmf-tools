@@ -14,13 +14,67 @@ namespace Noname.AvatarTools.Analysis
         internal static bool CacheCompletedUnits = true;
         internal int CoverageCacheHits { get; private set; }
         internal int RetainedInputCacheHits { get; private set; }
+        internal int AnalysisLimitCacheHits { get; private set; }
         private const string RetainedInputKind = "retained shader input inspection";
+        private const string LimitKind = "shader input analysis limit";
         private const string UnitCoverageKind = "completed shader unit coverage";
+        private static readonly string LimitBudget = FormattableString.Invariant(
+            $"variants={MaximumVariantsPerUnit}/rounds={ShaderInputVariantProof.MaximumRounds}/preprocessor={PpBudget.Signature}");
+
+        internal enum InspectionOutcome { TransientFailure, ProvenUnused, PossiblyUsed, AnalysisLimit }
+
+        internal static InspectionOutcome Classify(string issue, bool hitLimit)
+        {
+            if (issue == null) return InspectionOutcome.ProvenUnused;
+            if (issue == IndexIssue) return InspectionOutcome.PossiblyUsed;
+            return hitLimit ? InspectionOutcome.AnalysisLimit : InspectionOutcome.TransientFailure;
+        }
+
+        private string InspectCached(Shader shader, BuildTarget target, ShaderInputQuery query, string signature,
+            IReadOnlyDictionary<string, float> constants, Material material, out HashSet<string> observed)
+        {
+            observed = null;
+            string coverage = CoverageKey(shader, target, query, signature);
+            if (coverage == null) return Inspect(shader, target, query, constants, material, out observed, out _);
+            if (HasCoverage(coverage)) return null;
+            if (HasRetainedInput(coverage)) return IndexIssue;
+            var cache = ContentFactCache.Shared;
+            string limitKey = cache.Key(LimitKind, coverage, LimitBudget);
+            if (cache.TryRead(LimitKind, limitKey, reader => reader.ReadString(), out string reason) &&
+                !string.IsNullOrEmpty(reason) && reason != IndexIssue)
+            {
+                AnalysisLimitCacheHits++;
+                AnalysisCost.Count("Shader coverage cache/analysis limit hit");
+                return reason;
+            }
+
+            string issue = Inspect(shader, target, query, constants, material, out observed, out bool hitLimit);
+            switch (Classify(issue, hitLimit))
+            {
+                case InspectionOutcome.ProvenUnused:
+                    cache.Store(CoverageKind, coverage, writer => writer.Write(true));
+                    break;
+                case InspectionOutcome.PossiblyUsed:
+                    cache.Store(RetainedInputKind, cache.Key(RetainedInputKind, coverage), writer => writer.Write(true));
+                    break;
+                case InspectionOutcome.AnalysisLimit:
+                    // A limit only explains why this exact inspection kept the
+                    // input. It must never become a unit or subset certificate.
+                    cache.Store(LimitKind, limitKey, writer => writer.Write(issue));
+                    AnalysisCost.Count("Shader coverage cache/analysis limit");
+                    break;
+                case InspectionOutcome.TransientFailure:
+                    // Snapshot-local memoization ends at the next invalidation.
+                    AnalysisCost.Count("Shader coverage cache/retry next snapshot");
+                    break;
+            }
+            return issue;
+        }
 
         // This certificate includes the completed keyword fixed point, not just
         // one compiled representative. Revalidate source/import/include/settings
         // identities and the caller's freshly proved constant set before reuse.
-        // Avatar objects, incomplete proofs and failures never enter this cache.
+        // Limits use this full identity and a separate budget-dependent key.
         private string CoverageKey(Shader shader, BuildTarget target, ShaderInputQuery query, string inputs)
         {
             if (!ContentFactCache.Enabled || !CacheCompleteCoverage) return null;
@@ -41,12 +95,9 @@ namespace Noname.AvatarTools.Analysis
             return true;
         }
 
-        private static void StoreCoverage(string key) => ContentFactCache.Shared.Store(CoverageKind, key, writer => writer.Write(true));
-
         // A successfully inspected possible read is also reusable for the exact
         // program, variant universe and complete constant premise set. It never
-        // authorizes removal. Do not persist compiler failures or incomplete
-        // inspections: they must be retried at a later build/snapshot boundary.
+        // authorizes removal or represents an incomplete inspection.
         private bool HasRetainedInput(string coverage)
         {
             if (coverage == null) return false;
@@ -54,13 +105,6 @@ namespace Noname.AvatarTools.Analysis
             string key = cache.Key(RetainedInputKind, coverage);
             if (!cache.TryRead(RetainedInputKind, key, reader => reader.ReadBoolean(), out bool retained) || !retained) return false;
             RetainedInputCacheHits++; return true;
-        }
-
-        private static void StoreRetainedInput(string coverage, string result)
-        {
-            if (coverage == null || result != IndexIssue) return;
-            var cache = ContentFactCache.Shared;
-            cache.Store(RetainedInputKind, cache.Key(RetainedInputKind, coverage), writer => writer.Write(true));
         }
 
         // One complete pass/stage/tier keyword proof remains useful when a later

@@ -197,6 +197,72 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void ShaderLimitsRetainInputsOnlyForTheSameMaterialAndImportedProgram()
+        {
+            RequireD3DAnalysis();
+            ShaderMeshInputs.CacheCompleteCoverage = true;
+            string directory = "Assets/__ALTOLimits_" + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(directory);
+            try
+            {
+                const BuildTarget target = BuildTarget.StandaloneWindows64;
+                string name = "Hidden/ALTO/Limits/" + Guid.NewGuid().ToString("N");
+                string include = directory + "/Sample.cginc", path = directory + "/Limits.shader";
+                const string program = "Texture2D _Source; SamplerState sampler_linear_clamp;\nfloat _Gate;\nfloat _Candidate;\n" +
+                    "float4 vert(float4 p:POSITION):SV_POSITION{return p;}\n" +
+                    "float4 frag(float4 p:SV_POSITION):SV_Target {\n" +
+                    "float4 c=_Source.Sample(sampler_linear_clamp,p.xy);\n" +
+                    "#ifndef ALTO_ALWAYS\nif(_Gate!=0)\n#endif\nc+=_Candidate;\nreturn c;}\n";
+                File.WriteAllText(include, program);
+                File.WriteAllText(path, "Shader \"" + name + "\"\n{\nProperties {\n_Gate(\"Gate\",Float)=0\n_Source(\"Source\",2D)=\"white\"{}\n}\nSubShader {\nPass {\nCGPROGRAM\n" +
+                    "#pragma target 4.0\n#pragma vertex vert\n#pragma fragment frag\n#pragma shader_feature_local __ ALTO_ALWAYS\n" +
+                    "#include \"Sample.cginc\"\nENDCG\n} } Fallback Off }");
+                void Import()
+                {
+                    AssetDatabase.ImportAsset(include, ImportAssetOptions.ForceSynchronousImport);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                }
+                Import();
+                var material = Track(new Material(AssetDatabase.LoadAssetAtPath<Shader>(path)));
+                renderer.sharedMaterial = material;
+                var query = ShaderInputQuery.Uniform("_Candidate");
+                string Inspect(ShaderMeshInputs inputs) => inputs.Issue(material, renderer, FrameIndex(), query, target);
+                var first = new ShaderPropertyUsage().MeshInputs;
+                string issue = Inspect(first);
+                Assert.That(issue, Does.Contain("metadata binding"));
+                var warm = new ShaderPropertyUsage().MeshInputs;
+                Assert.That(Inspect(warm), Is.EqualTo(issue));
+                Assert.That(warm.AnalysisLimitCacheHits, Is.EqualTo(1), issue + "\n" + string.Join("\n", first.UnitDiagnostics));
+                Assert.That(warm.CoverageCacheHits + warm.RetainedInputCacheHits + warm.PreprocessCalls, Is.Zero);
+                ShaderMeshInputs.CacheCompleteCoverage = false;
+                var uncached = new ShaderPropertyUsage().MeshInputs;
+                Assert.That(Inspect(uncached), Is.EqualTo(issue));
+                Assert.That(uncached.AnalysisLimitCacheHits, Is.Zero);
+                Assert.That(uncached.PreprocessCalls, Is.Positive);
+                ShaderMeshInputs.CacheCompleteCoverage = true;
+
+                material.SetFloat("_Gate", 1);
+                var changed = new ShaderPropertyUsage().MeshInputs;
+                Assert.That(Inspect(changed), Is.EqualTo(ShaderProgramInspection.InputIssue));
+                material.SetFloat("_Gate", 0);
+                Assert.That(changed.Issue(material, renderer, FrameIndex(), query, target, new HashSet<string> { "_Gate" }),
+                    Is.EqualTo(ShaderProgramInspection.InputIssue));
+                Assert.That(changed.Issue(material, renderer, FrameIndex(), ShaderInputQuery.Uniform("_Source"), target), Is.Not.Null);
+                material.EnableKeyword("ALTO_ALWAYS");
+                Assert.That(Inspect(changed), Is.EqualTo(ShaderProgramInspection.InputIssue));
+                Assert.That(changed.AnalysisLimitCacheHits, Is.Zero);
+
+                material.DisableKeyword("ALTO_ALWAYS");
+                File.WriteAllText(include, program.Replace("sampler_linear_clamp", "sampler_Source").Replace("c+=_Candidate;", "c+=0;"));
+                Import();
+                var edited = new ShaderPropertyUsage().MeshInputs;
+                Assert.That(Inspect(edited), Is.Null);
+                Assert.That(edited.AnalysisLimitCacheHits, Is.Zero);
+            }
+            finally { AssetDatabase.DeleteAsset(directory); }
+        }
+
+        [Test]
         public void ShaderCoverageCacheReusesCompleteProofAndInvalidatesConstantsAndIncludes()
         {
             RequireD3DAnalysis();

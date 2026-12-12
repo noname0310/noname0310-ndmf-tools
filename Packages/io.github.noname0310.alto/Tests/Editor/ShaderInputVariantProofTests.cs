@@ -33,6 +33,41 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void ShaderInputLimitsAreDeterminedByTheFailingOperation()
+        {
+            var keywords = Enumerable.Range(0, 10).Select(i => "CHOICE_" + i).ToArray();
+            var declarations = string.Join("", keywords.Select(k =>
+                "#ifdef " + k + "\n#define M_" + k + " 1\n#else\n#define M_" + k + " 2\n#endif\n"));
+            // Place the choices in one expansion. Independent expressions
+            // are deliberately handled in separate chunks.
+            string code = declarations + "#define SUM(x) x\nint n = SUM(" + string.Join("+", keywords.Select(k => "M_" + k)) + ");\n";
+            var graph = ShaderPreprocessorGraph.Analyze(new ShaderPreprocessorGraph.Source("limit.hlsl", code), null, false, keywords);
+            Assert.That(graph.HitLimit, Is.True, graph.Issue);
+            Assert.That(graph.InputAbsent, Is.False);
+            var recursive = new ShaderPreprocessorGraph.Source("self.hlsl", "#include \"self.hlsl\"\n");
+            var depth = ShaderPreprocessorGraph.Analyze(recursive, (_, _) => new[] { recursive }, false, keywords);
+            Assert.That(depth.HitLimit, Is.True, depth.Issue);
+            Assert.That(depth.InputAbsent, Is.False);
+            var missing = ShaderPreprocessorGraph.Analyze(new ShaderPreprocessorGraph.Source("missing.hlsl", "#include \"missing.hlsl\"\n"),
+                (_, _) => throw new System.IO.IOException("Preprocessor expansion alternative limit exceeded"), false, keywords);
+            Assert.That(missing.HitLimit, Is.False);
+            Assert.That(missing.Issue, Is.Not.Null);
+            var plan = ShaderKeywordPlan.Enumerate(keywords, Array.Empty<string[]>(), new Dictionary<string, bool>(),
+                new HashSet<string>(), ShaderMeshInputs.MaximumVariantsPerUnit);
+            Assert.That(plan.HitLimit, Is.True);
+            // The same diagnostic can come from an external tool. It must not
+            // acquire the producer's classification by matching its text.
+            var query = ShaderInputQuery.Uniform("_Gate");
+            var failed = ShaderInputVariantProof.Analyze(query, "vert",
+                _ => new ShaderInputVariantProof.Sample { Issue = plan.Issue }, null,
+                (_, _) => new ShaderKeywordPlan { Variants = new[] { Array.Empty<string>() } }, null);
+            var limited = ShaderInputVariantProof.Analyze(query, "vert", null, null, (_, _) => plan, null);
+            Assert.That(failed.Issue, Is.EqualTo(limited.Issue));
+            Assert.That(ShaderMeshInputs.Classify(failed.Issue, failed.HitLimit), Is.EqualTo(ShaderMeshInputs.InspectionOutcome.TransientFailure));
+            Assert.That(ShaderMeshInputs.Classify(limited.Issue, limited.HitLimit), Is.EqualTo(ShaderMeshInputs.InspectionOutcome.AnalysisLimit));
+        }
+
+        [Test]
         public void ShaderInputVariantProofIgnoresIndependentOutputPermutations()
         {
             RequireD3DAnalysis();

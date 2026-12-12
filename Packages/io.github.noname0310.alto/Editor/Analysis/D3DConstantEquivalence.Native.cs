@@ -331,7 +331,8 @@ namespace Noname.AvatarTools.Analysis
                     foreach (var group in bindings.Where(b => b.SamplerIndex >= 0).GroupBy(b => b.SamplerIndex))
                     {
                         if (group.Count() != 1 && semanticInputsOnly) continue;
-                        Require(group.Count() == 1, "native sampler ownership is ambiguous"); string name = group.First().Name;
+                        if (group.Count() != 1) throw new Unverified("native sampler ownership is ambiguous", hitLimit: true);
+                        string name = group.First().Name;
                         resources.Add("s" + group.Key, ("sampler:" + name, name));
                     }
                 }
@@ -346,7 +347,12 @@ namespace Noname.AvatarTools.Analysis
                         // absence or correspondence between different programs.
                         resources.Add(key, ("opaque-native-resource:" + key, "<opaque-native-resource:" + key + ">"));
                     }
-                Require(resourceModes.Keys.All(resources.ContainsKey), "native resource declaration has no unique metadata binding");
+                // Reflection and disassembly succeeded. A declared slot without a
+                // unique owner in the returned table is a limitation of that
+                // artifact. A missing metadata table must remain retryable.
+                if (!resourceModes.Keys.All(resources.ContainsKey))
+                    throw new Unverified("native resource declaration has no unique metadata binding",
+                        hitLimit: description.Creator != IntPtr.Zero || compiled.TextureBindings != null);
             }
         }
         [DllImport("d3dcompiler_47.dll", CallingConvention = CallingConvention.StdCall)]

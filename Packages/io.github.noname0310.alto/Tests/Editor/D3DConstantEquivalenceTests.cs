@@ -278,8 +278,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 "return p+T.SampleLevel(InlineSampler,float2(" + (vertexAddress ? "id" : "0") + ",0),0);}", strip: true, vertex: true);
             program = With(program, "TextureBindings", new[] { Data<ShaderData.TextureBindingInfo>(
                 ("Name", "T"), ("Index", 0), ("SamplerIndex", -1), ("ArraySize", 1), ("Dim", TextureDimension.Tex2D)) });
-            Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out _, out string namedIssue), Is.False);
+            Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out _, out string namedIssue, out bool limit), Is.False);
             Assert.That(namedIssue, Does.Contain("metadata binding"));
+            Assert.That(limit, Is.True);
+            ShaderNativeProgram missingTable = program;
+            missingTable.TextureBindings = null;
+            Assert.That(D3DConstantEquivalence.TryInputs(missingTable, Constants(0), ShaderType.Vertex, out _, out _, out bool missingLimit), Is.False);
+            Assert.That(missingLimit, Is.False, "A missing metadata table must be retried.");
             Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out var inputs, out string issue,
                 "SV_POSITION", semanticInputsOnly: true), Is.True, issue);
             Assert.That(inputs.All(i => i.Kind == D3DShaderInputs.InputKind.Semantic), Is.True,
@@ -297,7 +302,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 "return p+A.SampleLevel(Shared,float2(0,0),0)+B.SampleLevel(Shared,float2(id,0),0);}", strip: true, vertex: true);
             program = With(program, "TextureBindings", new[] { "A", "B" }.Select((name, index) => Data<ShaderData.TextureBindingInfo>(
                 ("Name", name), ("Index", index), ("SamplerIndex", 0), ("ArraySize", 1), ("Dim", TextureDimension.Tex2D))).ToArray());
-            Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out _, out _), Is.False);
+            Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out _, out _, out bool limit), Is.False);
+            Assert.That(limit, Is.True);
             Assert.That(D3DConstantEquivalence.TryInputs(program, Constants(0), ShaderType.Vertex, out var inputs, out string issue,
                 "SV_POSITION", semanticInputsOnly: true), Is.True, issue);
             Assert.That(inputs.Any(i => i.Semantic == "SV_VERTEXID"), Is.True);

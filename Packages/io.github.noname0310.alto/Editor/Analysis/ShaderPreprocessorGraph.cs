@@ -18,6 +18,7 @@ namespace Noname.AvatarTools.Analysis
             internal Source(string id, string text) { Id = id; Text = text; }
         }
         internal string Issue { get; private set; }
+        internal bool HitLimit { get; private set; }
         internal bool InputAbsent { get; private set; }
         internal bool IncludesWithoutKeywordPragmas { get; private set; }
         internal bool IsDeclarationProjection { get; private set; }
@@ -205,7 +206,11 @@ namespace Noname.AvatarTools.Analysis
                 result.DialectEffects = state.Budget.DialectEffects;
             }
             catch (Exception exception)
-            { result.Issue = "preprocessor analysis incomplete: " + exception.Message; result.InputAbsent = false; }
+            {
+                result.HitLimit = exception is PpException pp && pp.HitLimit;
+                result.Issue = "preprocessor analysis incomplete: " + exception.Message;
+                result.InputAbsent = false;
+            }
             finally
             {
                 if (evaluating) result.EvaluationMilliseconds = timer.Elapsed.TotalMilliseconds;

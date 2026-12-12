@@ -18,6 +18,7 @@ namespace Noname.AvatarTools.Analysis
 
         internal string[][] Variants;
         internal string Issue;
+        internal bool HitLimit;
         internal int KeywordCount, FixedCount;
         internal long CombinationCount;
 
@@ -174,7 +175,7 @@ namespace Noname.AvatarTools.Analysis
             }
             plan.CombinationCount = combinations;
             if (combinations > maximumVariants)
-            { plan.Issue = "shader keyword combinations exceed the bounded analysis limit (" + plan.KeywordCount +
+            { plan.HitLimit = true; plan.Issue = "shader keyword combinations exceed the bounded analysis limit (" + plan.KeywordCount +
                 " keywords, " + plan.FixedCount + " fixed, more than " + maximumVariants + " reachable combinations)"; return plan; }
             var variants = new List<string[]> { Array.Empty<string>() };
             foreach (var dimension in dimensions)

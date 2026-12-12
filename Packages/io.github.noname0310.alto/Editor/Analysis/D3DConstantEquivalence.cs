@@ -56,8 +56,13 @@ namespace Noname.AvatarTools.Analysis
         internal static bool TryInputs(ShaderNativeProgram original, IReadOnlyDictionary<string, float> constants,
             ShaderType stage, out D3DShaderInputs.Input[] inputs, out string issue, string outputSemantic = null, bool semanticInputsOnly = false,
             ISet<string> zeroIntegerUniforms = null, ISet<string> observedConstants = null)
+            => TryInputs(original, constants, stage, out inputs, out issue, out _, outputSemantic, semanticInputsOnly, zeroIntegerUniforms, observedConstants);
+
+        internal static bool TryInputs(ShaderNativeProgram original, IReadOnlyDictionary<string, float> constants,
+            ShaderType stage, out D3DShaderInputs.Input[] inputs, out string issue, out bool hitLimit,
+            string outputSemantic = null, bool semanticInputsOnly = false, ISet<string> zeroIntegerUniforms = null, ISet<string> observedConstants = null)
         {
-            inputs = null; issue = null;
+            inputs = null; issue = null; hitLimit = false;
             try
             {
                 var expressions = new Expressions();
@@ -80,12 +85,21 @@ namespace Noname.AvatarTools.Analysis
                 }
                 inputs = dependencies.Select(p => new D3DShaderInputs.Input(p.Key.Name, p.Value, p.Key.Index, p.Key.Kind)).ToArray(); return true;
             }
-            catch (Exception exception) { issue = Failure(exception); return false; }
+            catch (Exception exception)
+            {
+                hitLimit = exception is Unverified failure && failure.HitLimit;
+                issue = Failure(exception);
+                return false;
+            }
         }
 
         private static string Failure(Exception exception) => exception is Unverified ? exception.Message :
             "native instruction proof failed: " + exception.GetType().Name;
-        private sealed class Unverified : Exception { internal Unverified(string message) : base(message) { } }
+        private sealed class Unverified : Exception
+        {
+            internal readonly bool HitLimit;
+            internal Unverified(string message, bool hitLimit = false) : base(message) { HitLimit = hitLimit; }
+        }
         private static void Require(bool condition, string issue) { if (!condition) throw new Unverified(issue); }
         private sealed class Expression
         {

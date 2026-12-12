@@ -44,7 +44,7 @@ namespace Noname.AvatarTools.Analysis
         private readonly HashSet<(ShaderData.Pass, ShaderType, string, ShaderCompilerPlatform, BuildTarget, GraphicsTier)> nativeProgramRequests = new();
         private readonly Dictionary<(ShaderData.Pass, ShaderType, string, ShaderCompilerPlatform, BuildTarget, GraphicsTier), ShaderData.Pass> nativeProgramOwners = new();
         private readonly Dictionary<(ShaderData.Pass, ShaderType, string, ShaderCompilerPlatform, BuildTarget, GraphicsTier, string, string, bool),
-            (D3DShaderInputs.Input[] Inputs, string Error, string[] Constants)> nativeConstantFacts = new();
+            (D3DShaderInputs.Input[] Inputs, string Error, string[] Constants, bool HitLimit)> nativeConstantFacts = new();
         private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> passCompilerIdentities = new();
         private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> preprocessingIdentities = new();
         private static readonly Lazy<string> UnityCompilerIdentity = new(() => UnityShaderCompilerIdentity.D3D);
@@ -107,15 +107,7 @@ namespace Noname.AvatarTools.Analysis
             string result;
             try
             {
-                string coverage = CoverageKey(shader, target.Value, query, null);
-                if (HasCoverage(coverage)) result = null;
-                else if (HasRetainedInput(coverage)) result = IndexIssue;
-                else
-                {
-                    result = Inspect(shader, target.Value, query, null, null, out _);
-                    if (result == null) StoreCoverage(coverage);
-                    else StoreRetainedInput(coverage, result);
-                }
+                result = InspectCached(shader, target.Value, query, null, null, null, out _);
             }
             catch (Exception exception) { result = Unknown("variant inspection failed: " + exception.Message); }
             cache.Add(key, result);
@@ -154,12 +146,7 @@ namespace Noname.AvatarTools.Analysis
             string result;
             try
             {
-                string coverage = CoverageKey(shader, target.Value, query, signature);
-                if (HasCoverage(coverage)) { materialCache.Add(key, null); return null; }
-                if (HasRetainedInput(coverage)) { materialCache.Add(key, IndexIssue); return IndexIssue; }
-                result = Inspect(shader, target.Value, query, constants, stableKeywords ? material : null, out var observed);
-                if (result == null) StoreCoverage(coverage);
-                else StoreRetainedInput(coverage, result);
+                result = InspectCached(shader, target.Value, query, signature, constants, stableKeywords ? material : null, out var observed);
                 if (result == null && observed != null)
                 {
                     if (certificates == null) inputCertificates.Add(certificateKey, certificates = new List<Dictionary<string, int>>());
@@ -256,8 +243,9 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private string Inspect(Shader shader, BuildTarget target, ShaderInputQuery query, IReadOnlyDictionary<string, float> constants, Material material,
-            out HashSet<string> observedConstants)
+            out HashSet<string> observedConstants, out bool hitLimit)
         {
+            hitLimit = false;
             observedConstants = new HashSet<string>(StringComparer.Ordinal);
             var programs = sources.GetPrograms(shader);
             if (programs.Uncertain != null) return Unknown(programs.Uncertain);
@@ -371,12 +359,20 @@ namespace Noname.AvatarTools.Analysis
                     ShaderKeywordPlan UnitPlan(ShaderPreprocessorGraph graph, Func<string, bool> representative = null)
                         => Plan(shader, unit, material, graph, representative);
                     string sliceIssue = null;
+                    // The projected graph and sliced proof may each avoid the full
+                    // enumeration. A temporary failure on either path must get
+                    // another chance even when the fallback exhausts its budget.
+                    bool reusable = declarations.Issue == null || declarations.HitLimit;
                     if (SemanticOnly(query) && (unit.Backend == ShaderCompilerPlatform.GLES3x ||
                         unit.Backend == ShaderCompilerPlatform.OpenGLCore || unit.Backend == ShaderCompilerPlatform.Vulkan))
                     {
                         var proof = CombinedInterface(shader, unit, material, target, query, keywordSignature);
                         if (proof.InputLive) return IndexIssue;
-                        if (!proof.Complete) return Unknown(proof.Issue + " in " + unit.Shader.name + "/" + unit.Pass.Name + ", " + unit.Backend);
+                        if (!proof.Complete)
+                        {
+                            hitLimit = reusable && proof.HitLimit;
+                            return Unknown(proof.Issue + " in " + unit.Shader.name + "/" + unit.Pass.Name + ", " + unit.Backend);
+                        }
                         // Interface absence has no material-uniform assumptions.
                         certificates.Add(new Dictionary<string, int>(StringComparer.Ordinal));
                         StoreUnitCoverage(storedCertificateKey, certificates);
@@ -400,12 +396,13 @@ namespace Noname.AvatarTools.Analysis
                                 ?? new ShaderInputPreparation(sourceId);
                             try
                             {
-                                string issue = PreprocessWithEvidence(unit.Pass, unit.Stage, enabled, unit.Backend, target, unit.Tier, query, constants, out var raw, preparation, constantDependencies);
+                                string issue = PreprocessWithEvidence(unit.Pass, unit.Stage, enabled, unit.Backend, target, unit.Tier, query, constants, out var raw,
+                                    out bool sampleLimit, preparation, constantDependencies);
                                 if (issue == null) PrepareNext();
                                 string specialized = raw == null ? null : Specialize(raw, constants).Code;
                                 return new ShaderInputVariantProof.Sample { Original = raw, SourceId = sourceId, Preparation = preparation,
                                     Specialized = specialized,
-                                    Issue = issue, InputLive = issue == IndexIssue };
+                                    Issue = issue, InputLive = issue == IndexIssue, HitLimit = sampleLimit };
                             }
                             catch { preparation.Dispose(); throw; }
                         }, demand => sources.InputDemand(shader, unit.Shader, unit.Pass, demand, target, unit.Backend, unit.Stage, unit.Tier),
@@ -414,7 +411,8 @@ namespace Noname.AvatarTools.Analysis
                                     query, constants, entry, ShaderPropertyUsage.ProgramSourceId(unit.Shader)));
                         UnitDiagnostics.Add(unit.Shader.name + "/" + unit.Pass.Name + "/" + unit.Stage + "/" + unit.Tier +
                             ": samples=" + proof.Samples + ", preprocess=" + (PreprocessCalls - beforePreprocess) +
-                            ", compile=" + (CompileCalls - beforeCompile) + ", complete=" + proof.Complete + ", issue=" + proof.Issue);
+                            ", compile=" + (CompileCalls - beforeCompile) + ", complete=" + proof.Complete +
+                            ", limit=" + proof.HitLimit + ", issue=" + proof.Issue);
                         if (proof.InputLive) return IndexIssue;
                         if (proof.Complete)
                         {
@@ -432,6 +430,7 @@ namespace Noname.AvatarTools.Analysis
                             continue;
                         }
                         sliceIssue = proof.Issue;
+                        reusable &= proof.HitLimit;
                     }
                     var dependencies = sources.PreprocessorGraph(shader, unit.Shader, unit.Pass, query, target, unit.Backend, unit.Stage, unit.Tier);
                     if (dependencies.InputAbsent) continue;
@@ -439,14 +438,23 @@ namespace Noname.AvatarTools.Analysis
                     // use slice. Such results keep the complete material cache key.
                     observedConstants = null;
                     var plan = UnitPlan(dependencies);
+                    reusable &= dependencies.Issue == null || dependencies.HitLimit;
                     if (plan.Issue != null)
+                    {
+                        hitLimit = reusable && plan.HitLimit;
                         return Unknown(plan.Issue + " in " + unit.Shader.name + "/" + unit.Pass.Name + ", " + unit.Stage + ", " + unit.Backend +
                             (sliceIssue == null ? "" : "; input-use query: " + sliceIssue) +
                             (dependencies.Issue == null ? "" : "; " + dependencies.Issue));
+                    }
                     foreach (var enabled in plan.Variants)
                     {
-                        string issue = Preprocess(unit.Pass, unit.Stage, enabled, unit.Backend, target, unit.Tier, query, constants, out _);
-                        if (issue != null) return issue;
+                        string issue = PreprocessWithEvidence(unit.Pass, unit.Stage, enabled, unit.Backend, target, unit.Tier, query, constants,
+                            out _, out bool variantLimit, null, null);
+                        if (issue != null)
+                        {
+                            hitLimit = reusable && variantLimit;
+                            return issue;
+                        }
                     }
                 }
                 return inspected ? null : Unknown("no inspectable shader stages");
@@ -508,15 +516,11 @@ namespace Noname.AvatarTools.Analysis
             return (code, count);
         }
 
-        private string Preprocess(ShaderData.Pass pass, ShaderType stage, string[] keywords,
-            ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier, ShaderInputQuery query, IReadOnlyDictionary<string, float> constants, out string raw,
-            ShaderInputPreparation preparation = null)
-            => PreprocessWithEvidence(pass, stage, keywords, backend, target, tier, query, constants, out raw, preparation, null);
-
         private string PreprocessWithEvidence(ShaderData.Pass pass, ShaderType stage, string[] keywords,
             ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier, ShaderInputQuery query, IReadOnlyDictionary<string, float> constants, out string raw,
-            ShaderInputPreparation preparation, ISet<string> observedConstants)
+            out bool hitLimit, ShaderInputPreparation preparation, ISet<string> observedConstants)
         {
+            hitLimit = false;
             raw = null;
             // Unity 2022's combined-stage backends can return empty, concatenated
             // or malformed source with Success=true. Source absence or the
@@ -571,9 +575,9 @@ namespace Noname.AvatarTools.Analysis
                 if (originalInputs.Inputs != null && !query.MayReadCompiled(originalInputs.Inputs, true)) return null;
                 var actual = NativeConstantInputs(pass, stage, keywords, backend, target, tier, constants, semanticInputsOnly: true,
                     observedConstants: observedConstants);
-                if (actual.Inputs == null) actual = originalInputs;
-                if (actual.Inputs == null) return Unknown(actual.Error ?? "native semantic dependency proof is unavailable");
-                return query.MayReadCompiled(actual.Inputs, true) ? IndexIssue : null;
+                var inputs = actual.Inputs ?? originalInputs.Inputs;
+                if (inputs == null) return Unknown(originalInputs.Error ?? "native semantic dependency proof is unavailable");
+                return query.MayReadCompiled(inputs, true) ? IndexIssue : null;
             }
             // Unity strips uniform reflection from some compiled variants. Use
             // the unstripped analysis compiler for named-uniform queries even
@@ -620,7 +624,11 @@ namespace Noname.AvatarTools.Analysis
                 // dependencies; named-uniform absence still needs ownership.
                 var actual = NativeConstantInputs(pass, stage, keywords, backend, target, tier, constants,
                     semanticInputsOnly: false, observedConstants: observedConstants);
-                if (actual.Inputs == null) return Unknown(actual.Error ?? "native constant dependency proof is unavailable");
+                if (actual.Inputs == null)
+                {
+                    hitLimit = actual.HitLimit;
+                    return Unknown(actual.Error ?? "native constant dependency proof is unavailable");
+                }
                 if (query.MayReadCompiled(actual.Inputs, true)) return IndexIssue;
             }
             return null;
@@ -774,13 +782,13 @@ namespace Noname.AvatarTools.Analysis
         // Cache only native program facts; scene/material eligibility remains in
         // the caller's snapshot, and every constant bit participates in this key.
         // Semantic-only facts cannot satisfy the stricter named-input contract.
-        private (D3DShaderInputs.Input[] Inputs, string Error) NativeConstantInputs(ShaderData.Pass pass, ShaderType stage,
+        private (D3DShaderInputs.Input[] Inputs, string Error, bool HitLimit) NativeConstantInputs(ShaderData.Pass pass, ShaderType stage,
             string[] keywords, ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier,
             IReadOnlyDictionary<string, float> constants, string outputSemantic = null, bool semanticInputsOnly = false,
             ISet<string> observedConstants = null)
         {
             if (backend != ShaderCompilerPlatform.D3D || Application.platform != RuntimePlatform.WindowsEditor)
-                return (null, "native constant dependency proof requires D3D bytecode");
+                return (null, "native constant dependency proof requires D3D bytecode", false);
             string enabled = string.Join(";", keywords);
             var programKey = (pass, stage, enabled, backend, target, tier);
             // Unity's public scalar metadata can overlap singleton-array metadata.
@@ -817,7 +825,7 @@ namespace Noname.AvatarTools.Analysis
             if (nativeConstantFacts.TryGetValue(key, out var cached))
             {
                 if (cached.Constants != null) observedConstants?.UnionWith(cached.Constants);
-                return (cached.Inputs, cached.Error);
+                return (cached.Inputs, cached.Error, cached.HitLimit);
             }
             CountNativeProgramRequest(pass, stage, keywords, backend, target, tier);
             // The preprocessing identity covers live graphics/player/quality
@@ -830,19 +838,21 @@ namespace Noname.AvatarTools.Analysis
                 signature + "/" + (outputSemantic ?? "*") + "/" +
                 (preprocessed.TryGetValue(programKey, out var source) ? ContentFactCache.TextDigest(source.Code ?? "") : "<unavailable>"), "native program", stage,
                 identity + "/" + decoder + "/" + backend + "/" + target + "/" + tier + "/" + enabled);
+            bool hitLimit = false;
             var result = ShaderNativeInputFacts.Get(contentKey, () =>
             {
                 if (!TryNativeProgram(pass, stage, keywords, backend, target, tier, out var actual, out string compileIssue))
                     return (null, compileIssue, null);
                 using var evaluation = AnalysisCost.Measure("Native shader constant dependency evaluation");
                 var observed = new HashSet<string>(StringComparer.Ordinal);
-                D3DConstantEquivalence.TryInputs(actual, nativeConstants, stage, out var inputs, out string issue,
+                D3DConstantEquivalence.TryInputs(actual, nativeConstants, stage, out var inputs, out string issue, out hitLimit,
                     outputSemantic, semanticInputsOnly, zeroIntegerUniforms, observed);
                 return (inputs, issue, observed.ToArray());
             });
-            nativeConstantFacts.Add(key, result);
+            hitLimit &= contentKey != null;
+            nativeConstantFacts.Add(key, (result.Inputs, result.Error, result.Constants, hitLimit));
             if (result.Constants != null) observedConstants?.UnionWith(result.Constants);
-            return (result.Inputs, result.Error);
+            return (result.Inputs, result.Error, hitLimit);
         }
 
         private string PassSource(ShaderData.Pass pass)

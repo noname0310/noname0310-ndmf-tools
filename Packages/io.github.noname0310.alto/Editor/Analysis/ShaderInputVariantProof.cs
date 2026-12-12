@@ -11,19 +11,26 @@ namespace Noname.AvatarTools.Analysis
     // proved, and none of those programs introduces a new input-use dependency.
     internal static class ShaderInputVariantProof
     {
+        internal const int MaximumRounds = 32;
         internal sealed class Sample : IDisposable
         {
             internal string Original, Specialized, SourceId, Issue;
-            internal bool InputLive;
+            internal bool InputLive, HitLimit;
             internal ShaderInputPreparation Preparation;
             public void Dispose() => Preparation?.Dispose();
         }
         internal sealed class Result
         {
-            internal bool Complete, InputLive;
+            internal bool Complete, InputLive, HitLimit;
             internal string Issue;
             internal int Samples;
             internal readonly HashSet<string> Names = new(StringComparer.Ordinal);
+            internal Result Incomplete(string issue, bool hitLimit = false)
+            {
+                Issue = issue;
+                HitLimit = hitLimit;
+                return this;
+            }
         }
 
         internal static Result Analyze(ShaderInputQuery query, string entry,
@@ -38,9 +45,9 @@ namespace Noname.AvatarTools.Analysis
             var demand = new ShaderInputDemand(query);
             var visited = new HashSet<string>(StringComparer.Ordinal);
             var choices = plan(null, _ => true);
-            for (int round = 0; round < 32; round++)
+            for (int round = 0; round < MaximumRounds; round++)
             {
-                if (choices.Issue != null) { result.Issue = choices.Issue; return result; }
+                if (choices.Issue != null) return result.Incomplete(choices.Issue, choices.HitLimit);
                 List<string[]> unvisited = null;
                 if (prefetch != null)
                 {
@@ -53,25 +60,25 @@ namespace Noname.AvatarTools.Analysis
                 {
                     if (!visited.Add(string.Join(";", keywords))) continue;
                     if (++result.Samples > ShaderMeshInputs.MaximumVariantsPerUnit)
-                    { result.Issue = "Input-query representative limit reached"; return result; }
+                        return result.Incomplete("Input-query representative limit reached", true);
                     using var value = sample(keywords);
                     if (value.InputLive) { result.InputLive = true; return result; }
-                    if (value.Issue != null) { result.Issue = value.Issue; return result; }
+                    if (value.Issue != null) return result.Incomplete(value.Issue, value.HitLimit);
                     var slice = analyzeSlice == null ? Slice(value, query, entry, compile) : analyzeSlice(value);
                     if (!slice.Complete || !slice.LocationsComplete)
-                    { result.Issue = slice.Issue ?? "Input-use source locations are incomplete"; return result; }
+                        return result.Incomplete(slice.Issue ?? "Input-use source locations are incomplete");
                     demand.Include(slice);
                 }
                 var graph = dependencies(demand);
-                if (graph.Issue != null) { result.Issue = graph.Issue; return result; }
+                if (graph.Issue != null) return result.Incomplete(graph.Issue, graph.HitLimit);
                 string dependencyIssue = validateDependencies?.Invoke(graph);
-                if (dependencyIssue != null) { result.Issue = dependencyIssue; return result; }
+                if (dependencyIssue != null) return result.Incomplete(dependencyIssue);
                 choices = plan(graph, keyword => !graph.CodeDependencies.Contains(keyword));
-                if (choices.Issue != null) { result.Issue = choices.Issue; return result; }
+                if (choices.Issue != null) return result.Incomplete(choices.Issue, choices.HitLimit);
                 if (choices.Variants.All(v => visited.Contains(string.Join(";", v))))
                 { result.Names.UnionWith(demand.Names); result.Complete = true; return result; }
             }
-            result.Issue = "Input-use dependency fixed point did not converge"; return result;
+            return result.Incomplete("Input-use dependency fixed point did not converge", true);
         }
 
         internal static ShaderInputUseSlice Slice(Sample value, ShaderInputQuery query, string entry,

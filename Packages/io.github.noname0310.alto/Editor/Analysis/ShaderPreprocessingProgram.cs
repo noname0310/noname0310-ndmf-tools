@@ -235,11 +235,12 @@ namespace Noname.AvatarTools.Analysis
         {
             if (source?.Text == null) throw new PpException("Unavailable preprocessor source");
             if (Documents.TryGetValue(source.Id, out var document)) return document;
-            if (Documents.Count >= 512) throw new PpException("Preprocessor file limit exceeded");
+            if (Documents.Count >= PpBudget.MaximumFiles) throw new PpException("Preprocessor file limit exceeded", hitLimit: true);
             var key = (source.Id, source.Text);
             if (!parsed.TryGetValue(key, out document)) parsed.Add(key, document = new PpDocument(source.Id, source.Text));
             Documents.Add(source.Id, document);
-            if ((tokens += document.TokenCount) > 1000000) throw new PpException("Preprocessor source token limit exceeded");
+            if ((tokens += document.TokenCount) > PpBudget.MaximumSourceTokens)
+                throw new PpException("Preprocessor source token limit exceeded", hitLimit: true);
             return document;
         }
         internal PpDocument[] Resolve(string origin, string include)

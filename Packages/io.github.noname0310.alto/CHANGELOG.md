@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.34
+
+- Speed up repeated shader analysis in **Remove Unused Material Resources** and mesh optimization. ALTO now remembers when identical inputs reach a fixed analysis limit or the compiled shader cannot identify a unique resource binding.
+- Keep affected resources and meshes. Retry temporary failures and recheck changed shader sources, material constants, keywords and analysis budgets.
+- Add regression tests for cache invalidation, shared materials, animated inputs and sampler bindings.
+
 ## 0.0.33
 
 - Expand **Optimize Zero Reset Animations** into **Merge Proportional BlendShapes**. Existing avatars keep their enabled or disabled setting.

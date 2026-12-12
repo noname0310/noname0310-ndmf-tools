@@ -1197,6 +1197,15 @@ retain every source and native constant premise actually used in the proof;
 unrelated material values do not invalidate them. Source/include/import changes,
 compiler settings, keyword choices and changed or unproved premises require
 fresh analysis. Failed and incomplete coverage is never accepted as a certificate.
+
+ALTO also records when an inspection reaches a fixed analysis limit or a
+compiled shader's resource table leaves a binding ambiguous. These records
+only allow ALTO to keep the affected input. Reuse requires the same shader
+dependencies, compiler environment, target, keywords, material assumptions,
+input query and analysis budgets. Later optimization passes still check for
+changes, such as a constant animation being folded or a shared material losing
+an animated user. ALTO retries temporary failures on the next analysis snapshot.
+
 These records share no avatar objects. Include resolution and contents are checked
 again, every required pass must have valid coverage, and fresh probe requests
 retain their normal logical budgets. Existing snapshot-local lookups run before
