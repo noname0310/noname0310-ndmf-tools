@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.33
+
+- Expand **Optimize Zero Reset Animations** into **Merge Proportional BlendShapes**. Existing avatars keep their enabled or disabled setting.
+- Merge BlendShapes that the same clips control in proportion to their default weights, including clips that restore those defaults. Preserve independent controls, curve timing, weighted tangents and Write Defaults behavior.
+- Keep channels separate when additive animation, unnormalized Direct Blend Trees or curve overshoot could change the result. Respect the Optimization Policy settings for numerical differences.
+- Add regression tests for left and right eye controls, layer transitions, clip duration and migration of existing settings.
+
 ## 0.0.32
 
 - Resolve animation bindings from the Animator's actual avatar root, including nested armatures, while keeping root Animator parameter curves bound to their owning component.

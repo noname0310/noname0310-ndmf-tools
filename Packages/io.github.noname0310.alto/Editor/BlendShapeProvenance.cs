@@ -25,7 +25,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 (AllowedNumericalDifferences & feature) == feature;
             private bool capturedInitialPermission;
             private bool capturedNumericalPermission;
-            internal bool ZeroReset => Scopes.All(s => s.ZeroReset);
+            internal bool MergeProportional => Scopes.All(s => s.MergeProportional);
             internal bool IgnoreUnreachable => Scopes.All(s => s.IgnoreUnreachableStates);
             internal bool RemoveIneffective => Scopes.All(s => s.RemoveIneffective);
             internal bool FreezeConstants => Scopes.All(s => s.FreezeConstants);

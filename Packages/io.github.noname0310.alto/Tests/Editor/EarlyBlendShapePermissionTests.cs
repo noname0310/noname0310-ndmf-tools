@@ -116,7 +116,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         public void EarlyBlendShapes_GeneratedOutputsProtectCurrentRuntimeInterfaces()
         {
             var original = Mesh("Old native name"); NativeFixture("Old native name");
-            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().OptimizeZeroResetAnimations = false;
+            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().MergeProportionalBlendShapes = false;
             var context = LateShapeContext(false);
             var generated = Track(Object.Instantiate(original)); generated.ClearBlendShapes();
             foreach (string name in new[] { "Free", "まばたき", "Viseme", "Eyelid", "Current native name" })

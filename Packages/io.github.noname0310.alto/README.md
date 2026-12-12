@@ -1698,13 +1698,22 @@ another object in the same avatar to override that scope, or use the avatar root
 to optimize the whole avatar. Animation analysis always covers all avatar
 Descriptor controllers and child Animators, including generated controllers.
 
-Unanimated shapes are baked at their current weights. **Optimize Zero Reset
-Animations** also merges shapes whose animation curves are all constant zero.
-Shapes with identical clip usage are combined in their current default-weight
-proportions: defaults of 20, 60, and 80 become one shape at 100, with deformation
-`0.2 A + 0.6 B + 0.8 C`. Reset clips animate that shape to zero. Overlapping sets
-such as `abc`, `abcd`, and `abce` produce three independent groups: `abc`, `d`, and
-`e`.
+Unanimated shapes are baked at their current weights. **Merge Proportional
+BlendShapes** combines shapes when the same clips control them in proportion
+to their default weights. For example, shapes A, B and C with defaults of 20,
+60 and 80 become one shape at 100 with deformation `0.2 A + 0.6 B + 0.8 C`.
+Reset clips set the combined shape to zero. Clips that restore the original
+defaults set it to 100. If three clips reset `abc`, `abcd` and `abce`, ALTO
+keeps `abc`, `d` and `e` independently controllable.
+
+ALTO checks which clips bind each shape, how Write Defaults applies across
+layers and whether the normalized curves stay within 0–100 between keys.
+Merged curves keep their timing, tangents and interpolation. ALTO keeps
+additive animations, immutable or shared bindings and nonzero curves in
+unnormalized Direct Blend Trees separate. Rescaling nonzero weights requires
+permission for numerical differences in animation outputs in the Optimization
+Policy. Existing **Optimize Zero Reset Animations** settings carry over
+automatically, including when the option was disabled.
 
 **Freeze Constant Animated BlendShapes** (enabled by default) also bakes shapes
 whose complete animation output is proved constant. Changing their authored
@@ -1723,7 +1732,7 @@ Renderer readers that may consume unindexed vertices retain those vertices in
 the check. Cloth, animated mesh references and immutable/shared bindings remain
 conservative. MMD, Descriptor and explicit shape protection takes precedence.
 
-Zero-reset groups whose combined deformation is empty are also removed. With
+Proportional groups whose combined deformation is empty are also removed. With
 this option disabled, these groups retain an empty channel. Removed bindings
 feed subsequent Animator and expression output analysis: a clip with no remaining
 outputs can expose dead Blend Trees, states, parameters and menu controls for
@@ -1749,7 +1758,7 @@ External animations still require the MMD protection or explicit shape exclusion
 
 Use **Excluded Animations** to accept reduced facial motion in selected clips,
 such as AFK animations. Assign their original clip assets. These clips do not
-prevent freezing or zero-reset grouping in this component's mesh scope. The
+prevent freezing or proportional grouping in this component's mesh scope. The
 build removes their bindings to shapes that were actually optimized; other
 tracks, protected shapes, source assets, and clip durations are retained.
 Exclusions follow NDMF provenance when available. For tools that discard it,

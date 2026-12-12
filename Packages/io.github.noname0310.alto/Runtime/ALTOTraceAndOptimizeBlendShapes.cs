@@ -22,8 +22,9 @@ namespace Noname.AvatarTools
         [Tooltip("Bake BlendShapes whose final animation output is provably constant, including nonzero values and fixed Blend Tree results. Changing authored starting weights requires Optimization Policy permission. Protected shapes and runtime-driven outputs remain intact.")]
         public bool FreezeConstantAnimatedBlendShapes = true;
 
-        [Tooltip("Combine shapes whose animation curves are always zero and whose animation usage is identical. Current weights are baked into a group shape with a default weight of 100.")]
-        public bool OptimizeZeroResetAnimations = true;
+        [UnityEngine.Serialization.FormerlySerializedAs("OptimizeZeroResetAnimations")]
+        [Tooltip("Merge shapes with identical animation coverage and proportional weights relative to their current defaults. Includes zero resets, default restoration and matching curves. Independent controls, unsafe amplification, additive and nonlinear deformation are preserved.")]
+        public bool MergeProportionalBlendShapes = true;
 
         [Tooltip("Ignore states proven unreachable by transition and parameter analysis. Runtime inputs and uncertain paths are preserved. This does not remove states from the controller.")]
         public bool IgnoreUnreachableStates = true;

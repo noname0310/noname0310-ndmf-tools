@@ -508,7 +508,7 @@ MonoBehaviour:
   PreserveMmdBlendShapes: 1
   RemoveIneffectiveBlendShapes: 1
   FreezeConstantAnimatedBlendShapes: 1
-  OptimizeZeroResetAnimations: 1
+  MergeProportionalBlendShapes: 1
   IgnoreUnreachableStates: 1
   ExcludedAnimations: []
 --- !u!114 &7083871862879581735

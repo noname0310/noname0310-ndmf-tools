@@ -25,7 +25,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             {
                 var options = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
                 options.PreserveMmdBlendShapes = false;
-                options.OptimizeZeroResetAnimations = false;
+                options.MergeProportionalBlendShapes = false;
             }
             var policy = root.AddComponent<ALTOOptimizationPolicy>();
             policy.AllowInitialValueChanges = permitInitialization;
@@ -110,7 +110,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var shape = particle.shape; shape.shapeType = ParticleSystemShapeType.SkinnedMeshRenderer;
             shape.skinnedMeshRenderer = other;
             var options = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            options.FreezeConstantAnimatedBlendShapes = freezeConstants; options.OptimizeZeroResetAnimations = false;
+            options.FreezeConstantAnimatedBlendShapes = freezeConstants; options.MergeProportionalBlendShapes = false;
             var context = LateShapeContext();
             var clip = Clip("Affected");
             AnimationUtility.SetEditorCurve(clip, Binding("Affected"), AnimationCurve.Linear(0, 0, 1, 100));
@@ -138,7 +138,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             }
             Frame(original, "Original", 100, Vector3.right); renderer.SetBlendShapeWeight(0, 20);
             var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            settings.ScopeRoot = renderer.transform; settings.OptimizeZeroResetAnimations = false;
+            settings.ScopeRoot = renderer.transform; settings.MergeProportionalBlendShapes = false;
             var context = LateShapeContext();
             Mesh output;
             if (generator == "VertexSubset")
@@ -178,7 +178,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var foreign = PolicyChild("Foreign").AddComponent<SkinnedMeshRenderer>();
             foreign.sharedMesh = Track(Object.Instantiate(original));
             var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            settings.ScopeRoot = renderer.transform; settings.OptimizeZeroResetAnimations = false;
+            settings.ScopeRoot = renderer.transform; settings.MergeProportionalBlendShapes = false;
             var context = LateShapeContext();
             renderer.sharedMesh = Track(Object.Instantiate(original)); renderer.SetBlendShapeWeight(0, 20);
             if (destroyForeign) Object.DestroyImmediate(foreign);
@@ -203,7 +203,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             string sourceName = rename ? restriction == "Mmd" ? "まばたき" : "Protected source" : "Allowed";
             foreignMesh.ClearBlendShapes(); Frame(foreignMesh, sourceName, 100, Vector3.right);
             foreign.sharedMesh = foreignMesh; foreign.transform.localPosition = Vector3.left * 100;
-            var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>(); settings.OptimizeZeroResetAnimations = false;
+            var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>(); settings.MergeProportionalBlendShapes = false;
             if (restriction == "OutOfScope") settings.ScopeRoot = renderer.transform;
             if (restriction == "ExcludedName") foreign.gameObject.AddComponent<BlendShapeOptimizationExclude>().BlendShapes.Add(sourceName);
             var context = LateShapeContext();
@@ -265,7 +265,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         public void LateBlendShapes_CurrentMmdNamesDoNotProtectUnrelatedCopiedShapes(bool ownedMapping)
         {
             var original = Mesh("Allowed", "まばたき");
-            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().OptimizeZeroResetAnimations = false;
+            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().MergeProportionalBlendShapes = false;
             var context = LateShapeContext(false);
             var copy = Track(Object.Instantiate(original));
             if (ownedMapping) context.GetState<OptimizationState>().Provenance.RecordMeshRewrite(renderer, original, copy);
@@ -357,7 +357,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var eyes = descriptor.customEyeLookSettings; eyes.eyelidsSkinnedMesh = renderer;
             eyes.eyelidsBlendshapes = new[] { 4, -1, -1 }; descriptor.customEyeLookSettings = eyes;
             var marker = root.AddComponent<BlendShapeOptimizationExclude>(); marker.BlendShapes.Add("Custom");
-            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().OptimizeZeroResetAnimations = false;
+            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().MergeProportionalBlendShapes = false;
             var context = LateShapeContext(false);
             Object.DestroyImmediate(marker); Object.DestroyImmediate(root.GetComponent<ALTOTraceAndOptimizeBlendShapes>());
             var clip = Clip("Free", "Custom", "まばたき", "Viseme", "Eyelid");
@@ -420,7 +420,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var expected = AssemblyWorldVertices(renderer);
             renderer.SetBlendShapeWeight(1, 0); renderer.SetBlendShapeWeight(2, 0);
             var descriptor = NativeFixture("Native");
-            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().OptimizeZeroResetAnimations = false;
+            root.AddComponent<ALTOTraceAndOptimizeBlendShapes>().MergeProportionalBlendShapes = false;
             var context = LateShapeContext();
             var clip = StaticCurve(Binding("Free"), 0);
             AnimationUtility.SetEditorCurve(clip, Binding("Native"), AnimationCurve.Constant(0, 1, 70));
@@ -490,13 +490,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             { Frame(part.sharedMesh, name, 100, Vector3.up); part.SetBlendShapeWeight(0, 20); }
             var firstMesh = pair.First.sharedMesh; var secondMesh = pair.Second.sharedMesh;
             var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>(); settings.PreserveMmdBlendShapes = false;
-            settings.OptimizeZeroResetAnimations = false;
+            settings.MergeProportionalBlendShapes = false;
             if (restriction == "OutOfScope") settings.ScopeRoot = pair.First.transform;
             if (restriction == "Marker") pair.Second.gameObject.AddComponent<BlendShapeOptimizationExclude>().BlendShapes.Add(name);
             if (restriction == "OptionOff" || restriction == "Mmd")
             {
                 var inner = pair.Second.gameObject.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-                inner.OptimizeZeroResetAnimations = false;
+                inner.MergeProportionalBlendShapes = false;
                 inner.FreezeConstantAnimatedBlendShapes = restriction != "OptionOff";
             }
             if (restriction == "NoInitialization") pair.Second.gameObject.AddComponent<ALTOOptimizationPolicy>().AllowInitialValueChanges = false;
@@ -531,7 +531,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             foreach (var part in new[] { pair.First, pair.Second })
             { Frame(part.sharedMesh, "Shared", 100, Vector3.up); part.SetBlendShapeWeight(0, 20); }
             var options = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>(); options.PreserveMmdBlendShapes = false;
-            options.OptimizeZeroResetAnimations = false;
+            options.MergeProportionalBlendShapes = false;
             if (restriction == "OutOfScope") options.ScopeRoot = pair.First.transform;
             if (restriction == "Marker") pair.Second.gameObject.AddComponent<BlendShapeOptimizationExclude>().BlendShapes.Add("Shared");
             if (restriction == "NoInitialization") pair.Second.gameObject.AddComponent<ALTOOptimizationPolicy>().AllowInitialValueChanges = false;
@@ -542,7 +542,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             if (restriction == "OptionOff" || restriction == "ExcludedAnimation")
             {
                 var inner = pair.Second.gameObject.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-                inner.OptimizeZeroResetAnimations = false;
+                inner.MergeProportionalBlendShapes = false;
                 inner.FreezeConstantAnimatedBlendShapes = restriction != "OptionOff";
                 if (restriction == "ExcludedAnimation") options.ExcludedAnimations.Add(clip);
             }

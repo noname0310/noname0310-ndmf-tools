@@ -287,7 +287,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             eyes.eyelidsSkinnedMesh = renderer; eyes.eyelidsBlendshapes = new[] { 3, -1, -1 }; descriptor.customEyeLookSettings = eyes;
             root.AddComponent<BlendShapeOptimizationExclude>().BlendShapes.Add("Custom");
             var optimizer = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            optimizer.RemoveIneffectiveBlendShapes = enabled; optimizer.OptimizeZeroResetAnimations = false;
+            optimizer.RemoveIneffectiveBlendShapes = enabled; optimizer.MergeProportionalBlendShapes = false;
             var clip = AnimatedShapes(source);
             descriptor.baseAnimationLayers = new[] { new VRCAvatarDescriptor.CustomAnimLayer {
                 type = VRCAvatarDescriptor.AnimLayerType.FX, animatorController = Controller(clip) } };

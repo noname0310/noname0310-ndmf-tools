@@ -39,7 +39,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     {
         internal Transform Root;
         internal HashSet<SkinnedMeshRenderer> OriginalRenderers;
-        internal bool Mmd, ZeroReset, IgnoreUnreachableStates, RemoveIneffective, FreezeConstants;
+        internal bool Mmd, MergeProportional, IgnoreUnreachableStates, RemoveIneffective, FreezeConstants;
         internal HashSet<AnimationClip> ExcludedAnimations;
         internal int Depth;
     }
@@ -156,13 +156,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 state.Scopes.Add(new ScopeSettings { Root = root, Depth = depth,
                     OriginalRenderers = new HashSet<SkinnedMeshRenderer>(root.GetComponentsInChildren<SkinnedMeshRenderer>(true)),
                     ExcludedAnimations = new HashSet<AnimationClip>((component.ExcludedAnimations ?? new List<AnimationClip>()).Where(c => c != null)),
-                    Mmd = component.PreserveMmdBlendShapes, ZeroReset = component.OptimizeZeroResetAnimations,
+                    Mmd = component.PreserveMmdBlendShapes, MergeProportional = component.MergeProportionalBlendShapes,
                     IgnoreUnreachableStates = component.IgnoreUnreachableStates, RemoveIneffective = component.RemoveIneffectiveBlendShapes,
                     FreezeConstants = component.FreezeConstantAnimatedBlendShapes });
             }
             // An equally specific overlap has no meaningful priority. Require matching settings instead of build-order dependence.
             foreach (var group in state.Scopes.GroupBy(s => s.Root))
-                if (group.Select(s => (s.Mmd, s.ZeroReset, s.IgnoreUnreachableStates, s.RemoveIneffective, s.FreezeConstants)).Distinct().Count() > 1 ||
+                if (group.Select(s => (s.Mmd, s.MergeProportional, s.IgnoreUnreachableStates, s.RemoveIneffective, s.FreezeConstants)).Distinct().Count() > 1 ||
                     group.Any(s => !s.ExcludedAnimations.SetEquals(group.First().ExcludedAnimations)))
                     throw new InvalidOperationException("BlendShape optimization components with the same scope must use matching settings.");
             if (state.Scopes.Count > 0)
@@ -292,7 +292,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     exported.UnionWith(preserve);
                     var selected = group.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
                     preserve.UnionWith(names.Where(n => !selected.Contains(n)));
-                    var part = OptimizationPlan.Create(renderer, usage, rule.ZeroReset, preserve,
+                    var part = OptimizationPlan.Create(renderer, usage, rule.MergeProportional, preserve,
                         clip => rule.Scopes.All(s => exclusions[s].Matches(clip)), rule.IgnoreUnreachable, rule.RemoveIneffective,
                         observeAll, rule.FreezeConstants ? constants : null,
                         rule.AllowInitialChanges && initialization?.AllowsInitialValueChanges(renderer.transform) == true &&
@@ -362,7 +362,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             if (!late || outputs.Count != 0)
                 UnityEngine.Debug.Log($"[Noname BlendShapes] {outputs.Count} meshes, {usage.ClipCount} clips: " +
                     $"removed {plans.Sum(p => p.Ineffective.Count)} ineffective shapes; froze {plans.Sum(p => p.Frozen.Count)} shapes; merged {plans.Sum(p => p.Groups.Sum(g => g.Inputs.Count))} " +
-                    $"zero-reset shapes into {plans.Sum(p => p.Groups.Count)}; {watch.ElapsedMilliseconds} ms.", avatar);
+                    $"proportional shapes into {plans.Sum(p => p.Groups.Count)}; {watch.ElapsedMilliseconds} ms.", avatar);
             if (!late)
             {
                 if (usage.Reachability != null)

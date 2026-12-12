@@ -16,7 +16,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal EditorCurveBinding Binding;
         internal AnimationCurve Curve;
         internal int ClipId;
-        internal bool ReadOnly, Additive, Unreachable;
+        internal bool ReadOnly, Additive, Unreachable, UnnormalizedDirect;
         internal readonly HashSet<int> DefaultContexts = new();
     }
 
@@ -72,6 +72,21 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             HashSet<VirtualClip> additiveClips = null, IReadOnlyDictionary<string, string> pathMap = null,
             HashSet<VirtualClip> reachableClips = null)
         {
+            var amplifiedClips = new HashSet<VirtualClip>();
+            var amplifiedNodes = new HashSet<VirtualNode>();
+            var pending = new Stack<VirtualNode>();
+            foreach (var tree in controller.AllReachableNodes().OfType<VirtualBlendTree>())
+                if (tree.BlendType == BlendTreeType.Direct && !tree.NormalizedBlendValues)
+                    pending.Push(tree);
+            // Shared or nested Direct trees are visited once, rather than
+            // enumerating their entire descendant graph for each ancestor.
+            while (pending.Count != 0)
+            {
+                var node = pending.Pop();
+                if (node == null || !amplifiedNodes.Add(node)) continue;
+                if (node is VirtualClip clip) amplifiedClips.Add(clip);
+                foreach (var child in node.EnumerateChildren()) pending.Push(child);
+            }
             var defaultContexts = new Dictionary<VirtualClip, HashSet<int>>();
             foreach (var layer in reachableClips == null ? Enumerable.Empty<VirtualLayer>() : controller.Layers)
             {
@@ -105,6 +120,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                                 Unreachable = unreachable });
                         use.Unreachable &= unreachable;
                         use.Additive |= additiveClips != null && additiveClips.Contains(clip);
+                        use.UnnormalizedDirect |= amplifiedClips.Contains(clip);
                         if (defaultContexts.TryGetValue(clip, out var layerContexts)) use.DefaultContexts.UnionWith(layerContexts);
                         var key = (clip, binding);
                         if (!destinations.TryGetValue(key, out var renderers)) destinations.Add(key, renderers = new());

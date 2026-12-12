@@ -170,16 +170,16 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
-        public void AnyNonzeroCurveAnywherePreventsGrouping()
+        public void SingleProportionalShapeDoesNotNeedANewChannel()
         {
             Mesh("a"); renderer.SetBlendShapeWeight(0, 60);
             var other = Clip("a");
             AnimationUtility.SetEditorCurve(other, Binding("a"), AnimationCurve.Constant(0, 1, 1));
-            Assert.That(Plan(Usage(Clip("a"), other).usage).HasChanges, Is.False);
+            Assert.That(ProportionalPlan(Usage(Clip("a"), other).usage).HasChanges, Is.False);
         }
 
         [Test]
-        public void OnlyConstantZeroCurvesAreAccepted()
+        public void ConstantZeroPredicateRejectsNonzeroAndVaryingCurves()
         {
             Assert.That(AnimationUsage.IsConstantZero(AnimationCurve.Constant(0, 2, 0)), Is.True);
             Assert.That(AnimationUsage.IsConstantZero(new AnimationCurve(new Keyframe(0, 0))), Is.True);

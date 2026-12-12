@@ -556,7 +556,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             var original = Mesh("Constant"); renderer.SetBlendShapeWeight(0, 37);
             var options = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            options.PreserveMmdBlendShapes = false; options.OptimizeZeroResetAnimations = false;
+            options.PreserveMmdBlendShapes = false; options.MergeProportionalBlendShapes = false;
             options.FreezeConstantAnimatedBlendShapes = false; options.RemoveIneffectiveBlendShapes = false;
             if (culling)
             {
@@ -585,7 +585,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             renderer.updateWhenOffscreen = false;
             renderer.localBounds = new Bounds(new Vector3(.3f, -.2f, .1f), new Vector3(4, 5, 6));
             var options = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
-            options.PreserveMmdBlendShapes = false; options.OptimizeZeroResetAnimations = reset;
+            options.PreserveMmdBlendShapes = false; options.MergeProportionalBlendShapes = reset;
             options.FreezeConstantAnimatedBlendShapes = false; options.RemoveIneffectiveBlendShapes = false;
             var context = LateShapeContext();
             var before = AssemblyWorldVertices(renderer); var bounds = renderer.localBounds; var world = renderer.bounds;

@@ -244,11 +244,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(OptimizationPlan.Create(renderer, usage, true, new HashSet<string>(), ignoreUnreachableStates: true).HasChanges, Is.False);
         }
 
-        [TestCase(false)] [TestCase(true)]
-        public void IgnoringDeadClipsPreservesWriteDefaultsAcrossLayers(bool identicalCoverage)
+        [TestCase(false, false)] [TestCase(true, false)] [TestCase(false, true)] [TestCase(true, true)]
+        public void IgnoringDeadClipsPreservesWriteDefaultsAcrossLayers(bool identicalCoverage, bool restore)
         {
             Mesh("a", "b"); renderer.SetBlendShapeWeight(0, 20); renderer.SetBlendShapeWeight(1, 60);
-            var controller = Controller(Clip("a", "b"));
+            var controller = restore
+                ? Controller(Clip("a", "b"), ProportionalClip("Restore", ("a", 20), ("b", 60)))
+                : Controller(Clip("a", "b"));
+            if (restore)
+            {
+                var states = controller.layers[0].stateMachine.states;
+                var transition = Track(states[0].state.AddTransition(states[1].state));
+                transition.hasExitTime = true; transition.exitTime = 1; transition.duration = 0;
+            }
             controller.AddParameter("P", AnimatorControllerParameterType.Float); controller.AddParameter("Q", AnimatorControllerParameterType.Float);
             var upper = Track(new AnimatorStateMachine());
             var idle = Track(upper.AddState("Idle")); idle.motion = Clip(); idle.writeDefaultValues = true; upper.defaultState = idle;
@@ -261,10 +269,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 name = "Upper", defaultWeight = 1, stateMachine = upper } }).ToArray();
             var result = Analyze(controller); var usage = new AnimationUsage();
             usage.AddController(root.transform, root.transform, result.controller, reachableClips: result.analysis.Clips(result.controller));
-            var plan = OptimizationPlan.Create(renderer, usage, true, new HashSet<string>(), ignoreUnreachableStates: true);
-            Assert.That(plan.Groups.Count, Is.EqualTo(identicalCoverage ? 1 : 2));
+            var plan = OptimizationPlan.Create(renderer, usage, true, new HashSet<string>(), ignoreUnreachableStates: true,
+                allowAnimationOutputRounding: true);
+            Assert.That(plan.Groups.Count, Is.EqualTo(identicalCoverage ? 1 : restore ? 0 : 2));
             var outputMesh = Track(MeshOptimization.Generate(plan, MeshOptimization.CreateRecipe(plan)));
             float before = Evaluate(root, renderer, controller, Vector2.zero);
+            renderer.SetBlendShapeWeight(0, 20); renderer.SetBlendShapeWeight(1, 60);
             MeshOptimization.Apply(plan, outputMesh); plan.RewriteCurves();
             var animator = root.AddComponent<Animator>();
             var context = new BuildContext(root, null);

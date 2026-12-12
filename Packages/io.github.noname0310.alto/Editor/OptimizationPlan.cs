@@ -23,6 +23,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     internal sealed class ShapeGroup
     {
         internal string Name;
+        internal ProportionalShapeAnimation Animation;
         internal readonly List<ShapeInput> Inputs = new();
         internal float DefaultWeight => Inputs.Any(s => s.Weight != 0) ? 100 : 0;
     }
@@ -40,7 +41,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal IEnumerable<ShapeInput> Removed => Frozen.Concat(Groups.SelectMany(g => g.Inputs)).Concat(Ineffective);
 
         internal static OptimizationPlan Create(SkinnedMeshRenderer renderer, AnimationUsage usage,
-            bool zeroReset, ISet<string> preserve, Func<VirtualClip, bool> excludeAnimation = null,
+            bool mergeProportional, ISet<string> preserve, Func<VirtualClip, bool> excludeAnimation = null,
             bool ignoreUnreachableStates = false, bool removeIneffective = false, bool observeAllVertices = false,
             ConstantPropertyAnalysis constants = null, bool allowInitialValueChanges = false, BlendShapeEffectAnalysis effects = null,
             bool allowSmallNumericalDifferences = true, bool allowAnimationOutputRounding = false)
@@ -126,7 +127,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
                     plan.Frozen.Add(shape); continue;
                 }
-                if (!zeroReset || shape.Uses.Any(u => !AnimationUsage.IsConstantZero(u.Curve))) continue;
+                if (!mergeProportional) continue;
                 if (!allowSmallNumericalDifferences && shape.Weight != 0)
                 {
                     plan.Skipped.Add(name + ": strict numerical policy retains nonzero combined morph arithmetic.");
@@ -142,15 +143,18 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 if (weight != 0 && (plan.Source.GetBlendShapeFrameCount(i) != 1 ||
                                     plan.Source.GetBlendShapeFrameWeight(i, 0) != 100))
                 {
-                    plan.Skipped.Add(name + ": zero-reset grouping requires a single frame at weight 100.");
+                    plan.Skipped.Add(name + ": proportional grouping requires a single frame at weight 100.");
                     continue;
                 }
-                var locations = shape.Uses.Select(u => (u.ClipId, u.Binding.path)).Distinct()
-                    .OrderBy(x => x.ClipId).ThenBy(x => x.path, StringComparer.Ordinal).ToArray();
+                if (!ProportionalShapeAnimation.TryCreate(shape, allowAnimationOutputRounding, out var animation, out string reason))
+                {
+                    plan.Skipped.Add(name + ": " + reason);
+                    continue;
+                }
+                var locations = shape.Uses.OrderBy(u => u.ClipId).ThenBy(u => u.Binding.path, StringComparer.Ordinal).ToArray();
                 string signature = ContentHash.Compute(writer =>
                 {
-                    writer.Write(locations.Length);
-                    foreach (var location in locations) { writer.Write(location.ClipId); writer.Write(location.path); }
+                    animation.WriteSignature(writer, locations);
                     if (ignoreUnreachableStates)
                     {
                         // Dead clips still register properties for Write Defaults. Only combine shapes
@@ -160,14 +164,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         foreach (int context in contexts) writer.Write(context);
                     }
                 });
-                if (!groups.TryGetValue(signature, out var group)) groups.Add(signature, group = new ShapeGroup());
+                if (!groups.TryGetValue(signature, out var group)) groups.Add(signature, group = new ShapeGroup { Animation = animation });
                 if (shape.Weight != 0) shape.ConsumedNumericalPermission |= NumericalOptimization.BlendShapes;
+                if (animation.RescalesNonzeroOutput) shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
                 group.Inputs.Add(shape);
             }
             foreach (var group in groups.Values.OrderBy(g => g.Inputs.Min(s => s.Index)))
             {
+                // Preserve the existing zero-only cleanup path, including empty
+                // singleton channels. Other singleton renames cannot reduce cost.
+                if (group.Inputs.Count == 1 && !group.Animation.ZeroOnly) continue;
                 group.Inputs.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
-                group.Name = "__noname_zero_" + ContentHash.Text(string.Join("\n", group.Inputs.Select(s => s.Name))).Substring(0, 16);
+                group.Name = (group.Animation.ZeroOnly ? "__noname_zero_" : "__alto_proportional_") +
+                    ContentHash.Text(string.Join("\n", group.Inputs.Select(s => s.Name))).Substring(0, 16);
                 while (plan.Source.GetBlendShapeIndex(group.Name) >= 0 || plan.Groups.Any(g => g.Name == group.Name)) group.Name += "_";
                 plan.Groups.Add(group);
             }
@@ -204,11 +213,11 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     float last = times.Max();
                     var binding = uses[0].Binding;
                     binding.propertyName = "blendShape." + group.Name;
-                    // Retain the removed curves' time range, including zero-only clips with exit-time transitions.
-                    var curve = first == last ? new AnimationCurve(new Keyframe(first, 0)) :
-                        new AnimationCurve(new Keyframe(first, 0), new Keyframe(last, 0));
-                    curve.preWrapMode = WrapMode.ClampForever;
-                    curve.postWrapMode = WrapMode.ClampForever;
+                    // Live bindings share the proven normalized waveform. A
+                    // dead-only binding retains duration and WD layer coverage.
+                    var curve = group.Animation.Curves.TryGetValue(clipGroup.Key, out var normalized)
+                        ? normalized.CreateCurve(first, last)
+                        : first == last ? new AnimationCurve(new Keyframe(first, 0)) : AnimationCurve.Constant(first, last, 0);
                     foreach (var use in uses) use.Clip.SetFloatCurve(use.Binding, null);
                     clipGroup.Key.Clip.SetFloatCurve(binding, curve);
                 }
