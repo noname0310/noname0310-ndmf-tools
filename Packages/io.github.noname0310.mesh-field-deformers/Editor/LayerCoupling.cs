@@ -16,7 +16,11 @@ namespace Noname.AvatarTools.Editor
         private readonly int[] level, gate, start;
         private readonly int layerMask;
         private readonly Dictionary<int, Link[]> attachments = new();
+        private readonly List<(int low, int high, SurfaceContact.Crossing[] hits)> repairs = new();
+        private float[] relief, fringe;
+        private bool[] repairing;
         private readonly float[] x, lower, upper, mobility;
+        private readonly float[] attachment;
         private float[] multipliers = Array.Empty<float>();
         private readonly Bounds[] bounds;
         private readonly float capture;
@@ -31,10 +35,13 @@ namespace Noname.AvatarTools.Editor
             capture = Mathf.Max(.0001f, settings.CaptureMm * .001f);
             int n = surfaces.Length;
             start = new int[n + 1];
+            attachment = new float[n];
             bounds = new Bounds[n];
             for (int i = 0; i < n; i++)
             {
                 var g = surfaces[i].G;
+                if (level[i] > 0)
+                    attachment[i] = settings.AdditionalLayers[level[i] - 1].AttachmentFor(surfaces[i].Original);
                 start[i + 1] = checked(start[i] + g.Count);
                 layerMask |= gate[i];
                 if (!g.HasSurface)
@@ -50,6 +57,22 @@ namespace Noname.AvatarTools.Editor
             lower = new float[x.Length];
             upper = new float[x.Length];
             mobility = new float[x.Length];
+            // One coupling instance belongs to a sampled pose. Reuse its
+            // initial triangle pairs across masks, never across body shapes.
+            for (int layer = 1; layer <= settings.AdditionalLayers.Count; layer++)
+                for (int i = 0; i < n; i++)
+                {
+                    if (level[i] != layer || !settings.AdditionalLayers[layer - 1].FixesInitialPenetration(surfaces[i].Original))
+                        continue;
+                    for (int j = 0; j < n; j++)
+                    {
+                        if (level[j] != layer - 1 || !bounds[i].Intersects(bounds[j]))
+                            continue;
+                        var hits = SurfaceContact.InitialCrossings(surfaces[j], surfaces[i], Gap(i), capture);
+                        if (hits.Length != 0)
+                            repairs.Add((j, i, hits));
+                    }
+                }
         }
 
         private bool Enabled(int i, int mask) => (gate[i] & mask) == gate[i] && surfaces[i].G.HasSurface;
@@ -84,7 +107,7 @@ namespace Noname.AvatarTools.Editor
                 var g = high.G;
                 var block = new Link[g.Count];
                 float gap = Gap(i);
-                float strength = Mathf.Clamp01(settings.AdditionalLayers[level[i] - 1].Attachment);
+                float strength = attachment[i];
                 float compliance = strength <= 0 ? -1 : .025f + 2 * (1 - strength) / strength;
                 SurfaceWork.For(g.Count, (_, first, end) =>
                 {
@@ -154,17 +177,10 @@ namespace Noname.AvatarTools.Editor
                     lower[k] = Mathf.Min(u[v], -Mathf.Max(.1f, settings.MaximumIndentMm) * .001f * freedom);
                     upper[k] = Mathf.Max(u[v], Mathf.Max(0, settings.MaximumBulgeMm) * .001f * freedom);
                 }
+                fixed (float* values = u, bounds = upper)
                 foreach (var set in contacts[i])
-                    foreach (var p in set.Planes)
-                    {
-                        float sum = p.Coeff.x + p.Coeff.y + p.Coeff.z;
-                        if (sum < 1e-6f)
-                            continue;
-                        float room = Mathf.Max(0, -p.Residual(u)) / sum;
-                        if (p.Coeff.x > 0) Cap(offset + p.A, room);
-                        if (p.Coeff.y > 0) Cap(offset + p.B, room);
-                        if (p.Coeff.z > 0) Cap(offset + p.C, room);
-                    }
+                    fixed (ContactPlane* rowsForSurface = set.Planes)
+                        ReserveClearance(rowsForSurface, set.Planes.Length, values, bounds + offset);
             }
             if (top == 0)
             {
@@ -195,6 +211,28 @@ namespace Noname.AvatarTools.Editor
                 fixed (float* v = x, mass = mobility, lo = lower, hi = upper, dual = multipliers)
                 fixed (Link* links = rows)
                     Project(v, mass, lo, hi, links, dual, rows.Length);
+            }
+
+            if (repairing != null)
+                Array.Clear(repairing, 0, repairing.Length);
+            foreach (var repair in repairs)
+            {
+                if (!Enabled(repair.low, mask) || !Enabled(repair.high, mask))
+                    continue;
+                // A thin lining can reach its inversion limit well before
+                // the requested indentation. Use its feasible displacement
+                // when deciding how much space is needed above it.
+                if (settings.PreventFoldovers)
+                {
+                    int i = repair.low;
+                    var u = results[i].Displacement;
+                    Array.Copy(x, start[i], u, 0, u.Length);
+                    repairing ??= new bool[surfaces.Length];
+                    repairing[i] = repairing[repair.high] = true;
+                    ApplyMotion(i, results[i]);
+                    Array.Copy(u, 0, x, start[i], u.Length);
+                }
+                RelaxInitialCrossings(repair.low, repair.high, repair.hits);
             }
 
             // Refit only after all surfaces have moved. A vertex attachment
@@ -256,7 +294,7 @@ namespace Noname.AvatarTools.Editor
                         old = new Binding
                         {
                             Source = i, Vertex = link.D - solve.start[i], Strength = influence,
-                            Follow = freedom * solve.settings.AdditionalLayers[level[i] - 1].Attachment,
+                            Follow = freedom * solve.attachment[i],
                             Slack = link.Limit, Min = solve.lower[k] - d, Max = solve.upper[k] - d
                         };
                     }
@@ -290,7 +328,58 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private void Cap(int i, float room) => upper[i] = Mathf.Min(upper[i], x[i] + room);
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void ReserveClearance(ContactPlane* planes, int count, float* u, float* limit)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var p = ref planes[i];
+                float sum = (float)((double)p.Coeff.x + p.Coeff.y + p.Coeff.z);
+                if (sum < 1e-6f) continue;
+                float room = Mathf.Max(0, -p.Residual(u)) / sum;
+                if (p.Coeff.x > 0) limit[p.A] = Mathf.Min(limit[p.A], u[p.A] + room);
+                if (p.Coeff.y > 0) limit[p.B] = Mathf.Min(limit[p.B], u[p.B] + room);
+                if (p.Coeff.z > 0) limit[p.C] = Mathf.Min(limit[p.C], u[p.C] + room);
+            }
+        }
+
+        // Project the residual after the ordinary joint solve. Outward relief
+        // uses the opposite sign in the same bounded solver as inward pressure.
+        // The subsequent top-down refit checks higher layers and foldovers.
+        private void RelaxInitialCrossings(int low, int high, SurfaceContact.Crossing[] hits)
+        {
+            var g = surfaces[high].G;
+            if (relief == null || relief.Length != g.Count)
+            {
+                relief = new float[g.Count];
+                fringe = new float[g.Count];
+            }
+            else
+                Array.Clear(relief, 0, relief.Length);
+            int off = start[high];
+            var travel = new Travel(off, x, upper);
+            bool changed = false;
+            foreach (ref readonly var hit in hits.AsSpan())
+            {
+                ref readonly var lo = ref hit.Lower;
+                ref readonly var hi = ref hit.Upper;
+                float miss = Projected(lo, start[low]) - Projected(hi, off) - lo.Limit;
+                if (miss <= 1e-6f)
+                    continue;
+                var row = new ContactPlane(hi.A, hi.B, hi.C, hi.Coeff, -miss, 0);
+                Correct(row, relief, travel);
+                changed = true;
+            }
+            if (!changed)
+                return;
+            Spread(g, relief, fringe, travel);
+            Spread(g, fringe, relief, travel);
+            for (int i = 0; i < g.Count; i++)
+                x[off + i] -= relief[i];
+
+            float Projected(in ContactPlane p, int offset) =>
+                p.Coeff.x * x[offset + p.A] + p.Coeff.y * x[offset + p.B] + p.Coeff.z * x[offset + p.C];
+        }
 
         [BurstCompile(FloatMode = FloatMode.Strict)]
         private static unsafe void Project(float* v, float* mass, float* lo, float* hi, Link* links,
@@ -332,6 +421,26 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
+        private void ApplyMotion(int index, ContactSolution result)
+        {
+            var surface = surfaces[index];
+            var g = surface.G;
+            var u = result.Displacement;
+            var delta = result.Delta;
+            if (settings.PreventFoldovers && repairing != null && repairing[index])
+                SurfaceOrientation.ProjectRepair(g, surface.Direction, u);
+            for (int v = 0; v < g.Count; v++)
+                delta[v] = surface.Direction[g.Rep[v]] * u[g.Rep[v]];
+            if (settings.PreventFoldovers)
+            {
+                var scale = SurfaceOrientation.Limit(g, delta);
+                if (scale != null)
+                    for (int v = 0; v < g.Count; v++)
+                        u[v] *= scale[v];
+            }
+            g.Scatter(u);
+        }
+
         private float Settle(int mask, ContactSolution[] results, int top, bool checkPull)
         {
             float residual = 0;
@@ -350,20 +459,17 @@ namespace Noname.AvatarTools.Editor
                     var u = result.Displacement;
                     int offset = start[i];
                     Array.Copy(x, offset, u, 0, u.Length);
+                    var travel = new Travel(offset, lower, u, local: true);
                     float[] changes = null, band = null;
                     var scratch = new List<ContactPlane[]>();
+                    var checks = new SurfaceContact.Recheck[covers.Length];
                     for (int pass = 0; ; pass++)
                     {
-                        for (int v = 0; v < g.Count; v++)
-                            delta[v] = surface.Direction[g.Rep[v]] * u[g.Rep[v]];
-                        if (settings.PreventFoldovers)
-                        {
-                            var scale = SurfaceOrientation.Limit(g, delta);
-                            if (scale != null)
-                                for (int v = 0; v < g.Count; v++)
-                                    u[v] *= scale[v];
-                        }
-                        g.Scatter(u);
+                        // The projections share the first buffer as an immutable
+                        // reference. Only subsequent passes reuse writable storage.
+                        if (pass == 1)
+                            positions = new Vector3[g.Count];
+                        ApplyMotion(i, result);
                         for (int v = 0; v < g.Count; v++)
                             positions[v] = g.P[v] + delta[v];
                         scratch.Clear();
@@ -372,8 +478,9 @@ namespace Noname.AvatarTools.Editor
                         {
                             if (level[j] <= layer || covers[j] == null || !bounds[i].Intersects(bounds[j]))
                                 continue;
-                            var rows = SurfaceContact.Violations(surface, positions, covers[j], Gap(j),
+                            checks[j] ??= new SurfaceContact.Recheck(surface, covers[j], Gap(j),
                                 Mathf.Min(capture, Mathf.Max(.003f, 3 * Gap(j))));
+                            var rows = checks[j].Sample(positions);
                             if (rows.Length == 0)
                                 continue;
                             scratch.Add(rows);
@@ -391,13 +498,13 @@ namespace Noname.AvatarTools.Editor
                         Array.Clear(changes, 0, changes.Length);
                         foreach (var block in scratch)
                             foreach (var p in block)
-                                Correct(p, u, changes, offset);
+                                Correct(p, changes, travel);
                         // A hard correction at one corner of a thin triangle
                         // can invert it. Limit the slope by extending only
                         // the inward correction, respecting all travel limits.
                         band ??= new float[g.Count];
-                        Spread(g, u, changes, band, offset);
-                        Spread(g, u, band, changes, offset);
+                        Spread(g, changes, band, travel);
+                        Spread(g, band, changes, travel);
                         bool moved = false;
                         for (int v = 0; v < g.Count; v++)
                         {
@@ -419,7 +526,26 @@ namespace Noname.AvatarTools.Editor
             return residual;
         }
 
-        private void Spread(SurfaceGraph g, float[] u, float[] src, float[] dst, int off)
+        // Signed lower bound on the step. The inward solve works on a
+        // single surface, the outward solve on the global displacement array.
+        private readonly struct Travel
+        {
+            internal readonly int Offset;
+            private readonly int other;
+            private readonly float[] left, right;
+
+            internal Travel(int offset, float[] left, float[] right, bool local = false)
+            {
+                Offset = offset;
+                this.left = left;
+                this.right = right;
+                other = local ? 0 : offset;
+            }
+
+            internal float Limit(int i) => left[Offset + i] - right[other + i];
+        }
+
+        private void Spread(SurfaceGraph g, float[] src, float[] dst, in Travel travel)
         {
             Array.Copy(src, dst, src.Length);
             for (int i = 0; i < src.Length; i++)
@@ -428,25 +554,26 @@ namespace Noname.AvatarTools.Editor
                     continue;
                 foreach (int j in g.Neighbors[i])
                 {
-                    if (dst[j] <= src[i] || mobility[off + j] <= 0)
+                    if (dst[j] <= src[i] || mobility[travel.Offset + j] <= 0)
                         continue;
-                    float limit = Mathf.Max(lower[off + j] - u[j],
+                    float limit = Mathf.Max(travel.Limit(j),
                                             src[i] + .18f * (g.P[i] - g.P[j]).magnitude);
                     dst[j] = Mathf.Min(dst[j], limit);
                 }
             }
         }
 
-        private void Correct(in ContactPlane p, float[] u, float[] change, int off)
+        private void Correct(in ContactPlane p, float[] change, in Travel travel)
         {
             int a = p.A, b = p.B, c = p.C;
+            int off = travel.Offset;
             float l = p.Coeff.x, m = p.Coeff.y, n = p.Coeff.z;
             for (int pass = 0; pass < 3; pass++)
             {
                 float err = p.Residual(change);
                 if (err < 1e-7f)
                     break;
-                float la = lower[off+a] - u[a], lb = lower[off+b] - u[b], lc = lower[off+c] - u[c];
+                float la = travel.Limit(a), lb = travel.Limit(b), lc = travel.Limit(c);
                 float ma = change[a] > la ? mobility[off+a] * l : 0;
                 float mb = change[b] > lb ? mobility[off+b] * m : 0;
                 float mc = change[c] > lc ? mobility[off+c] * n : 0;

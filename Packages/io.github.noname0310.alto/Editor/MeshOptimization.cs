@@ -37,6 +37,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         }
         internal void Read(Mesh mesh, int shape, int frame)
             => mesh.GetBlendShapeFrameVertices(shape, frame, Vertices, Normals, Tangents);
+        internal bool Affects(int i) => Nonzero(Vertices[i]) || Nonzero(Normals[i]) || Nonzero(Tangents[i]);
+        private static bool Nonzero(Vector3 v) => v.x != 0 || v.y != 0 || v.z != 0;
         internal void Add(ShapeDelta other, float weight)
         {
             if (weight == 0) return;
@@ -60,13 +62,16 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal static DeformationRecipe CreateRecipe(OptimizationPlan plan, Func<ShapeGroup, bool> removeIneffectiveGroup = null)
         {
             var result = new DeformationRecipe { Frozen = new ShapeDelta(plan.Source.vertexCount),
-                Groups = plan.Groups.Select(_ => new ShapeDelta(plan.Source.vertexCount)).ToArray() };
+                Groups = plan.Groups.Select(g => g.ExactCopy ? null : new ShapeDelta(plan.Source.vertexCount)).ToArray() };
             var buffer = new ShapeDelta(plan.Source.vertexCount);
             foreach (var shape in plan.Frozen) AddAtWeight(plan.Source, shape.Index, shape.Weight, result.Frozen, buffer);
             for (int i = 0; i < plan.Groups.Count; i++)
+            {
+                if (plan.Groups[i].ExactCopy) continue;
                 foreach (var shape in plan.Groups[i].Inputs)
                     AddAtWeight(plan.Source, shape.Index, plan.Groups[i].Animation.FullDeltaFromZero ? 100 : shape.Weight,
                         result.Groups[i], buffer);
+            }
             if (plan.Effects != null)
             {
                 // Groups whose weighted deltas cancel have no output. Feed
@@ -77,7 +82,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 foreach (var group in plan.Groups.ToArray())
                 {
                     var delta = result.Groups[index++];
-                    if (removeIneffectiveGroup?.Invoke(group) == false || plan.Effects.HasEffect(delta)) retained.Add(delta);
+                    if (group.ExactCopy || removeIneffectiveGroup?.Invoke(group) == false || plan.Effects.HasEffect(delta)) retained.Add(delta);
                     else
                     {
                         plan.Ineffective.AddRange(group.Inputs);
@@ -152,8 +157,37 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 mesh.ClearBlendShapes();
                 var removed = new HashSet<int>(plan.Removed.Select(s => s.Index));
                 var buffer = new ShapeDelta(mesh.vertexCount);
-                for (int shape = 0; shape < plan.Source.blendShapeCount; shape++)
+                var replacements = new Dictionary<int, int>();
+                for (int i = 0; i < plan.Groups.Count; i++)
+                    if (plan.Groups[i].SourceSlot >= 0) replacements.Add(plan.Groups[i].SourceSlot, i);
+                var union = plan.OrderedSources == null ? null : new ShapeDelta(mesh.vertexCount);
+                for (int slot = 0; slot < plan.Source.blendShapeCount; slot++)
                 {
+                    int shape = plan.OrderedSources?[slot] ?? slot;
+                    if (replacements.TryGetValue(shape, out int index))
+                    {
+                        var group = plan.Groups[index];
+                        if (!group.ExactCopy)
+                        {
+                            var delta = recipe.Groups[index];
+                            mesh.AddBlendShapeFrame(group.Name, 100, delta.Vertices, delta.Normals, delta.Tangents);
+                            continue;
+                        }
+                        union.Read(plan.Source, shape, 0);
+                        foreach (var input in group.Inputs)
+                        {
+                            if (input.Index == shape) continue;
+                            buffer.Read(plan.Source, input.Index, 0);
+                            for (int v = 0; v < buffer.Vertices.Length; v++)
+                            {
+                                if (!buffer.Affects(v)) continue;
+                                union.Vertices[v] = buffer.Vertices[v];
+                                union.Normals[v] = buffer.Normals[v];
+                                union.Tangents[v] = buffer.Tangents[v];
+                            }
+                        }
+                        mesh.AddBlendShapeFrame(group.Name, 100, union.Vertices, union.Normals, union.Tangents);
+                    }
                     if (removed.Contains(shape)) continue;
                     for (int frame = 0; frame < plan.Source.GetBlendShapeFrameCount(shape); frame++)
                     {
@@ -164,6 +198,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 }
                 for (int i = 0; i < plan.Groups.Count; i++)
                 {
+                    if (plan.Groups[i].SourceSlot >= 0) continue;
                     var delta = recipe.Groups[i];
                     mesh.AddBlendShapeFrame(plan.Groups[i].Name, 100, delta.Vertices, delta.Normals, delta.Tangents);
                 }

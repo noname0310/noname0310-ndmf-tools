@@ -73,6 +73,8 @@ namespace Noname.AvatarTools.Editor
         private void Meshes(SerializedProperty list, string label, bool weighted = false, int layer = -1)
         {
             var overrides = weighted ? P(nameof(ContactDeformation.OuterMeshWeights)) : null;
+            var layerData = layer < 0 ? null : P(nameof(ContactDeformation.AdditionalLayers)).GetArrayElementAtIndex(layer);
+            var settings = layerData?.FindPropertyRelative(nameof(ContactLayer.MeshSettings));
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 if (layer >= 0)
@@ -114,6 +116,11 @@ namespace Noname.AvatarTools.Editor
                     var remove = new Rect(row.xMax - 24, row.y, 24, row.height);
                     var reference = row;
                     reference.xMax = (overrides == null ? remove.xMin : OuterMeshWeightControl.Column(row).xMin) - 4;
+                    if (settings != null)
+                    {
+                        LayerMeshControl.Foldout(row, item, settings);
+                        reference.xMin += 25;
+                    }
                     EditorGUI.BeginChangeCheck();
                     EditorGUI.PropertyField(reference, item, GUIContent.none);
                     edited |= EditorGUI.EndChangeCheck();
@@ -125,9 +132,13 @@ namespace Noname.AvatarTools.Editor
                         list.DeleteArrayElementAtIndex(i--);
                         edited = true;
                     }
+                    else if (settings != null && item.isExpanded && item.objectReferenceValue != null)
+                        LayerMeshControl.Draw(item, settings, layerData.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue);
                 }
                 if (edited && overrides != null)
                     OuterMeshWeightControl.Prune(overrides, list);
+                if (edited && settings != null)
+                    LayerMeshControl.Prune(settings, list);
                 var rect = GUILayoutUtility.GetRect(0, 26, GUILayout.ExpandWidth(true));
                 if (GUI.Button(rect, "+   Add mesh or drop a hierarchy here", EditorStyles.miniButton))
                 {
@@ -136,8 +147,7 @@ namespace Noname.AvatarTools.Editor
                 }
                 if (layer >= 0)
                 {
-                    var group = P(nameof(ContactDeformation.AdditionalLayers)).GetArrayElementAtIndex(layer);
-                    range.Slider(group.FindPropertyRelative(nameof(ContactLayer.Attachment)), "Attachment",
+                    range.Slider(layerData.FindPropertyRelative(nameof(ContactLayer.Attachment)), "Attachment",
                         "How closely this layer follows the surface beneath it. Zero still enforces the minimum gap.");
                 }
                 var e = Event.current;
@@ -189,6 +199,7 @@ namespace Noname.AvatarTools.Editor
                 item.FindPropertyRelative(nameof(ContactLayer.Meshes)).ClearArray();
                 item.FindPropertyRelative(nameof(ContactLayer.GapMm)).floatValue = .5f;
                 item.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue = 1;
+                item.FindPropertyRelative(nameof(ContactLayer.MeshSettings)).ClearArray();
                 serializedObject.ApplyModifiedProperties();
                 GUIUtility.ExitGUI();
                 return;

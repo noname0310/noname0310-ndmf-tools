@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.4
+
+- Expand an intermediate renderer in **Contact Deformation** to adjust **Attachment** for that mesh or enable **Fix Initial Penetration**. The new correction is off by default and targets intersections with the layer directly underneath.
+- Speed up contact solves with Burst and reuse unchanged triangle contacts across correction passes.
+- Reuse matching solutions across builds in the same editor session. The build log reports cache hits. Each build still evaluates clothing switches, animation bindings and shading.
+- Rebuild the spatial index safely when a replacement mesh has a shorter index buffer after collapsed faces were skipped.
+
 ## 0.0.3
 
 - Install Mesh Field Deformers under its new package ID, `io.github.noname0310.mesh-field-deformers`. VPM installs ALTO 0.0.37 or later for animation analysis. No optimizer component is required.

@@ -22,16 +22,19 @@ namespace Noname.AvatarTools.Editor
             float[] length = null, release = null, step = null;
             Vector3[] motion = null;
             var points = garment.Fitted;
+            var checks = new SurfaceContact.Recheck[settled.Length];
             for (int pass = 0; pass < 3; pass++)
             {
                 bool changed = false;
                 if (step != null)
                     Array.Clear(step, 0, step.Length);
-                foreach (var lining in settled)
+                for (int j = 0; j < settled.Length; j++)
                 {
+                    var lining = settled[j];
                     if (lining?.Field == null)
                         continue;
-                    var rows = SurfaceContact.PullViolations(surface, points, lining, gap, reach, garment.Delta);
+                    checks[j] ??= new SurfaceContact.Recheck(surface, lining, gap, reach, garment.Delta);
+                    var rows = checks[j].Sample(points);
                     if (rows.Length == 0)
                         continue;
                     if (length == null)

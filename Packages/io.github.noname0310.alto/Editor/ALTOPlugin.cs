@@ -113,6 +113,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 .RunReported("Optimize outputs after external optimizers", OptimizationPipeline.AfterExternalOptimizers)
                 .Then.RunReported("Remove BlendShape optimization markers", context =>
             {
+                // Unknown external outputs can have markers which were never
+                // visited by the optimizer. Remember them before stripping.
+                context.GetState<OptimizationState>().Provenance.ObserveExclusions();
                 foreach (var marker in context.AvatarRootObject.GetComponentsInChildren<BlendShapeOptimizationExclude>(true))
                     Object.DestroyImmediate(marker);
                 foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeBlendShapes>(true))
@@ -273,7 +276,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 else if (poseReaders?.DeformedCullingBounds.Contains(renderer) == true)
                     report.Messages.Add("BlendShape arithmetic retains dynamic culling bounds on '" + renderer.name + "'.");
                 var combined = new OptimizationPlan { Renderer = renderer, Source = renderer.sharedMesh };
-                var effects = renderer.sharedMesh.isReadable && rules.Values.Any(r => r?.RemoveIneffective == true)
+                var effects = renderer.sharedMesh.isReadable && rules.Values.Any(r => r != null && !r.RegroupOnly && r.RemoveIneffective)
                     ? new BlendShapeEffectAnalysis(renderer.sharedMesh, observeAll) : null;
                 var removableGroups = new HashSet<ShapeGroup>();
                 cancellationGroups.Add(combined, removableGroups);
@@ -285,7 +288,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     // Runtime interfaces refer to current names/indices on their
                     // current renderer. They are not restrictions on unrelated
                     // geometry copied from an originally observed shape.
-                    var preserve = ProtectedNames(renderer, descriptor, rule.PreserveMmdNames, rule.RemoveIneffective,
+                    var preserve = ProtectedNames(renderer, descriptor, rule.PreserveMmdNames, !rule.RegroupOnly && rule.RemoveIneffective,
                         observeAll, includeMarker: false, effects: effects);
                     preserve.UnionWith(extraProtections);
                     if (rule.AuthoredProtected) preserve.UnionWith(group.Select(p => p.Key));
@@ -302,7 +305,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         !observeAll && poseReaders?.DeformedCullingBounds.Contains(renderer) != true,
                         rule.AllowsNumericalDifferences(NumericalOptimization.AnimationOutputs) &&
                         initialization?.AllowsSmallNumericalDifferences(renderer.transform, NumericalOptimization.AnimationOutputs) == true &&
-                        !observeAll && poseReaders?.DeformedCullingBounds.Contains(renderer) != true);
+                        !observeAll && poseReaders?.DeformedCullingBounds.Contains(renderer) != true,
+                        regroupOnly: rule.RegroupOnly);
                     // A singleton rename does not simplify the graph and would
                     // produce a different generated name on every late iteration.
                     if (late) part.Groups.RemoveAll(g => g.Inputs.Count < 2);
@@ -312,7 +316,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     {
                         while (combined.Groups.Any(g => g.Name == shapeGroup.Name)) shapeGroup.Name += "_";
                         combined.Groups.Add(shapeGroup);
-                        if (rule.RemoveIneffective) removableGroups.Add(shapeGroup);
+                        if (!rule.RegroupOnly && rule.RemoveIneffective) removableGroups.Add(shapeGroup);
                     }
                 }
                 if (!late)
@@ -320,6 +324,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     var writtenMarker = PreserveForOtherOptimizers(renderer, exported);
                     state.Provenance.ExportProtections(renderer, writtenMarker);
                 }
+                ExactShapeOrder.Resolve(combined);
                 plans.Add(combined);
             }
             var eyelidNames = CaptureEyelids(descriptor);

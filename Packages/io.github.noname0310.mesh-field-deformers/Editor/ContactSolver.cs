@@ -8,6 +8,7 @@ namespace Noname.AvatarTools.Editor
     // Detach the result from the solver's large constraint and smoothing buffers.
     // A layered solve mutates both arrays. Visibility variants may share the
     // pressure solve, but they must never share these working arrays.
+    [BurstCompile]
     internal sealed class ContactSolution
     {
         internal readonly ContactInfluence Influence;
@@ -36,10 +37,28 @@ namespace Noname.AvatarTools.Editor
 
         internal void Measure(List<SurfaceContact> contacts)
         {
-            MaxError = 0;
-            foreach (var set in contacts)
-                foreach (var p in set.Planes)
-                    MaxError = Mathf.Max(MaxError, p.Residual(Displacement));
+            MaxError = Maximum(contacts, Displacement);
+        }
+
+        internal static unsafe float Maximum(IReadOnlyList<SurfaceContact> contacts, float[] displacement)
+        {
+            float maximum = 0;
+            fixed (float* values = displacement)
+            for (int i = 0; i < contacts.Count; i++)
+            {
+                var rows = contacts[i].Planes;
+                fixed (ContactPlane* planes = rows)
+                    maximum = Measure(planes, rows.Length, values, maximum);
+            }
+            return maximum;
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe float Measure(ContactPlane* planes, int count, float* values, float maximum)
+        {
+            for (int i = 0; i < count; i++)
+                maximum = Mathf.Max(maximum, planes[i].Residual(values));
+            return maximum;
         }
     }
 
@@ -76,7 +95,7 @@ namespace Noname.AvatarTools.Editor
             internal readonly Vector3 Coeff, Response;
             internal readonly float Limit, Denominator;
 
-            internal Row(in ContactPlane p, float[] mass, float[] lower)
+            internal unsafe Row(in ContactPlane p, float* mass, float* lower)
             {
                 A = p.A;
                 B = p.B;
@@ -84,11 +103,19 @@ namespace Noname.AvatarTools.Editor
                 // A clearance larger than the available travel is infeasible.
                 // Solve the closest attainable bound and still report the real
                 // residual against the requested plane after the solve.
-                Limit = Mathf.Max(p.Limit, p.Coeff.x * lower[A] + p.Coeff.y * lower[B] + p.Coeff.z * lower[C]);
+                Limit = Mathf.Max(p.Limit, p.Project(lower));
                 Coeff = p.Coeff;
                 Response = new Vector3(mass[A] * Coeff.x, mass[B] * Coeff.y, mass[C] * Coeff.z);
-                Denominator = Response.x * Coeff.x + Response.y * Coeff.y + Response.z * Coeff.z;
+                Denominator = (float)((double)Response.x * Coeff.x + (double)Response.y * Coeff.y +
+                                      (double)Response.z * Coeff.z);
             }
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void PrepareRows(ContactPlane* source, int count, float* mass, float* lower, Row* output)
+        {
+            for (int i = 0; i < count; i++)
+                output[i] = new Row(source[i], mass, lower);
         }
 
         private readonly Spring[] edges;
@@ -128,7 +155,7 @@ namespace Noname.AvatarTools.Editor
         internal readonly Vector3[] Delta;
         internal float MovedVolume, RecoveredVolume;
 
-        internal ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
+        internal unsafe ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
                                bool recoverVolume = true)
         {
             this.body = body;
@@ -141,7 +168,16 @@ namespace Noname.AvatarTools.Editor
             goal = new float[n];
             Displacement = new float[n];
             Delta = new Vector3[n];
-            var seeds = new HashSet<int>();
+            // Keep first occurrence order. A vertex usually contributes many
+            // consecutive rows but only one seed for geodesics and recovery.
+            var seeds = new List<int>();
+            var seeded = new bool[n];
+            void Seed(int i)
+            {
+                if (seeded[i]) return;
+                seeded[i] = true;
+                seeds.Add(i);
+            }
             int planeCount = 0;
             bool shared = false, recover = false, smoothEnabled = false, limit = false;
             foreach (var set in sources)
@@ -166,9 +202,9 @@ namespace Noname.AvatarTools.Editor
                         if (p.Coeff.z > 1e-6f)
                             goal[p.C] = Mathf.Max(goal[p.C], p.Lift);
                     }
-                    seeds.Add(p.A);
-                    seeds.Add(p.B);
-                    seeds.Add(p.C);
+                    Seed(p.A);
+                    Seed(p.B);
+                    Seed(p.C);
                 }
             }
             if (seeds.Count == 0)
@@ -261,13 +297,18 @@ namespace Noname.AvatarTools.Editor
                 curvature = Array.Empty<Laplacian>();
             rows = new Row[planeCount];
             int index = 0;
+            fixed (Row* destination = rows)
+            fixed (float* weights = mass, lower = lo)
             foreach (var set in sources)
-                foreach (var p in set.Planes)
-                    rows[index++] = new Row(p, mass, lo);
+            {
+                fixed (ContactPlane* planes = set.Planes)
+                    PrepareRows(planes, set.Planes.Length, weights, lower, destination + index);
+                index += set.Planes.Length;
+            }
             Solve();
             if (recover && recoverVolume)
             {
-                Recover(seeds, distance, closest);
+                Recover(seeds, seeded, distance, closest);
                 Solve();
             }
             if (smoothEnabled)
@@ -281,14 +322,10 @@ namespace Noname.AvatarTools.Editor
                     foreach (int i in active)
                         Displacement[i] *= attenuation[i];
             }
-            foreach (var set in sources)
-                foreach (var p in set.Planes)
-                {
-                    MaxError = Mathf.Max(MaxError, p.Residual(Displacement));
-                    // Coefficients are nonnegative, so even all vertices at their
-                    // lower bounds cannot satisfy a row with a positive residual here.
-                    UnavoidableError = Mathf.Max(UnavoidableError, p.Residual(lo));
-                }
+            MaxError = ContactSolution.Maximum(sources, Displacement);
+            // Nonnegative coefficients make the lower limits the best
+            // attainable residual, including the corners pinned at zero.
+            UnavoidableError = ContactSolution.Maximum(sources, lo);
             for (int i = 0; i < n; i++)
             {
                 Delta[i] = body.Direction[g.Rep[i]] * Displacement[g.Rep[i]];
@@ -527,7 +564,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private void Recover(HashSet<int> seeds, float[] dist, int[] nearest)
+        private void Recover(List<int> seeds, bool[] seeded, float[] dist, int[] nearest)
         {
             var patch = new int[g.Count];
             int count = 0;
@@ -542,7 +579,7 @@ namespace Noname.AvatarTools.Editor
                 {
                     int a = queue.Dequeue();
                     foreach (int j in g.Neighbors[a])
-                        if (patch[j] == 0 && seeds.Contains(j) && Profile(a) == Profile(j))
+                        if (patch[j] == 0 && seeded[j] && Profile(a) == Profile(j))
                         {
                             patch[j] = count;
                             queue.Enqueue(j);

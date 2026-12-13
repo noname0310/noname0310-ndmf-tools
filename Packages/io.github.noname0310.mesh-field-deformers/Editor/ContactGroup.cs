@@ -62,8 +62,10 @@ namespace Noname.AvatarTools.Editor
             {
                 var a = First.AdditionalLayers[i];
                 var b = c.AdditionalLayers[i];
-                if (a == null || b == null || a.GapMm != b.GapMm || a.Attachment != b.Attachment ||
-                    !new HashSet<SMR>(a.Meshes).SetEquals(b.Meshes))
+                if (a == null || b == null || a.GapMm != b.GapMm ||
+                    !new HashSet<SMR>(a.Meshes).SetEquals(b.Meshes) ||
+                    a.Meshes.Any(r => a.AttachmentFor(r) != b.AttachmentFor(r) ||
+                                      a.FixesInitialPenetration(r) != b.FixesInitialPenetration(r)))
                     return false;
             }
             return true;

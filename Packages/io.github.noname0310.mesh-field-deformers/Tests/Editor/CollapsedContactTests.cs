@@ -67,6 +67,22 @@ namespace Noname.AvatarTools.Tests
         }
 
         [Test]
+        public void RepairProjectionKeepsMotionThatDoesNotReduceOrientedArea()
+        {
+            var mesh = Renderer("Strip", new[] { Vector3.zero, Vector3.right, Vector3.up });
+            mesh.sharedMesh.triangles = new[] { 0, 1, 2 };
+            var g = new SurfaceGraph(mesh);
+            var axis = new[] { Vector3.up, Vector3.forward, Vector3.down };
+            var u = new[] { 0f, .7f, 2f };
+            SurfaceOrientation.ProjectRepair(g, axis, u);
+            Assert.AreEqual(0, u[0]);
+            Assert.AreEqual(.7f, u[1]);
+            Assert.That(u[2], Is.InRange(.8f, .85f));
+            var d = new[] { axis[0] * u[0], axis[1] * u[1], axis[2] * u[2] };
+            Assert.IsNull(SurfaceOrientation.Limit(g, d));
+        }
+
+        [Test]
         public void SevereFoldoverStopsAtStationaryCornersEvenOnOneMesh()
         {
             var mesh = Renderer("Strip", new[] { Vector3.zero, Vector3.right, .000001f * Vector3.up,

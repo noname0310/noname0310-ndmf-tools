@@ -109,11 +109,40 @@ namespace Noname.AvatarTools
     }
 
     [Serializable]
+    public sealed class ContactLayerMeshSettings
+    {
+        public SkinnedMeshRenderer Renderer;
+        public bool FixInitialPenetration;
+        public bool OverrideAttachment;
+        [Range(0, 1)] public float Attachment = 1;
+    }
+
+    [Serializable]
     public sealed class ContactLayer
     {
         public List<SkinnedMeshRenderer> Meshes = new List<SkinnedMeshRenderer>();
         [Min(0)] public float GapMm = .5f;
         [Range(0, 1)] public float Attachment = 1;
+        public List<ContactLayerMeshSettings> MeshSettings = new List<ContactLayerMeshSettings>();
+
+        private ContactLayerMeshSettings SettingsFor(SkinnedMeshRenderer renderer)
+        {
+            if (renderer != null && MeshSettings != null)
+                foreach (var item in MeshSettings)
+                    if (item != null && item.Renderer == renderer)
+                        return item;
+            return null;
+        }
+
+        public bool FixesInitialPenetration(SkinnedMeshRenderer renderer) =>
+            SettingsFor(renderer)?.FixInitialPenetration == true;
+
+        public float AttachmentFor(SkinnedMeshRenderer renderer)
+        {
+            var settings = SettingsFor(renderer);
+            return settings != null && settings.OverrideAttachment && float.IsFinite(settings.Attachment)
+                ? Mathf.Clamp01(settings.Attachment) : Mathf.Clamp01(Attachment);
+        }
     }
 
     [AddComponentMenu("Noname/Contact Deformation")]

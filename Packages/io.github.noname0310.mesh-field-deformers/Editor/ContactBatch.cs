@@ -15,7 +15,8 @@ namespace Noname.AvatarTools.Editor
         private string worstSample;
         internal int TrianglesAdded, Poses, Shapes, ReusedSolves, GeneratedLayers, FoldedFrames;
         internal int ReusedFaces, ReusedPlanes;
-        internal int ReusedPatches, UnreachableCombinations;
+        internal int ReusedPatches, UnreachableCombinations, CachedMasks;
+        internal ContactSolveCache Cache = ContactSolveCache.Shared;
         private ContactPressureCache pressure;
         private readonly Dictionary<(int inner, int outer), ContactProjection> projections = new();
         private readonly Dictionary<(SurfaceOutput output, int mask), SurfaceOutput.Frame> pending = new();
@@ -313,7 +314,7 @@ namespace Noname.AvatarTools.Editor
                     Save(outside[i], 0, pose, shells[i].Delta);
                     Colorize(outside[i], shells[i].PreviewSurface, shells[i].Delta, profiles[i]);
                 }
-            var stacked = layered && split == null ? new SurfaceContact[body.Length][] : null;
+            var projected = split == null ? new SurfaceContact[body.Length][] : null;
             for (int i = 0; i < body.Length; i++)
             {
                 var b = body[i];
@@ -357,57 +358,20 @@ namespace Noname.AvatarTools.Editor
                         split[i].SelectContact(bodies[requests.Key][i], requests.ToArray(), requests.Key, level);
                     continue;
                 }
-                if (stacked != null)
-                {
-                    stacked[i] = planes;
-                    continue;
-                }
-                var terms = new Dictionary<int, Vector3[]>();
-                var combinations = Combinations(b, shells, planes).ToList();
-                if (pose.Driver != null)
-                {
-                    foreach (var previous in baseline.Keys)
-                        if (previous.Item1 == inside[i] && !combinations.Contains(previous.Item2))
-                            combinations.Add(previous.Item2);
-                    combinations.Sort();
-                }
-                int required = animation.RequiredGroups(pose);
-                foreach (int mask in combinations)
-                {
-                    if ((mask & pose.ForbiddenGates) != 0)
-                    {
-                        UnreachableCombinations++;
-                        continue;
-                    }
-                    if (required != 0 && (mask & required) == 0 &&
-                        baseline.TryGetValue((inside[i], mask), out var term))
-                    {
-                        terms.Add(mask, term);
-                        ReusedSolves++;
-                        continue;
-                    }
-                    var sets = new List<SurfaceContact>();
-                    for (int j = 0; j < shells.Length; j++)
-                        if ((mask & shells[j].Group) == shells[j].Group)
-                            sets.Add(planes[j]);
-                    if (sets.Count == 0)
-                        continue;
-                    var result = Pressure(pose, i, mask, sets[0].Body, sets, sets[0].Profile, true);
-                    StoreSolve(pose, i, b, bodies[display][i], shells, planes, result, mask, terms);
-                }
+                projected[i] = planes;
             }
-            if (stacked != null)
-                SolveLayers(pose, body, bodies[display], shells, stacked);
+            if (split != null)
+                return;
+            var shown = bodies[display];
+            if (layered)
+                SolveMasks(pose, body, shown, shells, projected, 0, true);
+            else
+                for (int i = 0; i < body.Length; i++)
+                    SolveMasks(pose, new[] { body[i] }, new[] { shown[i] }, shells, new[] { projected[i] }, i, false);
         }
 
-        private ContactSolution Pressure(ContactAnimation.Pose pose, int surface, int mask, ContactSurface body,
-                                         List<SurfaceContact> sets, ContactDeformation profile, bool recover) =>
-            pressure == null ? new ContactSolution(new ContactSolver(body, sets, profile, recover)) :
-            pressure.Solve(surface, mask, pose.Driver == null, body, sets, profile, recover);
-
-        private void StoreSolve(ContactAnimation.Pose pose, int i, ContactSurface b, ContactSurface shown,
-                                GarmentFit[] shells, SurfaceContact[] planes, ContactSolution result, int mask,
-                                Dictionary<int, Vector3[]> terms)
+        private void StoreSolve(ContactAnimation.Pose pose, int i, ContactSurface shown,
+                                ContactMotion result, int mask, Dictionary<int, Vector3[]> terms)
         {
             if (result.MaxError > MaxResidual)
             {
@@ -428,86 +392,62 @@ namespace Noname.AvatarTools.Editor
                     worstSample = $"Affected mesh {inside[i].Original.name} in {sample}. {hint}";
                 }
             }
-            if (mask == 0 && pose.Driver == null)
-                Drag?.Body(inside[i], b, shells, planes, result);
-            var contribution = result.Delta;
-            Colorize(inside[i], shown, contribution);
-            // Inclusion-exclusion leaves only the extra displacement required when
-            // a given set of garments is worn together. Each term has an AND gate.
-            foreach (var other in terms)
-                if ((other.Key & mask) == other.Key)
-                    for (int v = 0; v < contribution.Length; v++)
-                        contribution[v] -= other.Value[v];
-            terms.Add(mask, contribution);
-            Save(inside[i], mask, pose, contribution);
+            Colorize(inside[i], shown, result.Delta);
+            Save(inside[i], mask, pose, Contribution(result.Delta, mask, terms));
         }
 
-        private void SolveLayers(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
-                                 GarmentFit[] shells, SurfaceContact[][] planes)
+        private void SolveMasks(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
+                                GarmentFit[] shells, SurfaceContact[][] planes, int first, bool layered)
         {
-            var solve = new LayerCoupling(c, body, layers, gates);
-            var terms = new Dictionary<int, Vector3[]>[body.Length];
-            var garmentTerms = new Dictionary<int, Vector3[]>[outside.Length];
-            for (int j = 0; j < outside.Length; j++)
-                garmentTerms[j] = new Dictionary<int, Vector3[]>();
-            var contacts = new List<SurfaceContact>[body.Length];
-            var results = new ContactSolution[body.Length];
-            for (int i = 0; i < body.Length; i++)
-            {
-                terms[i] = new Dictionary<int, Vector3[]>();
-                contacts[i] = new List<SurfaceContact>(shells.Length);
-            }
-            var masks = new SortedSet<int>(Combinations(body, shells, planes));
+            var inputs = new ContactSolveInputs(c, body, shells, profiles, planes, layered ? layers : null,
+                                                layered ? gates : null);
+            var combinations = Combinations(body, shells, planes).ToList();
             if (pose.Driver != null)
                 foreach (var key in baseline.Keys)
-                    if (inside.Contains(key.Item1))
-                        masks.Add(key.Item2);
+                    if ((layered ? inside.Contains(key.Item1) : key.Item1 == inside[first]) &&
+                        !combinations.Contains(key.Item2))
+                        combinations.Add(key.Item2);
+            if (layered || pose.Driver != null)
+                combinations.Sort();
             if (pose.ForbiddenGates != 0)
-                UnreachableCombinations += masks.RemoveWhere(mask => (pose.ForbiddenGates & mask) != 0);
-            // Switched linings are never supports for the initial fit. If all the
-            // inputs changed by this pose are absent, the entire stack solves
-            // identically. Keep its terms for supersets that DO use this pose.
+                UnreachableCombinations += combinations.RemoveAll(mask => (pose.ForbiddenGates & mask) != 0);
+
+            // A pose which only changes hidden linings cannot change the fit.
+            // Its earlier terms still contribute to larger visible combinations.
             int required = animation.RequiredGroups(pose);
             bool Reuse(int mask)
             {
                 if (required == 0 || (mask & required) != 0)
                     return false;
                 for (int i = 0; i < body.Length; i++)
-                    if ((gates[i] & mask) == gates[i] && !baseline.ContainsKey((inside[i], mask)))
+                    if (inputs.HasBody(i, mask) && !baseline.ContainsKey((inside[first + i], mask)))
                         return false;
                 return true;
             }
-            // Only a renderer whose active contact rows change needs another
-            // pressure solve. Cache within this pose, before layer coupling and
-            // inclusion-exclusion. Drop each entry as soon as its last use passes.
-            var keys = new int[body.Length];
-            var uses = new Dictionary<(int surface, int mask), int>();
-            var saved = new Dictionary<(int surface, int mask), ContactSolution>();
-            if (masks.Count > 1)
-                for (int i = 0; i < body.Length; i++)
-                {
-                    for (int j = 0; j < shells.Length; j++)
-                        if (planes[i][j].Planes.Length != 0)
-                            keys[i] |= shells[j].Group;
-                    foreach (int mask in masks)
-                        if ((gates[i] & mask) == gates[i] && !Reuse(mask))
-                        {
-                            var key = (i, mask & keys[i]);
-                            uses.TryGetValue(key, out int count);
-                            uses[key] = count + 1;
-                        }
-                }
-            foreach (int mask in masks)
+
+            var solver = new ContactMaskSolver(inputs, first, pose.Driver == null, preview == null, pressure,
+                                               Drag == null ? Cache : null);
+            foreach (int mask in combinations)
+                if (!Reuse(mask))
+                    solver.Schedule(mask);
+
+            var terms = new Dictionary<int, Vector3[]>[body.Length];
+            for (int i = 0; i < body.Length; i++)
+                terms[i] = new Dictionary<int, Vector3[]>();
+            var garmentTerms = new Dictionary<int, Vector3[]>[layered ? outside.Length : 0];
+            for (int j = 0; j < garmentTerms.Length; j++)
+                garmentTerms[j] = new Dictionary<int, Vector3[]>();
+            CachedMasks += solver.Hits;
+            foreach (int mask in combinations)
             {
-                if (Reuse(mask))
+                if (!solver.Scheduled(mask))
                 {
                     ReusedSolves++;
                     for (int i = 0; i < body.Length; i++)
-                        if (baseline.TryGetValue((inside[i], mask), out var term))
+                        if (baseline.TryGetValue((inside[first + i], mask), out var term))
                             terms[i].Add(mask, term);
-                    for (int j = 0; j < shells.Length; j++)
+                    for (int j = 0; j < garmentTerms.Length; j++)
                     {
-                        // The garment's own unmasked fit is required even when hidden.
                         if (mask == 0 && shells[j].Group != 0)
                             SaveGarment(pose, mask, j, shells[j], null, garmentTerms[j]);
                         else if (baseline.TryGetValue((outside[j], mask), out var correction))
@@ -515,60 +455,44 @@ namespace Noname.AvatarTools.Editor
                     }
                     continue;
                 }
-                for (int i = 0; i < body.Length; i++)
+                var motions = solver.Solve(mask);
+                for (int j = 0; j < garmentTerms.Length; j++)
+                    SaveGarment(pose, mask, j, shells[j], motions.Releases[j], garmentTerms[j]);
+                if (motions.GapError > MaxResidual)
                 {
-                    contacts[i].Clear();
-                    if ((gates[i] & mask) != gates[i])
-                    {
-                        results[i] = null;
-                        continue;
-                    }
-                    for (int j = 0; j < shells.Length; j++)
-                        if ((mask & shells[j].Group) == shells[j].Group && planes[i][j].Planes.Length != 0)
-                            contacts[i].Add(planes[i][j]);
-                    var key = (i, mask & keys[i]);
-                    if (!saved.TryGetValue(key, out var solution))
-                    {
-                        var first = contacts[i].Count == 0 ? null : contacts[i][0];
-                        solution = Pressure(pose, i, mask & keys[i], first?.Body ?? body[i], contacts[i],
-                                            first?.Profile ?? c, layers[i] == 0);
-                    }
-                    if (masks.Count > 1 && --uses[key] > 0)
-                    {
-                        saved[key] = solution;
-                        results[i] = new ContactSolution(solution);
-                    }
-                    else
-                    {
-                        saved.Remove(key);
-                        results[i] = solution;
-                    }
-                }
-                bool checkPull = false;
-                foreach (var shell in shells)
-                    checkPull |= shell.Movable != null && (mask & shell.Group) == shell.Group;
-                float miss = solve.Solve(mask, results, contacts, checkPull);
-                for (int j = 0; j < shells.Length; j++)
-                {
-                    var shell = shells[j];
-                    var motion = (mask & shell.Group) == shell.Group
-                                     ? GarmentClearance.Release(shell, solve.Settled, profiles[j])
-                                     : null;
-                    if (motion != null && preview == null)
-                        GarmentClearance.UpdateWarnings(shell, motion, j, results, contacts, planes);
-                    SaveGarment(pose, mask, j, shell, motion, garmentTerms[j]);
-                }
-                if (miss > MaxResidual)
-                {
-                    MaxResidual = miss;
+                    MaxResidual = motions.GapError;
                     worstSample = "Check the layer gaps, pins and maximum indentation.";
                 }
                 for (int i = 0; i < body.Length; i++)
-                    if (results[i] != null)
-                        StoreSolve(pose, i, body[i], shown[i], shells, planes[i], results[i], mask, terms[i]);
-                if (Drag != null && pose.Driver == null && mask == 0)
-                    Drag.Stack = new LayerCoupling.Draft(solve, results);
+                {
+                    var result = motions.Bodies[i];
+                    if (result.Delta == null)
+                        continue;
+                    if (mask == 0 && pose.Driver == null)
+                        Drag?.Body(inside[first + i], body[i], shells, planes[i], solver.Solutions[i]);
+                    StoreSolve(pose, first + i, shown[i], result, mask, terms[i]);
+                }
+                if (layered && Drag != null && pose.Driver == null && mask == 0)
+                    Drag.Stack = solver.Draft();
             }
+        }
+
+        // Subtract lower-order switch effects in the original order. The input
+        // may be shared with another mask, a cached solution or the initial fit.
+        private static Vector3[] Contribution(Vector3[] motion, int mask, Dictionary<int, Vector3[]> terms)
+        {
+            var result = motion;
+            foreach (var other in terms)
+            {
+                if ((other.Key & mask) != other.Key)
+                    continue;
+                if (result == motion)
+                    result = (Vector3[])motion.Clone();
+                for (int v = 0; v < result.Length; v++)
+                    result[v] -= other.Value[v];
+            }
+            terms.Add(mask, result);
+            return result;
         }
 
         // Preserve the ordinary fit at mask zero. A switched lining can also
@@ -592,17 +516,8 @@ namespace Noname.AvatarTools.Editor
             if (motion == null && terms.Count == 1 && terms[0] == shell.Delta &&
                 (pose.Driver == null || !baseline.ContainsKey((output, mask))))
                 return;
-            motion ??= (Vector3[])shell.Delta.Clone();
-            foreach (var other in terms)
-                if ((other.Key & mask) == other.Key)
-                    for (int k = 0; k < motion.Length; k++)
-                        motion[k] -= other.Value[k];
-            terms.Add(mask, motion);
-            Save(output, mask, pose, motion);
+            Save(output, mask, pose, Contribution(motion ?? shell.Delta, mask, terms));
         }
-
-        private IEnumerable<int> Combinations(ContactSurface b, GarmentFit[] shells, SurfaceContact[] planes) =>
-            Combinations(new[] { b }, shells, new[] { planes });
 
         private IEnumerable<int> Combinations(ContactSurface[] surfaces, GarmentFit[] shells, SurfaceContact[][] contacts)
         {
@@ -617,43 +532,7 @@ namespace Noname.AvatarTools.Editor
                 yield break;
             }
             var neighbors = new int[flags.Length];
-            for (int k = 0; k < surfaces.Length; k++)
-            {
-                var b = surfaces[k];
-                var planes = contacts[k];
-                var touched = new int[b.G.Count];
-                for (int i = 0; i < flags.Length; i++)
-                {
-                    var seeds = new HashSet<int>();
-                    for (int s = 0; s < shells.Length; s++)
-                    {
-                        if (shells[s].Group != flags[i])
-                            continue;
-                        foreach (var p in planes[s].Planes)
-                        {
-                            seeds.Add(p.A);
-                            seeds.Add(p.B);
-                            seeds.Add(p.C);
-                        }
-                    }
-                    if (seeds.Count == 0)
-                        continue;
-                    float reach = .0001f;
-                    foreach (var profile in profiles)
-                        reach = Mathf.Max(reach, profile.InfluenceMm * .001f);
-                    var dist = b.G.Distances(seeds, reach, out _);
-                    for (int v = 0; v < touched.Length; v++)
-                    {
-                        if (float.IsInfinity(dist[v]))
-                            continue;
-                        for (int j = 0; j < i; j++)
-                            if ((touched[v] & flags[j]) != 0)
-                                neighbors[j] |= flags[i];
-                        neighbors[i] |= touched[v];
-                        touched[v] |= flags[i];
-                    }
-                }
-            }
+            ContactFootprints.AddPressureEdges(flags, neighbors, surfaces, shells, contacts, profiles);
             ContactFootprints.AddLayerEdges(flags, neighbors, layers, gates, surfaces, shells, contacts, profiles, c);
             var seen = new HashSet<int>();
             var pending = new Queue<int>();

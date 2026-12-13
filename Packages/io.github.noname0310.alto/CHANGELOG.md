@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.38
+
+- Merge eligible corrective BlendShapes driven by the same animation after mesh assembly, even when an earlier mesh edit lost the original shape mapping. ALTO checks the current animation and respects optimization scope and exclusions.
+- Preserve the order of position, normal and tangent contributions when strict precision or native vertex readers require an exact result. Keep shapes separate when a merge would change that order.
+
 ## 0.0.37
 
 - Inline eligible binary FX relays by default. Turn off **Inline Binary Switches** in Trace And Optimize Animator to preserve the relay delay.

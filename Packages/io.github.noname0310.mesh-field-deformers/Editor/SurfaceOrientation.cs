@@ -1,48 +1,129 @@
+using Unity.Burst;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
 {
+    [BurstCompile]
     internal static class SurfaceOrientation
     {
         // Project onto the original normal. The signed area is quadratic in the
         // blend weight, so testing just the final pose can miss an inversion.
         private static bool Safe(Vector3 a, Vector3 b, Vector3 da, Vector3 db)
+            => Margin(a, b, da, db, out _, out _, out _) >= 0;
+
+        private static float Margin(Vector3 a, Vector3 b, Vector3 da, Vector3 db,
+                                    out Vector3 n, out float area, out float t)
         {
-            var n = Vector3.Cross(a, b);
-            float area = n.sqrMagnitude;
+            n = Vector3.Cross(a, b);
+            area = n.sqrMagnitude;
+            t = 1;
             if (area < 1e-20f)
-                return true;
+                return 0;
             float linear = Vector3.Dot(n, Vector3.Cross(a, db) + Vector3.Cross(da, b));
             float square = Vector3.Dot(n, Vector3.Cross(da, db));
-            float t = square > 0 ? Mathf.Clamp01(-.5f * linear / square) : 1;
-            return area * .85f + t * (linear + t * square) >= 0;
+            if (square > 0)
+                t = Mathf.Clamp01(-.5f * linear / square);
+            return area * .85f + t * (linear + t * square);
         }
 
-        internal static float[] Limit(SurfaceGraph g, Vector3[] delta)
+        // A uniform scale reduction around a fold also cancels useful motion
+        // on neighbouring triangles. For a two-sided repair, first shorten
+        // only the displacements that reduce the signed area at its minimum.
+        // Limit still checks the entire interpolation after this projection.
+        internal static unsafe void ProjectRepair(SurfaceGraph g, Vector3[] direction, float[] u)
+        {
+            fixed (int* faces = g.ContactTriangles, rep = g.Rep)
+            fixed (Vector3* p = g.P, d = direction)
+            fixed (float* values = u)
+                Project(faces, g.ContactTriangles.Length, rep, p, d, values);
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void Project(int* faces, int count, int* rep, Vector3* p, Vector3* d, float* u)
+        {
+            for (int pass = 0; pass < 6; pass++)
+            {
+                bool changed = false;
+                for (int i = 0; i < count; i += 3)
+                {
+                    int k = (pass & 1) == 0 ? i : count - 3 - i;
+                    int a = rep[faces[k]], b = rep[faces[k + 1]], c = rep[faces[k + 2]];
+                    if (u[a] == 0 && u[b] == 0 && u[c] == 0) continue;
+                    var ab = p[b] - p[a];
+                    var ac = p[c] - p[a];
+                    var da = d[a] * u[a];
+                    var dab = d[b] * u[b] - da;
+                    var dac = d[c] * u[c] - da;
+                    float margin = Margin(ab, ac, dab, dac, out var n, out float area, out float t);
+                    if (margin >= 0) continue;
+                    var gb = Vector3.Cross(ac + dac * t, n) * t;
+                    var gc = Vector3.Cross(n, ab + dab * t) * t;
+                    float x = -Vector3.Dot(gb + gc, d[a]);
+                    float y = Vector3.Dot(gb, d[b]);
+                    float z = Vector3.Dot(gc, d[c]);
+                    if (x * u[a] >= 0) x = 0;
+                    if (y * u[b] >= 0) y = 0;
+                    if (z * u[c] >= 0) z = 0;
+                    float norm = x*x + y*y + z*z;
+                    if (norm <= 1e-35f) continue;
+                    float step = (.02f * area - margin) / norm;
+                    u[a] = Mathf.MoveTowards(u[a], 0, Mathf.Abs(step * x));
+                    u[b] = Mathf.MoveTowards(u[b], 0, Mathf.Abs(step * y));
+                    u[c] = Mathf.MoveTowards(u[c], 0, Mathf.Abs(step * z));
+                    changed = true;
+                }
+                if (!changed) break;
+            }
+        }
+
+        // Record failed faces in scan order. A pass reads only the current
+        // scale, so the neighbour updates can be applied in bounded batches
+        // without changing which faces fail or the order of the reductions.
+        private const int Batch = 128;
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe int FindFolds(int* faces, int length, int* rep, Vector3* p, Vector3* delta,
+                                            float* scale, int start, int* failed, out int count)
+        {
+            count = 0;
+            for (int j = start; j < length; j += 3)
+            {
+                int a = rep[faces[j]], b = rep[faces[j + 1]], c = rep[faces[j + 2]];
+                var u = delta[a];
+                var v = delta[b];
+                var w = delta[c];
+                if (scale != null)
+                {
+                    u *= scale[a];
+                    v *= scale[b];
+                    w *= scale[c];
+                }
+                if (u.Equals(v) && u.Equals(w)) continue;
+                if (Safe(p[b] - p[a], p[c] - p[a], v - u, w - u)) continue;
+                failed[count++] = j;
+                if (count == Batch) return j + 3;
+            }
+            return length;
+        }
+
+        internal static unsafe float[] Limit(SurfaceGraph g, Vector3[] delta)
         {
             float[] scale = null, next = null;
             // Already collapsed or inverted faces must not suppress nearby
             // motion. Keep testing the entire blend on each usable face.
             var f = g.ContactTriangles;
+            int* failed = stackalloc int[Batch];
+            fixed (int* faces = f, rep = g.Rep)
+            fixed (Vector3* points = g.P, motion = delta)
             for (int pass = 0; pass < 12; pass++)
             {
                 bool bad = false;
-                for (int j = 0; j < f.Length; j += 3)
+                int cursor = 0;
+                fixed (float* current = scale)
+                while (cursor < f.Length)
                 {
-                    int a = g.Rep[f[j]], b = g.Rep[f[j + 1]], c = g.Rep[f[j + 2]];
-                    var u = delta[a];
-                    var v = delta[b];
-                    var w = delta[c];
-                    if (scale != null)
-                    {
-                        u *= scale[a];
-                        v *= scale[b];
-                        w *= scale[c];
-                    }
-                    if (u.Equals(v) && u.Equals(w))
-                        continue;
-                    if (Safe(g.P[b] - g.P[a], g.P[c] - g.P[a], v - u, w - u))
-                        continue;
+                    cursor = FindFolds(faces, f.Length, rep, points, motion, current, cursor, failed, out int count);
+                    if (count == 0) break;
                     if (!bad)
                     {
                         bad = true;
@@ -54,10 +135,15 @@ namespace Noname.AvatarTools.Editor
                         next ??= new float[g.Count];
                         System.Array.Copy(scale, next, g.Count);
                     }
-                    float bound = .6f * Mathf.Min(scale[a], Mathf.Min(scale[b], scale[c]));
-                    Clamp(a, bound);
-                    Clamp(b, bound);
-                    Clamp(c, bound);
+                    for (int k = 0; k < count; k++)
+                    {
+                        int j = failed[k];
+                        int a = rep[faces[j]], b = rep[faces[j + 1]], c = rep[faces[j + 2]];
+                        float bound = .6f * Mathf.Min(scale[a], Mathf.Min(scale[b], scale[c]));
+                        Clamp(a, bound);
+                        Clamp(b, bound);
+                        Clamp(c, bound);
+                    }
                 }
                 if (!bad)
                     break;

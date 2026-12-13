@@ -11,7 +11,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     // A surviving renderer is not evidence that every shape came from its scope.
     // Keep authoring permissions on shapes. A complete source-name map or an
     // explicit whole-avatar policy can authorize generated inputs before the
-    // first optimization boundary; later rewrites require their precise map.
+    // first optimization boundary. Later rewrites require their precise map
+    // for baking. A new assembly can separately prove synchronized outputs.
     internal sealed class BlendShapeProvenance
     {
         internal sealed class Rule : IEquatable<Rule>
@@ -19,6 +20,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             internal readonly HashSet<ScopeSettings> Scopes;
             private readonly HashSet<Transform> origins;
             internal readonly bool AuthoredProtected;
+            internal readonly bool RegroupOnly;
             internal bool AllowInitialChanges { get; private set; }
             internal NumericalOptimization AllowedNumericalDifferences { get; private set; }
             internal bool AllowsNumericalDifferences(NumericalOptimization feature) => capturedNumericalPermission &&
@@ -46,6 +48,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 Scopes = new HashSet<ScopeSettings>(a.Scopes); Scopes.UnionWith(b.Scopes);
                 origins = new HashSet<Transform>(a.origins); origins.UnionWith(b.origins);
                 AuthoredProtected = a.AuthoredProtected || b.AuthoredProtected;
+                RegroupOnly = a.RegroupOnly || b.RegroupOnly;
                 capturedInitialPermission = a.capturedInitialPermission && b.capturedInitialPermission;
                 AllowInitialChanges = capturedInitialPermission && a.AllowInitialChanges && b.AllowInitialChanges;
                 capturedNumericalPermission = a.capturedNumericalPermission && b.capturedNumericalPermission;
@@ -53,17 +56,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     ? a.AllowedNumericalDifferences & b.AllowedNumericalDifferences : NumericalOptimization.None;
             }
 
-            private Rule(Rule source)
+            private Rule(Rule source, bool protect, bool regroupOnly)
             {
-                Scopes = new HashSet<ScopeSettings>(source.Scopes); origins = new HashSet<Transform>(source.origins);
-                AuthoredProtected = true;
+                Scopes = source.Scopes; origins = source.origins;
+                AuthoredProtected = source.AuthoredProtected || protect;
+                RegroupOnly = source.RegroupOnly || regroupOnly;
                 capturedInitialPermission = source.capturedInitialPermission;
                 AllowInitialChanges = source.AllowInitialChanges;
                 capturedNumericalPermission = source.capturedNumericalPermission;
                 AllowedNumericalDifferences = source.AllowedNumericalDifferences;
             }
 
-            internal Rule WithAuthoredProtection() => AuthoredProtected ? this : new Rule(this);
+            internal Rule WithAuthoredProtection() => AuthoredProtected ? this : new Rule(this, true, false);
+            internal Rule ForRegrouping() => new Rule(this, false, true);
 
             internal static Rule Intersect(Rule a, Rule b) => a == null || b == null ? null : new Rule(a, b);
 
@@ -82,14 +87,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 capturedNumericalPermission = true;
             }
 
-            public bool Equals(Rule other) => other != null && AuthoredProtected == other.AuthoredProtected &&
+            public bool Equals(Rule other) => other != null && AuthoredProtected == other.AuthoredProtected && RegroupOnly == other.RegroupOnly &&
                 AllowInitialChanges == other.AllowInitialChanges && capturedInitialPermission == other.capturedInitialPermission &&
                 AllowedNumericalDifferences == other.AllowedNumericalDifferences && capturedNumericalPermission == other.capturedNumericalPermission &&
                 Scopes.SetEquals(other.Scopes) && (capturedInitialPermission && capturedNumericalPermission || origins.SetEquals(other.origins));
             public override bool Equals(object other) => other is Rule rule && Equals(rule);
             public override int GetHashCode()
             {
-                int hash = (AuthoredProtected ? 1 : 0) | (AllowInitialChanges ? 4 : 0) |
+                int hash = (AuthoredProtected ? 1 : 0) | (RegroupOnly ? 2 : 0) | (AllowInitialChanges ? 4 : 0) |
                     (capturedInitialPermission ? 8 : 0) | ((int)AllowedNumericalDifferences << 8) | (capturedNumericalPermission ? 32 : 0);
                 foreach (var scope in Scopes) hash ^= RuntimeHelpers.GetHashCode(scope);
                 if (!capturedInitialPermission || !capturedNumericalPermission) foreach (var origin in origins) hash ^= RuntimeHelpers.GetHashCode(origin);
@@ -102,14 +107,15 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             internal Mesh Mesh;
             internal string Signature;
             internal Dictionary<string, Rule> Shapes;
-            internal BlendShapeOptimizationExclude ExportedMarker;
-            internal readonly HashSet<string> ExportedProtections = new(StringComparer.Ordinal);
             internal int ValidatedBoundary;
             internal bool Unknown;
             internal bool NeedsSignature;
         }
 
         private readonly Dictionary<SkinnedMeshRenderer, Entry> entries = new();
+        // Renderer components may disappear while a marker we wrote remains
+        // on the GameObject. Keep ownership tied to the actual marker instance.
+        private readonly ConditionalWeakTable<BlendShapeOptimizationExclude, HashSet<string>> exports = new();
         // An audited rewrite can remove a restricted source shape before a
         // later external pass copies an older mesh. Current entries describe
         // surviving outputs; they must not erase capture-time input policy.
@@ -258,7 +264,6 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     shapes[name] = same && entry.Shapes.TryGetValue(name, out var rule) ? Rule.Intersect(rule, possibleInputs) : null;
                 }
                 var replacement = CreateEntry(output, shapes, reuseSignature: true);
-                CopyExportSnapshot(entry, replacement);
                 entries[renderer] = replacement;
             }
             // A generator can add its first renderer after Resolving. No old
@@ -269,16 +274,23 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         TryAuthorizeWholeAvatar(renderer, renderer.sharedMesh, out _);
         }
 
+        internal void ObserveExclusions()
+        {
+            if (wholeAvatarRule != null && !authoredExclusions) authoredExclusions = HasAuthoredExclusions();
+        }
+
         private bool HasAuthoredExclusions()
         {
             if (avatarRoot == null) return true;
             foreach (var marker in avatarRoot.GetComponentsInChildren<BlendShapeOptimizationExclude>(true))
             {
                 if (!marker.enabled || ALTOPlugin.IsEditorOnly(marker.transform)) continue;
-                var renderer = marker.GetComponent<SkinnedMeshRenderer>();
-                var exported = renderer != null && entries.TryGetValue(renderer, out var entry) &&
-                    ReferenceEquals(entry.ExportedMarker, marker) ? entry.ExportedProtections : null;
-                if (marker.BlendShapes == null || marker.BlendShapes.Any(n => exported == null || !exported.Contains(n))) return true;
+                exports.TryGetValue(marker, out var exported);
+                if (marker.BlendShapes == null || marker.BlendShapes.Any(n => exported == null || !exported.Contains(n)))
+                {
+                    mappingDiagnostics.Add("BlendShape exclusions on '" + marker.name + "' require a complete source map.");
+                    return true;
+                }
             }
             return false;
         }
@@ -298,7 +310,6 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 _ => wholeAvatarRule, StringComparer.Ordinal);
             replacement = CreateEntry(mesh, shapes, reuseSignature: true);
             if (replacement.Unknown) { replacement = null; return false; }
-            if (entries.TryGetValue(renderer, out var previous)) CopyExportSnapshot(previous, replacement);
             entries[renderer] = replacement;
             mappingDiagnostics.Add("BlendShapes on '" + renderer.name +
                 "': generated mesh permissions use the explicit whole-avatar scope intersection; current runtime interfaces remain protected.");
@@ -386,9 +397,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             var marker = renderer.GetComponent<BlendShapeOptimizationExclude>();
             if (marker == null || !marker.enabled) return Array.Empty<string>();
             entries.TryGetValue(renderer, out var entry);
-            bool ownedMarker = entry != null && ReferenceEquals(entry.ExportedMarker, marker);
+            exports.TryGetValue(marker, out var exported);
             var names = (marker.BlendShapes ?? new List<string>()).Where(n => n != null &&
-                (!ownedMarker || !entry.ExportedProtections.Contains(n))).ToArray();
+                (exported == null || !exported.Contains(n))).ToArray();
             // Generators may add explicit markers after Resolving. Capture them
             // before exporting runtime-interface protections into the same marker;
             // otherwise a later pass could mistake the authored names for ours.
@@ -405,19 +416,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization
 
         internal void ExportProtections(SkinnedMeshRenderer renderer, BlendShapeOptimizationExclude writtenMarker)
         {
-            if (writtenMarker == null || !entries.TryGetValue(renderer, out var entry)) return;
+            if (writtenMarker == null || !entries.ContainsKey(renderer)) return;
             // Ownership belongs to this component and the names actually written.
             // A replacement marker, or a new name added later, is authored even
             // when it matches an interface that a previous marker once protected.
-            entry.ExportedMarker = writtenMarker;
-            entry.ExportedProtections.Clear();
-            entry.ExportedProtections.UnionWith(writtenMarker.BlendShapes);
-        }
-
-        private static void CopyExportSnapshot(Entry source, Entry destination)
-        {
-            destination.ExportedMarker = source.ExportedMarker;
-            destination.ExportedProtections.UnionWith(source.ExportedProtections);
+            exports.Remove(writtenMarker);
+            exports.Add(writtenMarker, new HashSet<string>(writtenMarker.BlendShapes, StringComparer.Ordinal));
         }
 
         // Call before assignment, or provide the exact previous mesh afterwards.
@@ -434,38 +438,55 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 shapes[name] = known && old.Shapes.TryGetValue(name, out var rule) ? rule : null;
             }
             var entry = CreateEntry(output, shapes);
-            if (old != null) CopyExportSnapshot(old, entry);
             entries[renderer] = entry;
         }
 
+        // Only our own assembly proves where each CURRENT channel was moved.
+        // If a previous writer broke lineage, no destination-specific setting
+        // can be inherited. A whole-avatar intersection can still authorize
+        // comparing complete output signals without baking any unknown input.
+        private Rule AssemblyPermission()
+        {
+            if (!earlyLocked || wholeAvatarRule == null || !wholeAvatarRule.MergeProportional) return null;
+            ObserveExclusions();
+            return authoredExclusions ? null : wholeAvatarRule.ForRegrouping();
+        }
+
         // Must run while every source still has its previous mesh and before
-        // source renderers are destroyed. Missing or unknown input names retain
-        // the entire combined output shape, regardless of destination scope.
+        // source renderers are destroyed. Missing input names stay protected.
         internal void RecordMerge(SkinnedMeshRenderer destination, Mesh output,
             IReadOnlyDictionary<SkinnedMeshRenderer, Dictionary<string, string>> mappings)
         {
             if (!Captured || destination == null || output == null) return;
             var shapes = new Dictionary<string, Rule>(StringComparer.Ordinal);
+            var regroup = mappings.Count > 1 ? AssemblyPermission() : null;
+            int regrouped = 0;
             foreach (var input in mappings)
             {
                 bool known = TryGet(input.Key, out var original);
+                var source = input.Key.sharedMesh;
                 foreach (var mapping in input.Value)
                 {
                     Rule rule = null;
                     if (known) original.TryGetValue(mapping.Key, out rule);
+                    else if (regroup != null && source != null && source.isReadable &&
+                        input.Key.transform.IsChildOf(avatarRoot) && source.GetBlendShapeIndex(mapping.Key) >= 0)
+                    {
+                        rule = regroup;
+                        regrouped++;
+                    }
                     shapes[mapping.Value] = shapes.TryGetValue(mapping.Value, out var previous) ? Rule.Intersect(previous, rule) : rule;
                 }
             }
+            if (regrouped > 0)
+                mappingDiagnostics.Add("Checking " + regrouped + " assembled BlendShape inputs on '" + destination.name +
+                    "' for matching animation across all clips. Original input permissions remain unknown.");
             for (int i = 0; i < output.blendShapeCount; i++)
             {
                 string name = output.GetBlendShapeName(i);
                 if (!shapes.ContainsKey(name)) shapes.Add(name, null);
             }
             var entry = CreateEntry(output, shapes);
-            // Merging does not rewrite the surviving marker component. Its
-            // ownership snapshot stays exact; authored source rules were mapped
-            // above, and runtime interfaces are checked on the resulting mesh.
-            if (entries.TryGetValue(destination, out var oldDestination)) CopyExportSnapshot(oldDestination, entry);
             foreach (var source in mappings.Keys) entries.Remove(source);
             entries[destination] = entry;
         }
@@ -486,7 +507,6 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 else shapes[name] = old.Shapes.TryGetValue(name, out var rule) ? rule : null;
             }
             var entry = CreateEntry(output, shapes);
-            CopyExportSnapshot(old, entry);
             entries[plan.Renderer] = entry;
         }
 

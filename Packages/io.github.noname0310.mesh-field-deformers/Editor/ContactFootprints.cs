@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Burst;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
@@ -6,6 +7,7 @@ namespace Noname.AvatarTools.Editor
     // Broad phase for the extra dependencies introduced by lining layers.
     // The base is shared globally, but pressure on it acts within a local patch.
     // A permanently present garment can transmit pressure between two switches.
+    [BurstCompile]
     internal sealed class ContactFootprints
     {
         private readonly List<(int bit, Bounds region)> regions = new();
@@ -71,7 +73,81 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        internal static void AddLayerEdges(int[] flags, int[] neighbors, int[] layers, int[] gates,
+        // Every row belongs to one face. Several intersections can produce
+        // dozens of rows but the switch footprint only needs its three vertices.
+        [BurstCompile]
+        private static unsafe void Mark(ContactPlane* rows, int count, int bit, int* seeds)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var p = ref rows[i];
+                seeds[p.A] |= bit;
+                seeds[p.B] |= bit;
+                seeds[p.C] |= bit;
+            }
+        }
+
+        internal static unsafe void AddPressureEdges(int[] flags, int[] neighbors, ContactSurface[] surfaces,
+                                                     GarmentFit[] shells, SurfaceContact[][] contacts,
+                                                     ContactDeformation[] profiles)
+        {
+            float reach = .0001f;
+            foreach (var profile in profiles)
+                reach = Mathf.Max(reach, profile.InfluenceMm * .001f);
+            var seeds = new List<int>();
+            for (int k = 0; k < surfaces.Length; k++)
+            {
+                var graph = surfaces[k].G;
+                var direct = new int[graph.Count];
+                var touched = new int[graph.Count];
+                fixed (int* marks = direct)
+                for (int j = 0; j < shells.Length; j++)
+                {
+                    if (shells[j].Group == 0)
+                        continue;
+                    var rows = contacts[k][j].Planes;
+                    fixed (ContactPlane* p = rows)
+                        Mark(p, rows.Length, shells[j].Group, marks);
+                }
+
+                for (int i = 0; i < flags.Length; i++)
+                {
+                    seeds.Clear();
+                    for (int v = 0; v < direct.Length; v++)
+                        if ((direct[v] & flags[i]) != 0)
+                            seeds.Add(v);
+                    if (seeds.Count == 0)
+                        continue;
+                    var dist = graph.Distances(seeds, reach, out _);
+                    int linked = 0;
+                    for (int v = 0; v < touched.Length; v++)
+                    {
+                        if (float.IsInfinity(dist[v]))
+                            continue;
+                        linked |= touched[v];
+                        touched[v] |= flags[i];
+                    }
+                    neighbors[i] |= linked;
+                    for (int j = 0; j < i; j++)
+                        if ((linked & flags[j]) != 0)
+                            neighbors[j] |= flags[i];
+                }
+            }
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void Enclose(ref Bounds region, Vector3* positions, ContactPlane* rows, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly var row = ref rows[i];
+                region.Encapsulate(positions[row.A]);
+                region.Encapsulate(positions[row.B]);
+                region.Encapsulate(positions[row.C]);
+            }
+        }
+
+        internal static unsafe void AddLayerEdges(int[] flags, int[] neighbors, int[] layers, int[] gates,
                                             ContactSurface[] surfaces, GarmentFit[] shells,
                                             SurfaceContact[][] contacts, ContactDeformation[] profiles,
                                             ContactDeformation settings)
@@ -115,13 +191,10 @@ namespace Noname.AvatarTools.Editor
                 // A large triangle can carry contact far from the hit point.
                 for (int i = 0; i < surfaces.Length; i++)
                 {
-                    var p = surfaces[i].G.P;
-                    foreach (var row in contacts[i][j].Planes)
-                    {
-                        region.Encapsulate(p[row.A]);
-                        region.Encapsulate(p[row.B]);
-                        region.Encapsulate(p[row.C]);
-                    }
+                    var rows = contacts[i][j].Planes;
+                    fixed (Vector3* p = surfaces[i].G.P)
+                    fixed (ContactPlane* constraints = rows)
+                        Enclose(ref region, p, constraints, rows.Length);
                 }
                 region.Expand(expand);
                 map.Add(shell.Group, region);

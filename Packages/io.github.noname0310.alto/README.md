@@ -1720,6 +1720,14 @@ identical weight curves. ALTO adds their full deformation at weight 100 and
 sets the combined default to zero. This works for corrective animation from
 other build tools as well as hand-authored clips.
 
+After assembling meshes, ALTO can compare the complete animation of the new
+channels even if a previous mesh change lost the original shape mapping.
+This requires avatar-wide permission to merge and no unresolved exclusion.
+It does not grant permission to bake or discard unknown inputs. If a native
+component reads the vertices or strict precision is enabled, these merges
+also require identical keys, disjoint affected vertices and the same
+per-vertex order of position, normal and tangent contributions.
+
 ALTO checks which clips bind each shape, how Write Defaults applies across
 layers and whether the normalized curves stay within 0–100 between keys.
 Merged curves keep their timing, tangents and interpolation. ALTO keeps

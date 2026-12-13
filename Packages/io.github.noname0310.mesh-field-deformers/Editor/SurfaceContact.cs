@@ -26,7 +26,16 @@ namespace Noname.AvatarTools.Editor
             Lift = lift;
         }
 
-        internal float Residual(float[] u) => Coeff.x * u[A] + Coeff.y * u[B] + Coeff.z * u[C] - Limit;
+        // Unity's editor Mono evaluates the original dot-minus-limit expression
+        // with wide intermediates. Match its single rounding point in Burst.
+        // Rounding the dot first can change which side of a bound is active.
+        private float Residual(float a, float b, float c) =>
+            (float)((double)Coeff.x * a + (double)Coeff.y * b + (double)Coeff.z * c - Limit);
+
+        internal float Residual(float[] u) => Residual(u[A], u[B], u[C]);
+        internal unsafe float Residual(float* u) => Residual(u[A], u[B], u[C]);
+        internal unsafe float Project(float* u) =>
+            (float)((double)Coeff.x * u[A] + (double)Coeff.y * u[B] + (double)Coeff.z * u[C]);
     }
 
     [BurstCompile]
@@ -39,6 +48,26 @@ namespace Noname.AvatarTools.Editor
 
         internal int ReusedFaces, ReusedPlanes;
 
+        // Both triangles contribute to a contact. Keep the second set of
+        // barycentric coordinates only for explicitly requested repairs.
+        internal struct Crossing
+        {
+            internal ContactPlane Lower, Upper;
+        }
+
+        private Crossing[] crossings;
+
+        internal static Crossing[] InitialCrossings(ContactSurface lower, ContactSurface upper, float gap, float reach)
+        {
+            if (!lower.G.HasSurface || !upper.G.HasSurface)
+                return Array.Empty<Crossing>();
+            var result = new SurfaceContact();
+            var shell = new GarmentFit(upper);
+            shell.Field.WithQuery(query => result.Collect(lower, shell, null, false, query, lower.G.P, gap, reach,
+                                                         upperWeld: upper.G.Rep));
+            return result.crossings;
+        }
+
         internal static SurfaceContact Find(ContactSurface body, GarmentFit shell, ContactDeformation c, bool refine,
                                             ContactProjection reference = null)
         {
@@ -49,32 +78,46 @@ namespace Noname.AvatarTools.Editor
             return result;
         }
 
-        // The same projected intersection test also resolves edge crossings
-        // between moving layers. Gather only violations on the current geometry.
-        internal static ContactPlane[] Violations(ContactSurface lower, Vector3[] current, GarmentFit upper,
-                                                  float gap, float reach)
+        // One side is stationary throughout a settle or release loop. Each face
+        // depends only on its three welded corners, the frozen surface and the
+        // immutable query parameters. Reuse empty intervals as well as hits.
+        internal sealed class Recheck
         {
-            var result = new SurfaceContact();
-            upper.Field?.WithQuery(query => result.Collect(lower, upper, null, false, query, current, gap, reach));
-            return result.Planes;
-        }
+            private readonly ContactProjection projection;
+            private readonly float gap, reach;
+            private readonly Vector3[] pull;
+            private Vector3[] initial;
 
-        // Clip the solved inner surface against the moving garment face.
-        // Use the garment's inward axis, including either side of trim or lace.
-        // The resulting rows can only shorten a pull toward the interior.
-        internal static ContactPlane[] PullViolations(ContactSurface garment, Vector3[] current, GarmentFit lining,
-                                                       float gap, float reach, Vector3[] pull)
-        {
-            var result = new SurfaceContact();
-            lining.Field?.WithQuery(query => result.Collect(garment, lining, null, false, query, current, gap, reach, pull));
-            return result.Planes;
+            internal Recheck(ContactSurface moving, GarmentFit stationary, float gap, float reach,
+                             Vector3[] pull = null)
+            {
+                projection = new ContactProjection(moving, stationary, null, false);
+                this.gap = gap;
+                this.reach = reach;
+                this.pull = pull;
+            }
+
+            // The caller retains the first position buffer and writes subsequent
+            // passes to scratch storage. A single snapshot serves all opponents.
+            internal ContactPlane[] Sample(Vector3[] positions)
+            {
+                var field = projection.Shell.Field;
+                if (field == null)
+                    return Array.Empty<ContactPlane>();
+                var result = new SurfaceContact();
+                initial ??= positions;
+                field.WithQuery(query => result.Collect(projection.Body, projection.Shell, null, false, query,
+                                                       positions, gap, reach, pull, projection, initial: initial));
+                return result.Planes;
+            }
         }
 
         // Pin one validated snapshot for the entire synchronous parallel query.
         // Each range has a private append buffer or disjoint entries in the depth map.
         private unsafe void Collect(ContactSurface body, GarmentFit shell, ContactDeformation c, bool refine,
                                     SurfaceNormalField.Query query, Vector3[] current, float gap = 0, float reach = 0,
-                                    Vector3[] pull = null, ContactProjection reference = null)
+                                    Vector3[] pull = null, ContactProjection reference = null, int[] upperWeld = null,
+                                    Vector3[] initial = null)
         {
             var g = body.G;
             int size = g.ContactTriangles.Length / 3;
@@ -85,13 +128,15 @@ namespace Noname.AvatarTools.Editor
             byte[] changed = null;
             SurfaceNormalField.Box affected = default;
             bool replay = !record && reference != null &&
-                          reference.Match(body, shell, c, refine, out changed, out affected);
+                          (initial != null || reference.Match(body, shell, c, refine, out changed, out affected));
             var depth = refine ? record ? reference.Depth : new float[size] : null;
             var ranges = new ScanRange[SurfaceWork.Count(size)];
             try
             {
                 fixed (int* indices = g.ContactTriangles, weld = g.Rep, outside = shell.Faces)
+                fixed (int* otherWeld = upperWeld)
                 fixed (byte* dirty = changed)
+                fixed (Vector3* first = initial)
                 fixed (int* offsets = reference?.Offsets)
                 fixed (ContactPlane* prior = reference?.Rows)
                 fixed (float* originalDepth = reference?.Depth)
@@ -112,6 +157,7 @@ namespace Noname.AvatarTools.Editor
                         if (replay)
                         {
                             ranges[i].dirty = dirty;
+                            ranges[i].initial = first;
                             ranges[i].affected = affected;
                             ranges[i].priorDepth = originalDepth;
                             ranges[i].prior = prior;
@@ -121,7 +167,12 @@ namespace Noname.AvatarTools.Editor
                             ranges[i].ConfigureLayer(gap, reach, pull != null);
                         else
                             ranges[i].Configure(c, shell.Weight);
-                        if (!refine)
+                        if (upperWeld != null)
+                        {
+                            ranges[i].upperRep = otherWeld;
+                            ranges[i].crossings = new UnsafeList<Crossing>(64, Allocator.Persistent);
+                        }
+                        else if (!refine)
                             ranges[i].planes = new UnsafeList<ContactPlane>(Math.Max(64, size / ranges.Length),
                                                                             Allocator.Persistent);
                     }
@@ -140,6 +191,21 @@ namespace Noname.AvatarTools.Editor
                     for (int i = 0; i < size; i++)
                         if (depth[i] > 0)
                             Depth.Add(i, depth[i]);
+                    return;
+                }
+                if (upperWeld != null)
+                {
+                    int length = 0;
+                    foreach (var range in ranges)
+                        length = checked(length + range.crossings.Length);
+                    crossings = new Crossing[length];
+                    int index = 0;
+                    foreach (var range in ranges)
+                    {
+                        int count = range.crossings.Length;
+                        new ReadOnlySpan<Crossing>(range.crossings.Ptr, count).CopyTo(crossings.AsSpan(index));
+                        index += count;
+                    }
                     return;
                 }
                 // Preserve the serial order even with a varying worker count. The
@@ -162,8 +228,12 @@ namespace Noname.AvatarTools.Editor
             finally
             {
                 for (int i = 0; i < ranges.Length; i++)
+                {
                     if (ranges[i].planes.IsCreated)
                         ranges[i].planes.Dispose();
+                    if (ranges[i].crossings.IsCreated)
+                        ranges[i].crossings.Dispose();
+                }
             }
         }
 
@@ -174,6 +244,8 @@ namespace Noname.AvatarTools.Editor
         {
             internal SurfaceNormalField.Query query;
             internal UnsafeList<ContactPlane> planes;
+            internal UnsafeList<Crossing> crossings;
+            internal int* upperRep;
             internal ContactPlane* prior;
             internal float* priorDepth;
             internal int* counts, offsets;
@@ -181,7 +253,7 @@ namespace Noname.AvatarTools.Editor
             internal SurfaceNormalField.Box affected;
             internal int reusedFaces, reusedPlanes;
             internal int* faces, rep, outer;
-            internal Vector3* positions, normals, direction, fitted, outwardDirection, delta;
+            internal Vector3* positions, normals, direction, fitted, outwardDirection, delta, initial;
             internal float* pressure, softness, innerPressure, pin, depths;
             private int resolve;
             private float clearance, reach, recovery, capture, expansion, garmentWeight;
@@ -210,6 +282,20 @@ namespace Noname.AvatarTools.Editor
                 resolve = c.ResolvePenetration ? 1 : 0;
             }
 
+            private void Replay(int id)
+            {
+                if (depths != null)
+                    depths[id] = priorDepth[id];
+                else
+                {
+                    int first = offsets[id], count = offsets[id + 1] - first;
+                    if (count != 0)
+                        planes.AddRange(prior + first, count);
+                    reusedPlanes += count;
+                }
+                reusedFaces++;
+            }
+
             internal void Scan(int start, int end)
             {
                 var root = query.Extent;
@@ -222,6 +308,17 @@ namespace Noname.AvatarTools.Editor
                     a = rep[faces[face]];
                     b = rep[faces[face + 1]];
                     k = rep[faces[face + 2]];
+                    if (initial != null && positions[a].Equals(initial[a]) && positions[b].Equals(initial[b]) &&
+                        positions[k].Equals(initial[k]))
+                    {
+                        Replay(face / 3);
+                        continue;
+                    }
+                    // A zero pull cannot have a positive inward component
+                    // anywhere on this triangle, even at an edge crossing.
+                    if (resolve == 3 && delta[a].Equals(Vector3.zero) && delta[b].Equals(Vector3.zero) &&
+                        delta[k].Equals(Vector3.zero))
+                        continue;
                     Vector3 p = positions[a], x = positions[b] - p, y = positions[k] - p;
                     var faceBox = new SurfaceNormalField.Box(p, positions[b], positions[k]);
                     if (!faceBox.Intersects(area))
@@ -249,17 +346,7 @@ namespace Noname.AvatarTools.Editor
                     if (dirty != null && dirty[faces[face]] == 0 && dirty[faces[face + 1]] == 0 &&
                         dirty[faces[face + 2]] == 0 && !affected.Intersects(bounds))
                     {
-                        int id = face / 3;
-                        if (depths != null)
-                            depths[id] = priorDepth[id];
-                        else
-                        {
-                            int first = offsets[id], count = offsets[id + 1] - first;
-                            if (count != 0)
-                                planes.AddRange(prior + first, count);
-                            reusedPlanes += count;
-                        }
-                        reusedFaces++;
+                        Replay(face / 3);
                         continue;
                     }
                     int node = 0, item = 0, stop = 0;
@@ -349,13 +436,33 @@ namespace Noname.AvatarTools.Editor
                 float limit = p.z - clearance;
                 if (resolve >= 2)
                 {
+                    if (upperRep != null)
+                    {
+                        // A positive gap smaller than the requested clearance
+                        // is not an initial intersection. Include edge hits,
+                        // even when neither face contains an opposing vertex.
+                        if (p.z >= -1e-6f)
+                            return;
+                        int i = upperRep[outer[layer]], j = upperRep[outer[layer + 1]], l = upperRep[outer[layer + 2]];
+                        var coeff = new Vector3(Vector3.Dot(normal, outwardDirection[i]) * blend.x,
+                                                Vector3.Dot(normal, outwardDirection[j]) * blend.y,
+                                                Vector3.Dot(normal, outwardDirection[l]) * blend.z);
+                        if (Mathf.Min(coeff.x, Mathf.Min(coeff.y, coeff.z)) < -1e-5f)
+                            return;
+                        crossings.Add(new Crossing
+                        {
+                            Lower = new ContactPlane(a, b, k, Vector3.Scale(cosines, bary), limit, 0),
+                            Upper = new ContactPlane(i, j, l, Vector3.Max(coeff, Vector3.zero), 0, 0)
+                        });
+                        return;
+                    }
                     // A narrow positive gap or a face moving away from the
                     // lining is not a reason to relax the garment fit.
                     if (resolve == 3 && (p.z >= -1e-6f ||
                         Vector3.Dot(normal, delta[a] * bary.x + delta[b] * bary.y + delta[k] * bary.z) <= 1e-6f))
                         return;
                     if (limit < -1e-6f)
-                        planes.Add(new ContactPlane(a, b, k, Vector3.Scale(cosines, bary), limit, 0));
+                        Append(limit, bary, 0);
                     return;
                 }
                 float lift = 0;
@@ -399,6 +506,11 @@ namespace Noname.AvatarTools.Editor
                     }
                     return;
                 }
+                Append(limit, bary, lift);
+            }
+
+            private void Append(float limit, Vector3 bary, float lift)
+            {
                 planes.Add(new ContactPlane(a, b, k, Vector3.Scale(cosines, bary), limit, lift));
                 if (counts != null)
                     counts[1 + face / 3]++;

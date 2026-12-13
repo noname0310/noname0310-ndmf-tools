@@ -20,6 +20,14 @@ namespace Noname.AvatarTools.Editor
 
         internal bool SameTraversal(SurfaceNormalField other) => other != null && traversal == other.traversal;
 
+        // A refit retains the original partition, which can differ for identical
+        // positions reached from different poses. Row order matters to the solve.
+        internal void AppendTraversal(ref Hash128 hash)
+        {
+            hash.Append(triangles.Length);
+            hash.Append(triangles);
+        }
+
         // Bounds.SqrDistance invokes native code. Keep the traversal entirely in managed
         // memory so the same immutable tree can serve parallel closest-point queries.
         internal readonly struct Box
@@ -111,20 +119,29 @@ namespace Noname.AvatarTools.Editor
                 nodeCount = Build(faces, tree, count);
         }
 
-        private SurfaceNormalField(SurfaceNormalField previous, Vector3[] positions, Vector3[] normals)
+        private unsafe SurfaceNormalField(SurfaceNormalField previous, Vector3[] positions, Vector3[] normals)
         {
             traversal = previous.traversal;
             this.positions = positions;
             this.normals = normals;
             triangles = (Triangle[])previous.triangles.Clone();
-            for (int i = 0; i < triangles.Length; i++)
+            nodeCount = previous.nodeCount;
+            nodes = new Node[nodeCount];
+            Array.Copy(previous.nodes, nodes, nodeCount);
+            fixed (Triangle* faces = triangles)
+            fixed (Vector3* points = positions)
+            fixed (Node* tree = nodes)
+                RefitBounds(faces, triangles.Length, tree, nodeCount, points);
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void RefitBounds(Triangle* triangles, int count, Node* nodes, int nodeCount, Vector3* positions)
+        {
+            for (int i = 0; i < count; i++)
             {
                 var t = triangles[i];
                 triangles[i].Bounds = new Box(positions[t.A], positions[t.B], positions[t.C]);
             }
-            nodeCount = previous.nodeCount;
-            nodes = new Node[nodeCount];
-            Array.Copy(previous.nodes, nodes, nodeCount);
             for (int i = nodeCount - 1; i >= 0; i--)
             {
                 var n = nodes[i];
@@ -144,18 +161,34 @@ namespace Noname.AvatarTools.Editor
         }
 
         // Use only for a sequence of samples with the same index buffer.
-        internal SurfaceNormalField Refit(Vector3[] p, Vector3[] n, int[] indices)
+        internal unsafe SurfaceNormalField Refit(Vector3[] p, Vector3[] n, int[] indices)
         {
             if (triangles.Length != indices.Length / 3 || positions.Length != p.Length)
                 return new SurfaceNormalField(p, n, indices);
-            foreach (var face in triangles)
+            fixed (Triangle* faces = triangles)
+            fixed (Vector3* points = p)
+            fixed (int* source = indices)
+                if (!CanRefit(faces, triangles.Length, points, source))
+                    return new SurfaceNormalField(p, n, indices);
+            return new SurfaceNormalField(this, p, n);
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe bool CanRefit(Triangle* faces, int count, Vector3* p, int* indices)
+        {
+            for (int i = 0; i < count; i++)
             {
+                var face = faces[i];
+                // Triangle IDs still refer to the source before collapsed
+                // faces were filtered. A replacement index buffer may be shorter.
+                if ((uint)face.Id >= (uint)count)
+                    return false;
                 int f = face.Id * 3;
                 if (indices[f] != face.A || indices[f + 1] != face.B || indices[f + 2] != face.C ||
                     !(Vector3.Cross(p[face.B] - p[face.A], p[face.C] - p[face.A]).sqrMagnitude >= 1e-20f))
-                    return new SurfaceNormalField(p, n, indices);
+                    return false;
             }
-            return new SurfaceNormalField(this, p, n);
+            return true;
         }
 
         internal bool Sample(Vector3 point, float maxDistance, out Vector3 normal, out float distance)

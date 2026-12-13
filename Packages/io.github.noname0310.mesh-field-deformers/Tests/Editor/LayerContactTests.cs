@@ -16,6 +16,87 @@ namespace Noname.AvatarTools.Tests
             return layer;
         }
 
+        [TestCase(false, .001f, 0f)]
+        [TestCase(true, .001f, .0015f)]
+        [TestCase(true, -.0001f, 0f)]
+        public void InitialPenetrationUsesTheSelectedFaceAndOriginalOrder(bool fix, float start, float expected)
+        {
+            // No upper vertex falls near the lower triangle. Vertex-only
+            // attachments cannot separate the pinned lower surface here.
+            var lower = Clothing(start);
+            var selected = Body();
+            var peer = Body();
+            var c = Contact(lower, Clothing(.008f));
+            var layer = Interleave(c, .5f, selected, peer);
+            Assert.IsFalse(layer.FixesInitialPenetration(selected));
+            if (fix)
+                layer.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = selected, FixInitialPenetration = true });
+            c.Masks.Add(new ContactRegion { Renderer = lower, Control = ContactControl.Pin,
+                                           Center = root.transform, Size = Vector3.one });
+            Solve(c);
+            Assert.AreEqual(start, Bake(lower)[0].z, 1e-6f);
+            Assert.AreEqual(0, Bake(peer)[0].z, 1e-6f);
+            var p = Bake(selected);
+            Assert.That((p[0].z + p[1].z + 2 * p[2].z) * .25f, Is.EqualTo(expected).Within(.00004f));
+        }
+
+        [TestCase("Pin")] [TestCase("Travel")] [TestCase("Garment")] [TestCase("MissingLayer")]
+        public void InitialPenetrationHonorsLimitsAndLayerIdentity(string limit)
+        {
+            var low = Clothing(.001f);
+            var high = Body();
+            var c = Contact(low, Clothing(limit == "Garment" ? .0008f : .008f));
+            if (limit == "MissingLayer")
+            {
+                var absent = Clothing(.001f);
+                absent.enabled = false;
+                Interleave(c, .5f, absent);
+            }
+            var layer = Interleave(c, .5f, high);
+            layer.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = high, FixInitialPenetration = true });
+            if (limit == "Travel")
+                c.MaximumBulgeMm = .3f;
+            if (limit == "Pin")
+                c.Masks.Add(new ContactRegion { Renderer = high, Control = ContactControl.Pin,
+                                               Center = root.transform, Size = Vector3.one * 100 });
+            Solve(c);
+            float peak = Bake(high).Max(p => p.z);
+            if (limit == "Pin" || limit == "MissingLayer")
+                Assert.AreEqual(0, peak, 1e-6f);
+            else
+                Assert.That(peak, Is.InRange(.00029f, .00031f));
+        }
+
+        [Test]
+        public void InitialPenetrationRespectsRendererOverridesAcrossEditsAndGrouping()
+        {
+            var inner = Clothing();
+            var original = Clothing();
+            var other = Clothing();
+            var a = Contact(inner, Clothing());
+            var b = Contact(inner, Clothing());
+            var first = Interleave(a, .5f, original, other);
+            Interleave(b, .5f, original, other);
+            var serialized = new UnityEditor.SerializedObject(a);
+            var row = serialized.FindProperty(nameof(a.AdditionalLayers)).GetArrayElementAtIndex(0);
+            var settings = row.FindPropertyRelative(nameof(ContactLayer.MeshSettings));
+            var meshes = row.FindPropertyRelative(nameof(ContactLayer.Meshes));
+            LayerMeshControl.Set(settings, original, true, false, 1);
+            LayerMeshControl.Set(settings, other, false, true, .4f);
+            meshes.MoveArrayElement(0, 1);
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            first = a.AdditionalLayers[0];
+            Assert.IsTrue(first.FixesInitialPenetration(first.Meshes[1]));
+            Assert.IsFalse(first.FixesInitialPenetration(first.Meshes[0]));
+            Assert.AreEqual(.4f, first.AttachmentFor(other));
+            Assert.AreEqual(first.Attachment, first.AttachmentFor(original));
+            Assert.AreEqual(2, ContactGroup.Collect(new[] { a, b }).Count);
+            meshes.GetArrayElementAtIndex(1).objectReferenceValue = Clothing();
+            LayerMeshControl.Prune(settings, meshes);
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            Assert.AreEqual(other, a.AdditionalLayers[0].MeshSettings.Single().Renderer);
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void PreviewUsesVisibleProxiesWhileBuildOmitsEditorOnlyLayers(bool sync)
@@ -129,6 +210,30 @@ namespace Noname.AvatarTools.Tests
             Assert.AreSame(previous, untouched.sharedMesh);
             Assert.AreEqual(Bake(one)[0].z, Bake(two)[0].z, .00001f);
             Assert.GreaterOrEqual(Bake(one)[0].z - Bake(inner)[0].z, .00044f);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void IntermediateMeshesCanFollowTheSameBaseWithDifferentStrengths(bool overrideLoose)
+        {
+            var inner = Clothing(0);
+            var fixedLayer = Clothing(0);
+            var loose = Clothing(.001f);
+            var fitted = Clothing(.001f);
+            var c = Contact(inner, Clothing(.008f));
+            var layer = Interleave(c, .5f, fixedLayer, loose, fitted);
+            layer.Attachment = overrideLoose ? 1 : 0;
+            layer.MeshSettings.Add(new ContactLayerMeshSettings
+            {
+                Renderer = overrideLoose ? loose : fitted, OverrideAttachment = true,
+                Attachment = overrideLoose ? 0 : 1
+            });
+            c.Masks.Add(new ContactRegion { Renderer = fixedLayer, Control = ContactControl.Pin,
+                                           Center = root.transform, Size = Vector3.one });
+            Solve(c);
+            Assert.AreEqual(.001f, Bake(loose)[0].z, 1e-6f);
+            Assert.Less(Bake(fitted)[0].z, .0009f);
+            Assert.GreaterOrEqual(Bake(fitted)[0].z - Bake(inner)[0].z, .00049f);
         }
 
         [Test]

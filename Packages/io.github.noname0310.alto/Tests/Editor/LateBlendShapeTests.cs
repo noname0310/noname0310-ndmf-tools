@@ -481,6 +481,146 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(entries.Values.Single().AllReachableNodes().OfType<VirtualClip>().Single().GetFloatCurve(Binding("Shape")), Is.Not.Null);
         }
 
+        [TestCase("Allowed")] [TestCase("DefaultOn")] [TestCase("DifferentCurve")]
+        [TestCase("DetachedExport")] [TestCase("EditedExport")]
+        [TestCase("MissingWriter")] [TestCase("ExcludedClip")] [TestCase("Marker")]
+        [TestCase("LateMarker")] [TestCase("Strict")] [TestCase("PartialScope")] [TestCase("OptionOff")]
+        public void LateBlendShapes_AssemblyRechecksOnlyCompleteSharedOutputs(string scenario)
+        {
+            var pair = MergePair();
+            var parts = new[] { pair.First, pair.Second };
+            var settings = root.AddComponent<ALTOTraceAndOptimizeBlendShapes>();
+            settings.MergeProportionalBlendShapes = true;
+            if (scenario == "PartialScope") settings.ScopeRoot = pair.First.transform;
+            if (scenario == "OptionOff")
+                PolicyChild("Restricted").AddComponent<ALTOTraceAndOptimizeBlendShapes>().MergeProportionalBlendShapes = false;
+            if (scenario == "Marker")
+                PolicyChild("Other").AddComponent<BlendShapeOptimizationExclude>().BlendShapes.Add("Renamed");
+            var clip = Clip();
+            var alternate = Clip(); alternate.name = "Other";
+            if (scenario == "ExcludedClip") settings.ExcludedAnimations.Add(alternate);
+            foreach (var part in parts) Frame(part.sharedMesh, "Original", 100, Vector3.up);
+            SkinnedMeshRenderer unrelated = null;
+            if (scenario == "DetachedExport" || scenario == "EditedExport")
+            {
+                unrelated = PolicyChild("Third").AddComponent<SkinnedMeshRenderer>();
+                unrelated.sharedMesh = Track(Object.Instantiate(pair.First.sharedMesh));
+            }
+            var context = LateShapeContext(permitNumericalDifferences: scenario != "Strict");
+            var provenance = context.GetState<OptimizationState>().Provenance;
+            provenance.LockEarly();
+            if (unrelated != null)
+            {
+                var marker = unrelated.gameObject.AddComponent<BlendShapeOptimizationExclude>();
+                marker.BlendShapes.Add("Original");
+                provenance.ExportProtections(unrelated, marker);
+                Object.DestroyImmediate(unrelated);
+                if (scenario == "EditedExport") marker.BlendShapes.Add("Other");
+                provenance.ObserveExclusions();
+                Object.DestroyImmediate(marker);
+            }
+            if (scenario == "LateMarker")
+            {
+                var marker = PolicyChild("Other").AddComponent<BlendShapeOptimizationExclude>();
+                marker.BlendShapes.Add("Original"); provenance.ObserveExclusions(); Object.DestroyImmediate(marker);
+            }
+            foreach (var part in parts)
+            {
+                var updated = Track(Object.Instantiate(part.sharedMesh));
+                updated.ClearBlendShapes();
+                Frame(updated, "Renamed", 100, part == pair.First ? Vector3.forward : Vector3.left);
+                Frame(updated, "Unbound", 100, Vector3.up);
+                part.sharedMesh = updated;
+                part.SetBlendShapeWeight(0, scenario == "DefaultOn" ? 100 : 0);
+                part.SetBlendShapeWeight(1, 37);
+                var curve = AnimationCurve.Linear(0, 0, 1, scenario == "DifferentCurve" && part == pair.Second ? 80 : 100);
+                AnimationUtility.SetEditorCurve(clip, Binding("Renamed", part.name), curve);
+            }
+            if (scenario == "MissingWriter" || scenario == "ExcludedClip")
+                AnimationUtility.SetEditorCurve(alternate, Binding("Renamed", "First"), AnimationCurve.Constant(0, 1, 60));
+            var entries = LateShapeEntries(Controller(clip, alternate));
+            var controller = entries.Values.Single();
+            foreach (var component in root.GetComponentsInChildren<ALTOTraceAndOptimizeBlendShapes>(true))
+                Object.DestroyImmediate(component);
+            Assert.That(LateShapes(context, entries), Is.Zero, "External rewrites alone grant no permissions");
+            MeshOptimizationPass.Merge(MergeCandidates(parts, controller), "First", true, value => Track(value), shapeProvenance: provenance);
+            var allowed = scenario == "Allowed" || scenario == "DefaultOn" || scenario == "DetachedExport" || scenario == "Strict";
+            Assert.That(LateShapes(context, entries), Is.EqualTo(allowed ? 1 : 0));
+            Assert.That(pair.First.sharedMesh.blendShapeCount, Is.EqualTo(allowed ? 3 : 4));
+            Assert.That(LateShapes(context, entries), Is.Zero, "Unknown unbound inputs remain protected on later iterations");
+            if (!allowed) return;
+            var output = CommitAnimator(controller, root).animationClips.Single(c => c.name == clip.name);
+            Assert.That(AnimationUtility.GetCurveBindings(output).Length, Is.EqualTo(1));
+            foreach (float t in new[] { 0f, .4f, 1f })
+            {
+                output.SampleAnimation(root, t);
+                int index = pair.First.sharedMesh.GetBlendShapeIndex(AnimationUtility.GetCurveBindings(output)[0].propertyName.Substring(11));
+                Assert.That(pair.First.GetBlendShapeWeight(index), Is.EqualTo(t * 100).Within(.001f));
+                var delta = new Vector3[pair.First.sharedMesh.vertexCount];
+                pair.First.sharedMesh.GetBlendShapeFrameVertices(index, 0, delta, null, null);
+                Assert.That(delta.First(), Is.EqualTo(Vector3.forward));
+                Assert.That(delta.Last(), Is.EqualTo(Vector3.left));
+            }
+        }
+
+        [Test]
+        public void LateBlendShapes_AssemblyKeepsFirstSlotIndependentOfChannelNames()
+        {
+            var mesh = Mesh("Z", "Unrelated", "A");
+            var clip = Clip();
+            foreach (string name in new[] { "Z", "A" })
+                AnimationUtility.SetEditorCurve(clip, Binding(name), AnimationCurve.Linear(0, 0, 1, 100));
+            var plan = OptimizationPlan.Create(renderer, Usage(clip).usage, true, new HashSet<string>(), regroupOnly: true);
+            ExactShapeOrder.Resolve(plan);
+            var output = Track(MeshOptimization.Generate(plan, MeshOptimization.CreateRecipe(plan)));
+            Assert.That(output.blendShapeCount, Is.EqualTo(2));
+            Assert.That(output.GetBlendShapeIndex("Unrelated"), Is.EqualTo(1));
+            var frame = new ShapeDelta(3);
+            frame.Read(output, 0, 0);
+            Assert.That(frame.Vertices[0], Is.EqualTo(4 * Vector3.right));
+        }
+
+        [TestCase("Before")] [TestCase("After")] [TestCase("Cycle")]
+        [TestCase("Position")] [TestCase("Normal")] [TestCase("Tangent")] [TestCase("Keys")]
+        public void LateBlendShapes_NativeReadersKeepEveryVertexContributionInOrder(string scenario)
+        {
+            var mesh = Mesh();
+            var zero = Vector3.zero;
+            // Unity discards smaller isolated deltas during AddBlendShapeFrame.
+            var tiny = Vector3.right * 0.0001f;
+            mesh.AddBlendShapeFrame("A", 100, new[] { Vector3.right, zero, zero }, null, null);
+            mesh.AddBlendShapeFrame("Bridge", 100, new[] {
+                scenario == "Before" ? zero : Vector3.up,
+                scenario == "Before" || scenario == "Cycle" ? Vector3.up : zero, zero }, null, null);
+            mesh.AddBlendShapeFrame("B", 100, new[] { scenario == "Position" ? tiny : zero, Vector3.forward, zero },
+                new[] { scenario == "Normal" ? tiny : zero, Vector3.left, zero },
+                new[] { scenario == "Tangent" ? tiny : zero, Vector3.back, zero });
+            var stored = new ShapeDelta(3);
+            stored.Read(mesh, 2, 0);
+            Assert.That(stored.Affects(0), Is.EqualTo(scenario == "Position" || scenario == "Normal" || scenario == "Tangent"));
+            var clip = Clip();
+            AnimationUtility.SetEditorCurve(clip, Binding("A"), AnimationCurve.Constant(0, 1, 100));
+            AnimationUtility.SetEditorCurve(clip, Binding("B"), AnimationCurve.Constant(0, scenario == "Keys" ? 2 : 1, 100));
+            var plan = OptimizationPlan.Create(renderer, Usage(clip).usage, true, new HashSet<string>(),
+                observeAllVertices: true, regroupOnly: true);
+            ExactShapeOrder.Resolve(plan);
+            if (scenario != "Before" && scenario != "After")
+            {
+                Assert.That(plan.HasChanges, Is.False);
+                return;
+            }
+            var output = Track(MeshOptimization.Generate(plan, MeshOptimization.CreateRecipe(plan)));
+            Assert.That(output.blendShapeCount, Is.EqualTo(2));
+            int bridge = output.GetBlendShapeIndex("Bridge");
+            Assert.That(bridge, Is.EqualTo(scenario == "Before" ? 0 : 1));
+            var data = new ShapeDelta(3);
+            data.Read(output, 1 - bridge, 0);
+            Assert.That(data.Vertices, Is.EqualTo(new[] { Vector3.right, Vector3.forward, zero }));
+            Assert.That(data.Normals[1], Is.EqualTo(Vector3.left));
+            Assert.That(data.Tangents[1], Is.EqualTo(Vector3.back));
+            Assert.That(plan.Removed.All(s => s.ConsumedNumericalPermission == NumericalOptimization.None), Is.True);
+        }
+
         [TestCase("OutOfScope")] [TestCase("Mmd")] [TestCase("Marker")]
         [TestCase("OptionOff")] [TestCase("NoInitialization")]
         public void LateBlendShapes_KnownMergeKeepsPerSourcePermissionsAndRenamedProtections(string restriction)

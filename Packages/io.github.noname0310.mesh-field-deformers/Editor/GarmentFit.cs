@@ -31,6 +31,15 @@ namespace Noname.AvatarTools.Editor
                 Field = original.Field.Refit(Fitted, g.N, Faces);
         }
 
+        internal GarmentFit(ContactSurface source)
+        {
+            Faces = source.G.ContactTriangles;
+            Direction = source.Direction;
+            Fitted = source.G.P;
+            Weight = 1;
+            Field = source.G.Field;
+        }
+
         // A temporary collision surface during a coupled solve. It never
         // emits a garment correction or changes the authored topology.
         internal GarmentFit(ContactSurface surface, Vector3[] points, SurfaceNormalField previous)
