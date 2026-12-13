@@ -28,6 +28,39 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             => OptimizationPlan.Create(renderer, usage, true, new HashSet<string>(), allowAnimationOutputRounding: rounding);
 
         [Test]
+        public void ProportionalBlendShapes_ZeroDefaultsUseTheWholeDeltaAndRestoreZero()
+        {
+            Mesh("a", "b", "other");
+            renderer.SetBlendShapeWeight(0, 0);
+            renderer.SetBlendShapeWeight(1, 0);
+            renderer.SetBlendShapeWeight(2, 100);
+            var on = ProportionalClip("On", ("a", 100), ("b", 100), ("other", 100));
+            var (usage, controller) = Usage(Clip("a", "b", "other"), on);
+            var plan = ProportionalPlan(usage, false);
+            var group = plan.Groups.Single();
+            Assert.That(group.Inputs.Select(s => s.Name), Is.EquivalentTo(new[] { "a", "b" }));
+            var recipe = MeshOptimization.CreateRecipe(plan);
+            Assert.That(recipe.Groups.Single().Vertices[0].x, Is.EqualTo(3).Within(1e-6));
+            MeshOptimization.Apply(plan, Track(MeshOptimization.Generate(plan, recipe)));
+            plan.RewriteCurves();
+            Assert.That(renderer.GetBlendShapeWeight(renderer.sharedMesh.GetBlendShapeIndex(group.Name)), Is.Zero);
+            foreach (var clip in controller.AllReachableNodes().OfType<VirtualClip>())
+                Assert.That(clip.GetFloatCurve(Binding(group.Name)).Evaluate(0), Is.EqualTo(clip.Name == "On" ? 100 : 0));
+        }
+
+        [Test]
+        public void ProportionalBlendShapes_ZeroDefaultsRespectStrictMorphArithmetic()
+        {
+            Mesh("a", "b");
+            renderer.SetBlendShapeWeight(0, 0);
+            renderer.SetBlendShapeWeight(1, 0);
+            var (usage, _) = Usage(ProportionalClip("On", ("a", 100), ("b", 100)));
+            var plan = OptimizationPlan.Create(renderer, usage, true, new HashSet<string>(),
+                allowSmallNumericalDifferences: false);
+            Assert.That(plan.Groups, Is.Empty);
+        }
+
+        [Test]
         public void ProportionalBlendShapes_RestoringDefaultsMergesEachIndependentSide()
         {
             Mesh("L1", "L2", "R1", "R2");
@@ -156,6 +189,22 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(curve.Evaluate(3), Is.EqualTo(100));
         }
 
+        [Test]
+        public void ProportionalBlendShapes_IdenticalRawChannelsCanClampTogether()
+        {
+            Mesh("a", "b");
+            var (usage, _) = Usage(ProportionalClip("Direct", ("a", 100), ("b", 100)));
+            foreach (var shape in new[] { "a", "b" })
+                foreach (var use in usage.Get(renderer, shape))
+                {
+                    use.UnnormalizedDirect = true;
+                    use.AmplifiesRetainedValue = true;
+                }
+            var plan = ProportionalPlan(usage, false);
+            Assert.That(plan.Groups.Single().DefaultWeight, Is.Zero);
+            Assert.That(MeshOptimization.CreateRecipe(plan).Groups.Single().Vertices[0].x, Is.EqualTo(3));
+        }
+
         [TestCase(true, 1f, false)] [TestCase(false, 1f, false)]
         [TestCase(true, 0.4f, false)] [TestCase(false, 0.4f, false)]
         [TestCase(true, 1f, true)] [TestCase(false, 1f, true)]
@@ -189,11 +238,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 new AnimatorControllerLayer { name = "Face", defaultWeight = layerWeight, stateMachine = machine } };
             var virtualController = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(controller);
             var usage = new AnimationUsage(); usage.AddController(root.transform, root.transform, virtualController);
-            var plan = ProportionalPlan(usage); Assert.That(plan.Groups.Count, Is.EqualTo(1));
+            var plan = ProportionalPlan(usage);
+            bool retained = !writeDefaults && partialDirect;
+            Assert.That(plan.Groups.Count, Is.EqualTo(retained ? 0 : 1));
             var optimized = Track(new GameObject("Optimized")); SceneManager.MoveGameObjectToScene(optimized, scene);
             var skin = optimized.AddComponent<SkinnedMeshRenderer>();
             skin.sharedMesh = Track(MeshOptimization.Generate(plan, MeshOptimization.CreateRecipe(plan)));
-            skin.SetBlendShapeWeight(0, 100); plan.RewriteCurves();
+            if (retained)
+                for (int i = 0; i < renderer.sharedMesh.blendShapeCount; i++)
+                    skin.SetBlendShapeWeight(i, renderer.GetBlendShapeWeight(i));
+            else skin.SetBlendShapeWeight(0, 100);
+            plan.RewriteCurves();
             var animator = optimized.AddComponent<Animator>();
             var context = new BuildContext(optimized, null);
             var controllers = context.ActivateExtensionContextRecursive<VirtualControllerContext>();

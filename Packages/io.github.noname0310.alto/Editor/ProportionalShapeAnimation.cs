@@ -7,38 +7,41 @@ using UnityEngine;
 
 namespace Noname.AvatarTools.BlendShapeOptimization
 {
-    // A group stores sum(defaultWeight[i] / 100 * delta[i]). Each live writer
-    // must consequently produce the same curve 100 * weight[i] / defaultWeight[i].
+    // Normally the default weight is the basis. When all defaults are zero and
+    // writers are nonzero, use the full delta and require identical raw curves.
+    // Keep these groups separate because their initial and WD values differ.
     // Binding presence is part of the proof: an absent WD Off binding holds its
     // previous value; it is not a zero curve or a restore-to-default curve.
     internal sealed class ProportionalShapeAnimation
     {
         internal readonly Dictionary<(VirtualClip Clip, string Path), NormalizedShapeCurve> Curves = new();
         internal bool ZeroOnly = true;
+        internal bool FullDeltaFromZero;
         internal bool RescalesNonzeroOutput;
 
         internal static bool TryCreate(ShapeInput shape, bool allowAnimationRounding,
             out ProportionalShapeAnimation animation, out string reason)
         {
             animation = new ProportionalShapeAnimation(); reason = null;
+            float basis = shape.Weight == 0 ? 100 : shape.Weight;
             foreach (var use in shape.Uses)
             {
+                if (basis != 100 && use.AmplifiesRetainedValue)
+                { reason = "a WD Off Direct child can amplify the previous output beyond the rescaled basis."; return false; }
                 bool zero = AnimationUsage.IsConstantZero(use.Curve);
                 if (!zero)
                 {
-                    if (shape.Weight == 0)
-                    { reason = "a zero default has no nonzero proportional animation basis."; return false; }
-                    if (shape.Weight != 100 && !allowAnimationRounding)
+                    if (basis != 100 && !allowAnimationRounding)
                     { reason = "rescaling animated weights requires animation-output numerical permission."; return false; }
                     // An unnormalized Direct tree can multiply a restored weight
                     // beyond its basis. Clamping 100*f is not equivalent to
                     // clamping basis*f. Zero-only inputs retain their old proof.
-                    if (use.UnnormalizedDirect)
+                    if (basis != 100 && use.UnnormalizedDirect)
                     { reason = "a nonzero writer can be amplified by an unnormalized Direct Blend Tree."; return false; }
                     if (use.Binding.isDiscreteCurve)
                     { reason = "a discrete animation binding cannot be rescaled as a continuous weight."; return false; }
                 }
-                if (!NormalizedShapeCurve.TryCreate(use.Curve, zero ? 1 : 100d / shape.Weight,
+                if (!NormalizedShapeCurve.TryCreate(use.Curve, zero ? 1 : 100d / basis,
                         out var curve))
                 { reason = "the normalized curve cannot be proven finite and inside 0..100."; return false; }
                 var location = (use.Clip, use.Binding.path);
@@ -46,13 +49,15 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 { reason = "multiple bindings resolve to the same clip and renderer path."; return false; }
                 animation.Curves.Add(location, curve);
                 animation.ZeroOnly &= zero;
-                animation.RescalesNonzeroOutput |= !zero && shape.Weight != 100;
+                animation.RescalesNonzeroOutput |= !zero && basis != 100;
+                animation.FullDeltaFromZero |= !zero && shape.Weight == 0;
             }
             return true;
         }
 
         internal void WriteSignature(BinaryWriter writer, IReadOnlyList<CurveUse> orderedUses)
         {
+            writer.Write(FullDeltaFromZero);
             writer.Write(orderedUses.Count);
             foreach (var use in orderedUses)
             {

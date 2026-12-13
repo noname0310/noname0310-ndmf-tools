@@ -1,9 +1,9 @@
 {
   "name": "io.github.noname0310.normal-field-offset",
-  "displayName": "Noname Normal Field Offset",
-  "version": "0.0.1",
+  "displayName": "Mesh Field Deformers",
+  "version": "0.0.2",
   "unity": "2022.3",
-  "description": "Offset clothing vertices along a body mesh's surface normal field during NDMF builds and previews.",
+  "description": "Fit layered clothing and deform soft surfaces with Normal Field Offset and Contact Deformation in NDMF builds and previews.",
   "author": {
     "name": "noname0310",
     "email": "hjnam2014@gmail.com",
@@ -13,12 +13,13 @@
   "licensesUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/LICENSE.md",
   "documentationUrl": "https://github.com/noname0310/noname0310-ndmf-tools/tree/main/Packages/io.github.noname0310.normal-field-offset",
   "changelogUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/Packages/io.github.noname0310.normal-field-offset/CHANGELOG.md",
-  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/normal-field-offset-v0.0.1/io.github.noname0310.normal-field-offset-0.0.1.zip",
+  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/normal-field-offset-v0.0.2/io.github.noname0310.normal-field-offset-0.0.2.zip",
   "repo": "https://noname0310.github.io/noname0310-ndmf-tools/index.json",
   "vpmDependencies": {
     "nadena.dev.ndmf": ">=1.14.8 <2.0.0-a"
   },
   "dependencies": {
+    "com.unity.burst": "1.8.4",
     "com.unity.collections": "2.1.4"
   },
   "legacyFolders": {

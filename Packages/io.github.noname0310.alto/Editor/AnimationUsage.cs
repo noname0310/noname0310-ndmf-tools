@@ -16,7 +16,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal EditorCurveBinding Binding;
         internal AnimationCurve Curve;
         internal int ClipId;
-        internal bool ReadOnly, Additive, Unreachable, UnnormalizedDirect;
+        internal bool ReadOnly, Additive, Unreachable, UnnormalizedDirect, AmplifiesRetainedValue;
         internal readonly HashSet<int> DefaultContexts = new();
     }
 
@@ -87,6 +87,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 if (node is VirtualClip clip) amplifiedClips.Add(clip);
                 foreach (var child in node.EnumerateChildren()) pending.Push(child);
             }
+            var retained = amplifiedClips.Count == 0 ? null : RetainedDirectBindings(controller);
             var defaultContexts = new Dictionary<VirtualClip, HashSet<int>>();
             foreach (var layer in reachableClips == null ? Enumerable.Empty<VirtualLayer>() : controller.Layers)
             {
@@ -121,6 +122,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         use.Unreachable &= unreachable;
                         use.Additive |= additiveClips != null && additiveClips.Contains(clip);
                         use.UnnormalizedDirect |= amplifiedClips.Contains(clip);
+                        use.AmplifiesRetainedValue |= retained != null && retained.Contains(binding);
                         if (defaultContexts.TryGetValue(clip, out var layerContexts)) use.DefaultContexts.UnionWith(layerContexts);
                         var key = (clip, binding);
                         if (!destinations.TryGetValue(key, out var renderers)) destinations.Add(key, renderers = new());
@@ -135,6 +137,47 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                             if (renderer != null) MeshSwaps.Add(renderer);
                         }
             }
+        }
+
+        // WD Off can feed the previous output through an unbound Direct child.
+        // Once amplified, the individual shapes may clamp at different times.
+        // Inspect motion edges only, including synced overrides and shared trees.
+        private static HashSet<EditorCurveBinding> RetainedDirectBindings(VirtualAnimatorController controller)
+        {
+            var retained = new HashSet<EditorCurveBinding>();
+            var seen = new HashSet<VirtualMotion>();
+            var bindings = new Dictionary<VirtualMotion, HashSet<EditorCurveBinding>>();
+            var pending = new Stack<VirtualMotion>();
+            foreach (var state in controller.AllReachableNodes().OfType<VirtualState>())
+                if (!state.WriteDefaultValues && state.Motion != null) pending.Push(state.Motion);
+            foreach (var layer in controller.Layers)
+                foreach (var pair in layer.SyncedLayerMotionOverrides)
+                    if (!pair.Key.WriteDefaultValues && pair.Value != null) pending.Push(pair.Value);
+            while (pending.Count > 0)
+            {
+                var motion = pending.Pop();
+                if (!seen.Add(motion) || motion is not VirtualBlendTree tree) continue;
+                foreach (var child in tree.Children)
+                    if (child.Motion != null) pending.Push(child.Motion);
+                if (tree.BlendType != BlendTreeType.Direct || tree.NormalizedBlendValues || tree.Children.Count < 2) continue;
+                var counts = new Dictionary<EditorCurveBinding, int>();
+                foreach (var child in tree.Children)
+                {
+                    if (child.Motion == null) continue;
+                    if (!bindings.TryGetValue(child.Motion, out var outputs))
+                        bindings.Add(child.Motion, outputs = MotionAnalysis.Bindings(child.Motion));
+                    foreach (var output in outputs)
+                    {
+                        if (output.type != typeof(SkinnedMeshRenderer) ||
+                            !output.propertyName.StartsWith("blendShape.", StringComparison.Ordinal)) continue;
+                        counts.TryGetValue(output, out int n);
+                        counts[output] = n + 1;
+                    }
+                }
+                foreach (var item in counts)
+                    if (item.Value < tree.Children.Count) retained.Add(item.Key);
+            }
+            return retained;
         }
 
         internal static List<Transform> Resolve(Transform avatar, Transform root, string path,

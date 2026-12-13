@@ -22,7 +22,8 @@ namespace Noname.AvatarTools.Editor
                 .AfterPlugin("com.erenoa.eremorph")
                 .BeforePlugin("nadena.dev.modular-avatar")
                 .Run("Offset clothing along body normals", Apply)
-                .PreviewingWith(new NormalFieldOffsetPreview());
+                .PreviewingWith(new NormalFieldOffsetPreview())
+                .Then.Run("Prepare contact topology and boundary selections", ContactPreparation.Apply);
         }
 
         internal static void Apply(BuildContext context)
@@ -36,7 +37,7 @@ namespace Noname.AvatarTools.Editor
                 var body = component.TargetBody;
                 if (body != null && (!body.transform.IsChildOf(context.AvatarRootTransform) || IsEditorOnly(body.transform)))
                     throw new InvalidOperationException($"Normal Field Offset on '{component.name}': Target Body must belong to this avatar and must not be EditorOnly.");
-                requests.Add(new OffsetRequest(component.GetComponent<SkinnedMeshRenderer>(), body, component.Offset, component.MaxDistance));
+                requests.Add(new OffsetRequest(component.GetComponent<SkinnedMeshRenderer>(), body, component.Offset, component.MaxDistance, component));
             }
 
             var results = NormalFieldProcessor.Generate(requests);

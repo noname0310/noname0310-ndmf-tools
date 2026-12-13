@@ -128,27 +128,27 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     plan.Frozen.Add(shape); continue;
                 }
                 if (!mergeProportional) continue;
-                if (!allowSmallNumericalDifferences && shape.Weight != 0)
-                {
-                    plan.Skipped.Add(name + ": strict numerical policy retains nonzero combined morph arithmetic.");
-                    continue;
-                }
                 if (shape.Uses.Any(u => u.ReadOnly || u.Additive))
                 {
                     plan.Skipped.Add(name + ": immutable/shared binding or additive animation context.");
                     continue;
                 }
-                // A single frame at 100 has a linear deformation over the entire runtime range.
-                // A zero default never contributes geometry and can be grouped regardless of frame layout.
-                if (weight != 0 && (plan.Source.GetBlendShapeFrameCount(i) != 1 ||
-                                    plan.Source.GetBlendShapeFrameWeight(i, 0) != 100))
-                {
-                    plan.Skipped.Add(name + ": proportional grouping requires a single frame at weight 100.");
-                    continue;
-                }
                 if (!ProportionalShapeAnimation.TryCreate(shape, allowAnimationOutputRounding, out var animation, out string reason))
                 {
                     plan.Skipped.Add(name + ": " + reason);
+                    continue;
+                }
+                bool contributes = weight != 0 || animation.FullDeltaFromZero;
+                if (!allowSmallNumericalDifferences && contributes)
+                {
+                    plan.Skipped.Add(name + ": strict numerical policy retains nonzero combined morph arithmetic.");
+                    continue;
+                }
+                // A single frame at 100 has a linear deformation over the entire runtime range.
+                if (contributes && (plan.Source.GetBlendShapeFrameCount(i) != 1 ||
+                                    plan.Source.GetBlendShapeFrameWeight(i, 0) != 100))
+                {
+                    plan.Skipped.Add(name + ": proportional grouping requires a single frame at weight 100.");
                     continue;
                 }
                 var locations = shape.Uses.OrderBy(u => u.ClipId).ThenBy(u => u.Binding.path, StringComparer.Ordinal).ToArray();
@@ -165,7 +165,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     }
                 });
                 if (!groups.TryGetValue(signature, out var group)) groups.Add(signature, group = new ShapeGroup { Animation = animation });
-                if (shape.Weight != 0) shape.ConsumedNumericalPermission |= NumericalOptimization.BlendShapes;
+                if (contributes) shape.ConsumedNumericalPermission |= NumericalOptimization.BlendShapes;
                 if (animation.RescalesNonzeroOutput) shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
                 group.Inputs.Add(shape);
             }
@@ -173,7 +173,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             {
                 // Preserve the existing zero-only cleanup path, including empty
                 // singleton channels. Other singleton renames cannot reduce cost.
-                if (group.Inputs.Count == 1 && !group.Animation.ZeroOnly) continue;
+                if (group.Inputs.Count == 1 && !group.Animation.ZeroOnly)
+                {
+                    if (group.Animation.FullDeltaFromZero)
+                        plan.Skipped.Add(group.Inputs[0].Name + ": no matching zero-default waveform.");
+                    continue;
+                }
                 group.Inputs.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
                 group.Name = (group.Animation.ZeroOnly ? "__noname_zero_" : "__alto_proportional_") +
                     ContentHash.Text(string.Join("\n", group.Inputs.Select(s => s.Name))).Substring(0, 16);

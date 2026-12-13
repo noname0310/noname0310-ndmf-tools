@@ -34,7 +34,7 @@ namespace Noname.AvatarTools.Editor
                     var body = component.TargetBody;
                     if (clothing != null) context.Observe(clothing);
                     if (body != null) context.Observe(body);
-                    if (NormalFieldProcessor.Validate(new OffsetRequest(clothing, body, component.Offset, component.MaxDistance)) != null) continue;
+                    if (NormalFieldProcessor.Validate(new OffsetRequest(clothing, body, component.Offset, component.MaxDistance, component, context)) != null) continue;
                     ObserveTransform(context, body.transform);
                     if (context.GetAvatarRoot(body.gameObject) != root || NormalFieldOffsetPlugin.IsEditorOnly(body.transform)) continue;
                     components.Add(component);
@@ -63,9 +63,14 @@ namespace Noname.AvatarTools.Editor
             {
                 context.Observe(component);
                 if (!component.enabled || component.TargetBody == null) continue;
+                foreach(var m in component.Masks)
+                {
+                    if(m?.Center!=null)ObserveTransform(context,m.Center);
+                    if(m?.Mask!=null)context.Observe(m.Mask);
+                }
                 var original = component.GetComponent<SkinnedMeshRenderer>();
                 if (!pairs.TryGetValue(original, out var clothing) || !pairs.TryGetValue(component.TargetBody, out var body)) continue;
-                requests.Add(new OffsetRequest(clothing, body, component.Offset, component.MaxDistance));
+                requests.Add(new OffsetRequest(clothing, body, component.Offset, component.MaxDistance, component, context));
             }
             var results = NormalFieldProcessor.Generate(requests);
             var reverse = pairs.ToDictionary(p => p.Value, p => p.Key);

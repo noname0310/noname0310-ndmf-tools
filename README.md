@@ -4,7 +4,7 @@ NDMF tools for various avatar modifications.
 
 | Package | Purpose | Direct dependencies |
 | --- | --- | --- |
-| [Normal Field Offset](Packages/io.github.noname0310.normal-field-offset/README.md) | Offset clothing along a body's surface normal field. | NDMF, Unity Collections |
+| [Mesh Field Deformers](Packages/io.github.noname0310.normal-field-offset/README.md) | Adjust clothing offsets, fit garments and deform soft surfaces with contact corrections. | NDMF, Unity Collections, Unity Burst |
 | [BlendShape Pose Override](Packages/io.github.noname0310.blendshape-pose-override/README.md) | Replace blendshapes with poses authored in animation clips. | NDMF, Modular Avatar, VRChat Avatars SDK |
 | [ALTO](Packages/io.github.noname0310.alto/README.md) | Static analysis-based optimization of avatar logic, parameters, meshes, materials and physics. | NDMF, VRChat Avatars SDK |
 

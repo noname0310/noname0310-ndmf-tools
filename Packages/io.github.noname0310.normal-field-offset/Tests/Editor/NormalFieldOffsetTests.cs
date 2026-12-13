@@ -13,7 +13,7 @@ using Object = UnityEngine.Object;
 
 namespace Noname.AvatarTools.Tests
 {
-    public sealed class NormalFieldOffsetTests
+    public sealed partial class NormalFieldOffsetTests
     {
         private Scene scene;
         private GameObject root;
@@ -95,6 +95,39 @@ namespace Noname.AvatarTools.Tests
             Assert.AreEqual(0.1f, distance, 0.00001f);
             Assert.Greater(normal.z, 0); // An already intersecting vertex must still move outwards.
             Assert.IsFalse(field.Sample(new Vector3(1, 1, 1), 0.5f, out _, out _));
+        }
+
+        [Test]
+        public void ContactQueryMatchesFaceBoundsWithRepeatedCentersAndRefits()
+        {
+            const int count = 513;
+            var normals = Enumerable.Repeat(Vector3.forward, count * 3).ToArray();
+            var indices = Enumerable.Range(0, count * 3).ToArray();
+            SurfaceNormalField field = null;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var moved = new Vector3[count * 3];
+                var expected = new List<int>();
+                var region = new SurfaceNormalField.Box(new Vector3(2, 3, -1), new Vector3(6, 5, 1));
+                for (int i = 0; i < count; i++)
+                {
+                    var p = new Vector3(i % 13, (i * 17) % 11 + pass, 0);
+                    moved[3 * i] = p;
+                    moved[3 * i + 1] = p + Vector3.right;
+                    moved[3 * i + 2] = p + Vector3.up;
+                    if (p.x >= 1 && p.x <= 6 && p.y >= 2 && p.y <= 5)
+                        expected.Add(i);
+                }
+                field = field?.Refit(moved, normals, indices) ?? new SurfaceNormalField(moved, normals, indices);
+                var found = new List<int>();
+                field.WithQuery(query =>
+                {
+                    int node = 0, face = 0, end = 0;
+                    while (query.Next(region, ref node, ref face, ref end, out int index))
+                        found.Add(index);
+                });
+                CollectionAssert.AreEquivalent(expected, found);
+            }
         }
 
         [Test]

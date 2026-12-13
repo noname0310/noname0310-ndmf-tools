@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.36
+
+- Merge matching zero-default BlendShapes driven by identical curves while retaining their original reset value.
+- Preserve independent weights when a Direct Blend Tree can amplify the previous output with Write Defaults off.
+
 ## 0.0.35
 
 - Fix a **Material Atlas** build failure when the VRChat SDK resumes a multi-platform upload immediately after switching platforms. ALTO now checks TexTransTool's compute resources when atlas packing begins, so a ready backend can proceed before the next Editor update.

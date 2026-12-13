@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using nadena.dev.ndmf.preview;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
@@ -11,12 +12,20 @@ namespace Noname.AvatarTools.Editor
         internal readonly SkinnedMeshRenderer Clothing, Body;
         internal readonly float Offset, MaxDistance;
 
-        internal OffsetRequest(SkinnedMeshRenderer clothing, SkinnedMeshRenderer body, float offset, float maxDistance)
+        internal readonly NormalFieldOffset Options;
+        internal readonly ComputeContext Preview;
+        internal bool HasEffect =>
+            Offset != 0 || (Options != null && Options.OffsetEdges && Options.ExtraEdgeOffset != 0);
+
+        internal OffsetRequest(SkinnedMeshRenderer clothing, SkinnedMeshRenderer body, float offset, float maxDistance,
+                               NormalFieldOffset options = null, ComputeContext preview = null)
         {
             Clothing = clothing;
             Body = body;
             Offset = offset;
             MaxDistance = maxDistance;
+            Options = options;
+            Preview = preview;
         }
     }
 
@@ -35,7 +44,8 @@ namespace Noname.AvatarTools.Editor
 
         public void Dispose()
         {
-            if (Mesh != null) Object.DestroyImmediate(Mesh);
+            if (Mesh != null)
+                Object.DestroyImmediate(Mesh);
         }
     }
 
@@ -49,12 +59,17 @@ namespace Noname.AvatarTools.Editor
                 return "Assign the avatar's body Skinned Mesh Renderer to Target Body.";
             if (request.Body == request.Clothing)
                 return "Target Body must be a different renderer from the clothing.";
-            if (!SurfaceNormalField.Finite(request.Offset) || !SurfaceNormalField.Finite(request.MaxDistance) || request.MaxDistance < 0)
+            if (!SurfaceNormalField.Finite(request.Offset) || !SurfaceNormalField.Finite(request.MaxDistance) ||
+                request.MaxDistance < 0)
                 return "Offset must be finite, and Max Distance must be finite and non-negative.";
+            if (request.Options != null && request.Options.OffsetEdges &&
+                !SurfaceNormalField.Finite(request.Options.ExtraEdgeOffset))
+                return "Edge offset must be finite.";
             return null;
         }
 
-        /// <summary>Generate everything before assigning meshes, so body fields never depend on component order.</summary>
+        /// <summary>Generate everything before assigning meshes, so body fields never depend on component
+        /// order.</summary>
         internal static List<OffsetResult> Generate(IReadOnlyList<OffsetRequest> requests)
         {
             var fields = new Dictionary<SkinnedMeshRenderer, SurfaceNormalField>();
@@ -64,20 +79,24 @@ namespace Noname.AvatarTools.Editor
                 foreach (var request in requests)
                 {
                     var error = Validate(request);
-                    if (error != null) throw new InvalidOperationException("Normal Field Offset: " + error);
-                    if (request.Offset == 0 || fields.ContainsKey(request.Body)) continue;
+                    if (error != null)
+                        throw new InvalidOperationException("Normal Field Offset: " + error);
+                    if (!request.HasEffect || fields.ContainsKey(request.Body))
+                        continue;
                     fields.Add(request.Body, CreateField(request.Body));
                 }
                 foreach (var request in requests)
                 {
-                    if (request.Offset == 0) continue;
+                    if (!request.HasEffect || fields[request.Body] == null)
+                        continue;
                     outputs.Add(Generate(request, fields[request.Body]));
                 }
                 return outputs;
             }
             catch
             {
-                foreach (var output in outputs) output.Dispose();
+                foreach (var output in outputs)
+                    output.Dispose();
                 throw;
             }
         }
@@ -90,62 +109,104 @@ namespace Noname.AvatarTools.Editor
             for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
                 if (mesh.GetTopology(submesh) == MeshTopology.Triangles)
                     indices.AddRange(mesh.GetTriangles(submesh));
-            return new SurfaceNormalField(positions, normals, indices.ToArray());
+            var triangles = indices.ToArray();
+            return SurfaceNormalField.HasSurface(positions, triangles)
+                       ? new SurfaceNormalField(positions, normals, triangles) : null;
         }
 
-        internal static void BakeWorld(SkinnedMeshRenderer renderer, out Vector3[] positions, out Vector3[] normals)
-        {
-            var baked = new Mesh();
-            try
-            {
-                // true is essential: the baked coordinates are then in renderer-local space,
-                // including compensation for the renderer's scale (FBX renderers often use 100).
-                renderer.BakeMesh(baked, true);
-                if (baked.vertexCount != renderer.sharedMesh.vertexCount)
-                    throw new InvalidOperationException($"Normal Field Offset: could not bake '{renderer.name}'.");
-                positions = baked.vertices;
-                normals = baked.normals;
-                if (normals.Length != positions.Length)
-                {
-                    baked.RecalculateNormals();
-                    normals = baked.normals;
-                }
-                var toWorld = renderer.localToWorldMatrix;
-                var normalToWorld = toWorld.inverse.transpose;
-                for (int i = 0; i < positions.Length; i++)
-                {
-                    positions[i] = toWorld.MultiplyPoint3x4(positions[i]);
-                    normals[i] = normalToWorld.MultiplyVector(normals[i]).normalized;
-                    if (!SurfaceNormalField.Finite(positions[i]))
-                        throw new InvalidOperationException($"Normal Field Offset: '{renderer.name}' contains non-finite vertices.");
-                }
-            }
-            finally
-            {
-                Object.DestroyImmediate(baked);
-            }
-        }
+        internal static void BakeWorld(SkinnedMeshRenderer renderer, out Vector3[] positions,
+                                       out Vector3[] normals) => SkinnedSurface.BakeWorld(renderer, out positions,
+                                                                                          out normals);
 
         private static OffsetResult Generate(OffsetRequest request, SurfaceNormalField field)
         {
             var renderer = request.Clothing;
             var source = renderer.sharedMesh;
             var vertices = source.vertices;
-            BakeWorld(renderer, out var posedVertices, out _);
-            var inverseSkinning = InverseSkinning(renderer);
+            var options = request.Options;
+            ContactSurface controls = null;
+            Vector3[] posedVertices, clothingNormals;
+            if (options != null && (options.OffsetEdges || options.Masks.Count > 0 || options.LimitToBones.Count > 0 ||
+                                    options.ProtectBones.Count > 0))
+            {
+                var graph = new SurfaceGraph(renderer);
+                posedVertices = graph.P;
+                clothingNormals = graph.N;
+                controls = new ContactSurface(graph, options.GetComponent<SkinnedMeshRenderer>(), null, null, false,
+                                              request.Preview, options.Masks);
+                var rigWeights = ContactRig.Influence(graph, options.LimitToBones, options.ProtectBones, controls.Original);
+                for (int i = 0; i < graph.Count; i++)
+                    controls.Pull[i] *= rigWeights[i];
+            }
+            else
+                BakeWorld(renderer, out posedVertices, out clothingNormals);
+            var normals = new Vector3[vertices.Length];
+            var distances = new float[vertices.Length];
+            SurfaceWork.For(vertices.Length, (_, start, end) =>
+                                             {
+                                                 for (int i = start; i < end; i++)
+                                                     if (!field.Sample(posedVertices[i], request.MaxDistance,
+                                                                       out normals[i], out distances[i]))
+                                                         distances[i] = -1;
+                                             });
+            if (controls != null && options.OffsetEdges)
+            {
+                for (int i = 0; i < normals.Length; i++)
+                    if (distances[i] >= 0)
+                        controls.Direction[i] = normals[i];
+                EdgeInfluence.Apply(controls,
+                                    new EdgeProfile(options.HemWidthMm, options.EdgeFalloffMm, options.EdgeProfile,
+                                                    options.BoundarySelection, options.SelectedLoops));
+            }
             int moved = 0;
             for (int i = 0; i < vertices.Length; i++)
             {
-                if (!field.Sample(posedVertices[i], request.MaxDistance, out var normal, out float distance)) continue;
-                float strength = request.MaxDistance > 0
-                    ? 1f - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(request.MaxDistance * 0.8f, request.MaxDistance, distance))
-                    : 1f;
-                if (strength == 0) continue;
-                var displacement = inverseSkinning[i].MultiplyVector(normal * (request.Offset * strength));
-                if (!SurfaceNormalField.Finite(displacement))
-                    throw new InvalidOperationException($"Normal Field Offset: invalid skinning at vertex {i} of '{renderer.name}'.");
-                vertices[i] += displacement;
+                float distance = distances[i];
+                if (distance < 0)
+                    continue;
+                var normal = normals[i];
+                normals[i] = Vector3.zero;
+                float strength =
+                    request.MaxDistance > 0
+                        ? 1f - Mathf.SmoothStep(
+                                   0, 1, Mathf.InverseLerp(request.MaxDistance * 0.8f, request.MaxDistance, distance))
+                        : 1f;
+                float amount = request.Offset;
+                if (options != null)
+                {
+                    if (options.CustomDistanceFalloff && request.MaxDistance > 0)
+                        strength = Mathf.Clamp01(
+                            options.DistanceProfile.Evaluate(Mathf.Clamp01(distance / request.MaxDistance)));
+                    if (controls != null)
+                    {
+                        int r = controls.G.Rep[i];
+                        strength *= controls.Pull[r] * (1 - controls.Pin[r]);
+                        if (options.OffsetEdges)
+                            amount += options.ExtraEdgeOffset * controls.Edge[r];
+                    }
+                    if (options.ClothingNormalBlend > 0)
+                    {
+                        var dir = controls == null ? clothingNormals[i] : clothingNormals[controls.G.Rep[i]];
+                        if (Vector3.Dot(dir, normal) < 0)
+                            dir = -dir;
+                        normal = Vector3.Lerp(normal, dir, options.ClothingNormalBlend).normalized;
+                    }
+                }
+                if (strength == 0 || amount == 0)
+                    continue;
+                normals[i] = normal * (amount * strength);
                 moved++;
+            }
+            var inverseSkinning = SkinnedSurface.InverseSkinning(renderer, normals);
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                if (normals[i].Equals(Vector3.zero))
+                    continue;
+                var displacement = inverseSkinning[i].MultiplyVector(normals[i]);
+                if (!SurfaceNormalField.Finite(displacement))
+                    throw new InvalidOperationException(
+                        $"Normal Field Offset: invalid skinning at vertex {i} of '{renderer.name}'.");
+                vertices[i] += displacement;
             }
 
             // Clone preserves all submeshes, UV sets, authored normals/tangents, blendshape frames,
@@ -163,74 +224,22 @@ namespace Noname.AvatarTools.Editor
                 // SMR bounds use the root bone's space. Keep existing animation bounds and expand them.
                 var boundsSpace = renderer.rootBone != null ? renderer.rootBone : renderer.transform;
                 var inverse = boundsSpace.worldToLocalMatrix;
-                var expansion = new Vector3(
-                    new Vector3(inverse.m00, inverse.m01, inverse.m02).magnitude,
-                    new Vector3(inverse.m10, inverse.m11, inverse.m12).magnitude,
-                    new Vector3(inverse.m20, inverse.m21, inverse.m22).magnitude) * (2 * Mathf.Abs(request.Offset));
+                var expansion =
+                    new Vector3(new Vector3(inverse.m00, inverse.m01, inverse.m02).magnitude,
+                                new Vector3(inverse.m10, inverse.m11, inverse.m12).magnitude,
+                                new Vector3(inverse.m20, inverse.m21, inverse.m22).magnitude) *
+                    (2 * (Mathf.Abs(request.Offset) +
+                          (options != null && options.OffsetEdges ? Mathf.Abs(options.ExtraEdgeOffset) : 0)));
                 var bounds = renderer.localBounds;
                 bounds.Expand(expansion);
-                return new OffsetResult { Renderer = renderer, Source = source, Mesh = output, LocalBounds = bounds, MovedVertices = moved };
+                return new OffsetResult { Renderer = renderer, Source = source, Mesh = output, LocalBounds = bounds,
+                                          MovedVertices = moved };
             }
             catch
             {
                 Object.DestroyImmediate(output);
                 throw;
             }
-        }
-
-        private static Matrix4x4[] InverseSkinning(SkinnedMeshRenderer renderer)
-        {
-            var mesh = renderer.sharedMesh;
-            var bones = renderer.bones;
-            var bindposes = mesh.bindposes;
-            var result = new Matrix4x4[mesh.vertexCount];
-            var boneMatrices = new Matrix4x4[bindposes.Length];
-            for (int i = 0; i < boneMatrices.Length; i++)
-                if (i < bones.Length && bones[i] != null)
-                    boneMatrices[i] = bones[i].localToWorldMatrix * bindposes[i];
-
-            using var counts = mesh.GetBonesPerVertex();
-            using var weights = mesh.GetAllBoneWeights();
-            int cursor = 0;
-            int limit = renderer.quality == SkinQuality.Auto ? (int)QualitySettings.skinWeights : (int)renderer.quality;
-            if (limit <= 0) limit = 255;
-            for (int vertex = 0; vertex < result.Length; vertex++)
-            {
-                int count = counts.Length == result.Length ? counts[vertex] : 0;
-                var matrix = Matrix4x4.zero;
-                float total = 0;
-                for (int j = 0; j < count; j++)
-                {
-                    var weight = weights[cursor++];
-                    if (j >= limit || weight.weight <= 0) continue;
-                    int bone = weight.boneIndex;
-                    if (bone >= bones.Length || bone >= boneMatrices.Length || bone < 0 || bones[bone] == null)
-                        throw new InvalidOperationException($"Normal Field Offset: '{renderer.name}' has a missing skinning bone.");
-                    var m = boneMatrices[bone];
-                    float w = weight.weight;
-                    matrix.m00 += m.m00 * w; matrix.m01 += m.m01 * w; matrix.m02 += m.m02 * w;
-                    matrix.m10 += m.m10 * w; matrix.m11 += m.m11 * w; matrix.m12 += m.m12 * w;
-                    matrix.m20 += m.m20 * w; matrix.m21 += m.m21 * w; matrix.m22 += m.m22 * w;
-                    total += w;
-                }
-                if (total <= 0)
-                {
-                    matrix = renderer.localToWorldMatrix;
-                }
-                else
-                {
-                    // Unity renormalizes the influences when the renderer quality limits their count.
-                    for (int row = 0; row < 3; row++)
-                        for (int col = 0; col < 3; col++) matrix[row, col] /= total;
-                    matrix.m33 = 1;
-                }
-                float scaleProduct = ((Vector3)matrix.GetColumn(0)).magnitude *
-                                     ((Vector3)matrix.GetColumn(1)).magnitude * ((Vector3)matrix.GetColumn(2)).magnitude;
-                if (!SurfaceNormalField.Finite(scaleProduct) || scaleProduct <= 0 || Mathf.Abs(matrix.determinant) < 1e-8f * scaleProduct)
-                    throw new InvalidOperationException($"Normal Field Offset: '{renderer.name}' has singular skinning. Remove zero scales or use a neutral pose.");
-                result[vertex] = matrix.inverse;
-            }
-            return result;
         }
     }
 }

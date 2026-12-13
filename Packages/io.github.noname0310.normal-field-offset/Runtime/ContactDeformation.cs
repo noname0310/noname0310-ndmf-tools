@@ -1,0 +1,250 @@
+using System;
+using System.Collections.Generic;
+using nadena.dev.ndmf;
+using UnityEngine;
+
+namespace Noname.AvatarTools
+{
+    public enum ContactEdgeMode
+    {
+        Automatic,
+        SelectedLoops,
+        Mask
+    }
+
+    public enum ContactMaskChannel
+    {
+        Red,
+        Green,
+        Blue,
+        Alpha
+    }
+
+    public enum ContactRegionShape
+    {
+        Box,
+        Sphere,
+        Capsule,
+        Texture
+    }
+
+    public enum ContactControl
+    {
+        Softness,
+        Pull,
+        Pressure,
+        Recovery,
+        Edge,
+        Pin
+    }
+
+    public enum ContactOperation
+    {
+        Set,
+        Multiply,
+        Add
+    }
+
+    public enum ContactRecovery
+    {
+        Uniform,
+        BoneAxis,
+        Direction
+    }
+
+    public enum ContactPreview
+    {
+        Deformed,
+        Softness,
+        EdgeInfluence,
+        Pressure,
+        Displacement
+    }
+
+    [Serializable]
+    public sealed class BoneInfluence
+    {
+        public Transform Bone;
+        public bool IncludeChildren = true;
+        [Range(0, 1)]
+        public float Strength = 1;
+        public AnimationCurve Falloff = AnimationCurve.Linear(0, 0, 1, 1);
+    }
+
+    [Serializable]
+    public sealed class ContactRegion
+    {
+        public ContactControl Control;
+        public ContactOperation Operation;
+        [Range(-1, 1)]
+        public float Value = 1;
+        public SkinnedMeshRenderer Renderer;
+        public ContactRegionShape Shape;
+        public Transform Center;
+        public Vector3 Size = new Vector3(.1f, .1f, .1f);
+        [Min(0)]
+        public float FeatherMm = 5;
+        public Texture2D Mask;
+        [Min(0)]
+        public int MaterialSlot;
+        public ContactMaskChannel Channel;
+        public bool Invert;
+    }
+
+    [Serializable]
+    public sealed class ContactEdge
+    {
+        public SkinnedMeshRenderer Renderer;
+        public int Vertex;
+        public Vector3 LocalPoint;
+        [HideInInspector] public int Topology;
+    }
+
+    [AddComponentMenu("Noname/Contact Deformation")]
+    public sealed class ContactDeformation : MonoBehaviour, INDMFEditorOnly
+    {
+        public List<SkinnedMeshRenderer> InnerMeshes = new List<SkinnedMeshRenderer>();
+        public List<SkinnedMeshRenderer> OuterMeshes = new List<SkinnedMeshRenderer>();
+        public bool PullOuterMeshIn = true;
+        [Min(0)]
+        public float ClearanceMm = .5f;
+        [Min(.1f)]
+        public float CaptureMm = 15;
+        [Min(0)]
+        public float MaximumPullMm = 9;
+        [Range(0, 1)]
+        public float FitStrength = .9f;
+        [Range(0, 1)]
+        public float Tension = .3f;
+        [Range(0, 1)]
+        public float BendingResistance = .7f;
+        [Min(0)]
+        public float DetailScaleMm = 10;
+        public bool PreventFoldovers = true;
+        [Range(0, 1)]
+        public float ShapePreservation = .7f;
+        public bool EdgePressure = true;
+        public ContactEdgeMode BoundarySelection;
+        public List<ContactEdge> SelectedLoops = new List<ContactEdge>();
+        [Min(0)]
+        public float HemWidthMm = 1.5f;
+        [Min(.1f)]
+        public float EdgeFalloffMm = 12;
+        [Range(0, 1)]
+        public float InteriorFit = .5f;
+        [Range(0, 1)]
+        public float EdgeFit = 1;
+        [Min(0)]
+        public float EdgeCompression = 1.5f;
+        public AnimationCurve EdgeProfile =
+            new AnimationCurve(new Keyframe(0, 1), new Keyframe(.5f, .5f, -1.875f, -1.875f), new Keyframe(1, 0));
+        [Range(0, 1)]
+        public float EdgeShapePreservation = .85f;
+        public bool ResolvePenetration = true;
+        // Keep the serialized depth so existing contact bands open at the same settings.
+        public float CompressionMm = 2;
+        public float InnerOffsetMm
+        {
+            get => -CompressionMm;
+            set => CompressionMm = -value;
+        }
+        [Min(.1f)]
+        public float MaximumIndentMm = 12;
+        [Min(.1f)]
+        public float InfluenceMm = 18;
+        [Range(0, 1)]
+        public float ContactSmoothing = .65f;
+        [Range(0, 1)]
+        public float VolumeRecovery = .7f;
+        [Min(0)]
+        public float MaximumBulgeMm = 3;
+        public ContactRecovery RecoveryMode;
+        public Transform Direction;
+        [Range(-1, 1)]
+        public float DirectionBias;
+        public AnimationCurve RecoveryProfile =
+            new AnimationCurve(new Keyframe(0, 0), new Keyframe(.32f, 1), new Keyframe(1, 0));
+        [Range(0, 1)]
+        public float BaseSoftness = .6f;
+        public bool UseHumanoidJointProtection = true;
+        [Range(0, 1)]
+        public float JointProtection = .8f;
+        [Range(.02f, .5f)]
+        public float JointWidth = .2f;
+        public bool TreatPhysBonesAsSoft = true;
+        public AnimationCurve PhysBoneInfluence = AnimationCurve.EaseInOut(.01f, 0, .25f, 1);
+        public List<BoneInfluence> SoftBones = new List<BoneInfluence>();
+        public List<BoneInfluence> RigidBones = new List<BoneInfluence>();
+        [Range(0, 1)]
+        public float BoneAxisBlend;
+        public List<ContactRegion> Masks = new List<ContactRegion>();
+        public bool AdaptiveTessellation = true;
+        [Range(1, 3)]
+        public int SubdivisionLevels = 3;
+        [Min(0)]
+        public float RefinementWidthMm = 12;
+        [Min(.5f)]
+        public float TargetEdgeMm = 5;
+        [Min(0)]
+        public int AdditionalTriangles = 8000;
+        public bool SyncVisibility = true;
+        public bool FollowAnimatedShapes = true;
+        [Range(1, 4)]
+        public int ShapeSamples = 1;
+        public ContactPreview Visualization;
+#if UNITY_EDITOR
+        // Only suggest on component creation or Reset. Existing user selections are never re-guessed.
+        private void Reset()
+        {
+            InnerMeshes.Clear();
+            OuterMeshes.Clear();
+            var root = nadena.dev.ndmf.runtime.RuntimeUtil.FindAvatarInParents(transform);
+            if (root == null)
+                root = GetComponentInParent<Animator>(true)?.transform ?? transform.root;
+            var animator = root.GetComponent<Animator>();
+            var joints = new HashSet<Transform>();
+            if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.isHuman)
+                for (int id = 0; id <= (int)HumanBodyBones.RightHand; id++)
+                {
+                    var bone = animator.GetBoneTransform((HumanBodyBones)id);
+                    if (bone != null)
+                        joints.Add(bone);
+                }
+            float best = -1;
+            SkinnedMeshRenderer body = null;
+            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                var mesh = r.sharedMesh;
+                if (mesh == null || mesh.vertexCount == 0 || r.CompareTag("EditorOnly"))
+                    continue;
+                int used = 0;
+                if (joints.Count > 0 && mesh.isReadable)
+                {
+                    var bones = r.bones;
+                    var matched = new HashSet<Transform>();
+                    var weights = mesh.boneWeights;
+                    for (int k = 0; k < weights.Length; k++)
+                    {
+                        var w = weights[k];
+                        if ((uint)w.boneIndex0 < bones.Length && joints.Contains(bones[w.boneIndex0]))
+                            matched.Add(bones[w.boneIndex0]);
+                    }
+                    used = matched.Count;
+                }
+                float score = used * 3f + Mathf.Log(1 + mesh.vertexCount) + Mathf.Min(10, mesh.blendShapeCount * .15f) +
+                              (r.enabled && r.gameObject.activeSelf ? 1 : 0);
+                if (score <= best)
+                    continue;
+                best = score;
+                body = r;
+            }
+            if (body != null)
+                InnerMeshes.Add(body);
+            if (transform != root && (body == null || !body.transform.IsChildOf(transform)))
+                foreach (var r in GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    if (r != body && r.sharedMesh != null && !r.CompareTag("EditorOnly"))
+                        OuterMeshes.Add(r);
+        }
+#endif
+    }
+}

@@ -1715,11 +1715,17 @@ Reset clips set the combined shape to zero. Clips that restore the original
 defaults set it to 100. If three clips reset `abc`, `abcd` and `abce`, ALTO
 keeps `abc`, `d` and `e` independently controllable.
 
+Shapes that start at zero can also share a channel when the same clips write
+identical weight curves. ALTO adds their full deformation at weight 100 and
+sets the combined default to zero. This works for corrective animation from
+other build tools as well as hand-authored clips.
+
 ALTO checks which clips bind each shape, how Write Defaults applies across
 layers and whether the normalized curves stay within 0–100 between keys.
 Merged curves keep their timing, tangents and interpolation. ALTO keeps
-additive animations, immutable or shared bindings and nonzero curves in
-unnormalized Direct Blend Trees separate. Rescaling nonzero weights requires
+additive animations and immutable or shared bindings separate. It also skips
+rescaling when an unnormalized Direct Blend Tree can amplify a nonzero curve
+or feed back a retained value with Write Defaults off. Rescaling nonzero weights requires
 permission for numerical differences in animation outputs in the Optimization
 Policy. Existing **Optimize Zero Reset Animations** settings carry over
 automatically, including when the option was disabled.

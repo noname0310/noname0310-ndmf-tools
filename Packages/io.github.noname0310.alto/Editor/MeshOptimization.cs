@@ -65,11 +65,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             foreach (var shape in plan.Frozen) AddAtWeight(plan.Source, shape.Index, shape.Weight, result.Frozen, buffer);
             for (int i = 0; i < plan.Groups.Count; i++)
                 foreach (var shape in plan.Groups[i].Inputs)
-                    AddAtWeight(plan.Source, shape.Index, shape.Weight, result.Groups[i], buffer);
+                    AddAtWeight(plan.Source, shape.Index, plan.Groups[i].Animation.FullDeltaFromZero ? 100 : shape.Weight,
+                        result.Groups[i], buffer);
             if (plan.Effects != null)
             {
-                // A zero-default group, or a group whose weighted deltas cancel,
-                // has no output. Feed its removed bindings into the same downstream
+                // Groups whose weighted deltas cancel have no output. Feed
+                // their removed bindings into the same downstream
                 // dependency analysis as ineffective source shapes.
                 var retained = new List<ShapeDelta>();
                 int index = 0;
