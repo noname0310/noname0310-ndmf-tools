@@ -1,0 +1,6 @@
+{
+    "name": "Noname.MeshFieldDeformers",
+    "rootNamespace": "Noname.AvatarTools",
+    "references": ["nadena.dev.ndmf.runtime"],
+    "autoReferenced": true
+}

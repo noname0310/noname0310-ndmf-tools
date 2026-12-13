@@ -11,7 +11,7 @@ import { extractReleaseNotes } from './release-notes.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGES = {
-  'normal-field-offset': 'io.github.noname0310.normal-field-offset',
+  'mesh-field-deformers': 'io.github.noname0310.mesh-field-deformers',
   'blendshape-pose-override': 'io.github.noname0310.blendshape-pose-override',
   'alto': 'io.github.noname0310.alto',
 };

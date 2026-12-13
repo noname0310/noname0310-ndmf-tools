@@ -1,0 +1,41 @@
+{
+    "name": "Noname.MeshFieldDeformers.Editor",
+    "rootNamespace": "Noname.AvatarTools.Editor",
+    "references": [
+        "Noname.MeshFieldDeformers",
+        "Noname.ALTO.Editor",
+        "nadena.dev.ndmf",
+        "nadena.dev.ndmf.runtime",
+        "Unity.Collections",
+        "Unity.Burst",
+        "net.nekobako.MaskTextureEditor.Editor",
+        "com.anatawa12.avatar-optimizer.api.editor",
+        "nadena.dev.modular-avatar.core"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "overrideReferences": true,
+    "allowUnsafeCode": true,
+    "precompiledReferences": [
+        "System.Collections.Immutable.dll"
+    ],
+    "autoReferenced": true,
+    "versionDefines": [
+        {
+            "name": "nadena.dev.modular-avatar",
+            "expression": "1.18.0",
+            "define": "MFD_MA"
+        },
+        {
+            "name": "com.anatawa12.avatar-optimizer",
+            "expression": "1.8.0",
+            "define": "MFD_AAO"
+        },
+        {
+            "name": "net.nekobako.mask-texture-editor",
+            "expression": "1.3.0",
+            "define": "MFD_MASK_EDITOR"
+        }
+    ]
+}

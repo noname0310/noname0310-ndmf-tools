@@ -1,0 +1,284 @@
+using System;
+using UnityEngine;
+using Object = UnityEngine.Object;
+using SMR = UnityEngine.SkinnedMeshRenderer;
+
+namespace Noname.AvatarTools.Editor
+{
+    // Bounds the sum of omitted terms even if all their controls reach 100%
+    // together. Measure distance in world space and direction deltas in mesh
+    // space. A rejected frame must not spend any part of the budget.
+    internal sealed class ContactCorrectionBudget
+    {
+        private const float DirectionLimit = .01745f;
+        private Vector2[] spent;
+        internal int Omitted { get; private set; }
+        internal float MaxSpentMm { get; private set; }
+
+        internal bool TryOmit(Vector3[] world, Vector3[] normals, Vector3[] tangents, float toleranceMm)
+        {
+            if (!(toleranceMm > 0) || !float.IsFinite(toleranceMm))
+                return false;
+            spent ??= new Vector2[world.Length];
+            Vector2 Cost(int i) => new Vector2(world[i].magnitude * 1000,
+                Mathf.Sqrt(Mathf.Max(normals[i].sqrMagnitude, tangents[i].sqrMagnitude)));
+            for (int i = 0; i < world.Length; i++)
+            {
+                var total = spent[i] + Cost(i);
+                if (!(total.x <= toleranceMm && total.y <= DirectionLimit))
+                    return false;
+            }
+            for (int i = 0; i < world.Length; i++)
+            {
+                spent[i] += Cost(i);
+                MaxSpentMm = Mathf.Max(MaxSpentMm, spent[i].x);
+            }
+            Omitted++;
+            return true;
+        }
+    }
+
+    // A short-lived transaction on a build clone or preview proxy. Geometry and poses
+    // are evaluated before writing any correction to the mesh.
+    internal sealed class SurfaceOutput
+    {
+        internal readonly SMR Original, Renderer;
+        internal readonly Mesh Source;
+        internal Mesh Result, Draft;
+        internal bool Heatmap;
+        internal Bounds Bounds;
+        private readonly Bounds initialBounds;
+        private readonly float[] weights;
+        private Mesh subdividedInput;
+        private Matrix4x4[] inverse;
+        private ContactShading shading;
+        internal float ShadingRadius;
+        internal Vector3[] ShadingMetric;
+        private float maxOffset;
+        internal readonly ContactCorrectionBudget CorrectionBudget = new();
+
+        internal SurfaceOutput(SMR original, SMR renderer)
+        {
+            Original = original;
+            Renderer = renderer;
+            Source = renderer.sharedMesh;
+            initialBounds = Bounds = renderer.localBounds;
+            weights = new float[Source.blendShapeCount];
+            for (int i = 0; i < weights.Length; i++)
+                weights[i] = renderer.GetBlendShapeWeight(i);
+        }
+
+        internal void Bind(SMR target, Mesh mesh)
+        {
+            target.sharedMesh = mesh;
+            for (int i = 0; i < weights.Length; i++)
+                target.SetBlendShapeWeight(i, weights[i]);
+        }
+
+        internal void Replace(Mesh next)
+        {
+            if (next == null)
+                return;
+            var old = Result;
+            Result = next;
+            Bind(Renderer, next);
+            inverse = null;
+            shading = null;
+            if (old != null)
+                Object.DestroyImmediate(old);
+        }
+
+        internal void Restore()
+        {
+            Bind(Renderer, Source);
+            Renderer.localBounds = initialBounds;
+            Dispose();
+        }
+
+        internal void ApplyPose(Mesh mesh, ref Vector3[] p, ref Vector3[] n, ref Vector4[] t) =>
+            SkinnedSurface.ApplyShapePose(mesh, weights, ref p, ref n, ref t);
+
+        internal void LocalizeAxes(Vector3[] axis)
+        {
+            try
+            {
+                inverse = SkinnedSurface.InverseSkinning(Renderer, axis, inverse);
+            }
+            catch (InvalidOperationException)
+            {
+                // An unused singular bone must not invalidate an otherwise valid
+                // exact pose. Keep this draft stationary when it cannot be inverted.
+                Array.Clear(axis, 0, axis.Length);
+                return;
+            }
+            for (int i = 0; i < axis.Length; i++)
+                axis[i] = inverse[i].MultiplyVector(axis[i]);
+        }
+
+        internal void Dispose()
+        {
+            if (Result != null)
+                Object.DestroyImmediate(Result);
+            Result = null;
+            ReleaseInput();
+        }
+
+        private void ReleaseInput()
+        {
+            if (subdividedInput != null)
+                Object.DestroyImmediate(subdividedInput);
+            subdividedInput = null;
+        }
+
+        internal void EnsureCopy()
+        {
+            if (Result != null)
+                return;
+            var mesh = Object.Instantiate(Source);
+            mesh.name = Source.name + " (Contact)";
+            Replace(mesh);
+        }
+
+        // Corrections that share one output weight can be combined before
+        // writing the mesh. Rotate shading per term first: normal rotation is
+        // nonlinear even when the displacement itself is additive.
+        internal sealed class Frame
+        {
+            internal readonly Vector3[] Positions, Normals, Tangents;
+
+            internal Frame(Vector3[] positions, Vector3[] normals, Vector3[] tangents) =>
+                (Positions, Normals, Tangents) = (positions, normals, tangents);
+
+            internal void Add(Frame other)
+            {
+                for (int i = 0; i < Positions.Length; i++)
+                {
+                    Positions[i] += other.Positions[i];
+                    Normals[i] += other.Normals[i];
+                    Tangents[i] += other.Tangents[i];
+                }
+            }
+
+            internal bool Empty()
+            {
+                for (int i = 0; i < Positions.Length; i++)
+                    if (!Positions[i].Equals(Vector3.zero) || !Normals[i].Equals(Vector3.zero) ||
+                        !Tangents[i].Equals(Vector3.zero))
+                        return false;
+                return true;
+            }
+        }
+
+        internal bool Write(Vector3[] world, string key)
+        {
+            var frame = PrepareFrame(world, key != null);
+            if (frame == null)
+                return false;
+            CommitFrame(frame, key);
+            return true;
+        }
+
+        internal Frame PrepareFrame(Vector3[] world, bool defer, float toleranceMm = 0)
+        {
+            float peak = 0;
+            for (int i = 0; i < world.Length; i++)
+                peak = Mathf.Max(peak, world[i].sqrMagnitude);
+            if (peak < 1e-14f)
+                return null;
+            if (!SurfaceNormalField.Finite(peak))
+                throw new InvalidOperationException("Invalid contact displacement on " + Original.name);
+            // Never bind or append a corrective frame to the mesh still used by BakeMesh.
+            // A rebind can change skinned positions within the current frame, even when
+            // the new shape has zero weight. Keep the input stable across all samples.
+            if (defer && (Result == null || Result == Renderer.sharedMesh))
+            {
+                var input = Renderer.sharedMesh;
+                var copy = Object.Instantiate(input);
+                copy.name = Result == null ? input.name + " (Contact)" : input.name;
+                subdividedInput = Result;
+                Result = copy;
+            }
+            var pose = new float[weights.Length];
+            for (int i = 0; i < pose.Length; i++)
+                pose[i] = Renderer.GetBlendShapeWeight(i);
+            EnsureCopy();
+            inverse = SkinnedSurface.InverseSkinning(Renderer, world, inverse);
+            var vertices = Result.vertices;
+            var normals = Result.normals;
+            var tangents = Result.tangents;
+            var delta = new Vector3[world.Length];
+            var dn = new Vector3[delta.Length];
+            var dt = new Vector3[delta.Length];
+            for (int i = 0; i < delta.Length; i++)
+            {
+                if (world[i].Equals(Vector3.zero))
+                    continue;
+                delta[i] = inverse[i].MultiplyVector(world[i]);
+                if (!SurfaceNormalField.Finite(delta[i]))
+                    throw new InvalidOperationException("Invalid inverse skinning on " + Original.name);
+            }
+            if (normals.Length != 0 || tangents.Length != 0)
+            {
+                shading ??= new ContactShading(Result, vertices, normals, ShadingMetric);
+                var points = vertices;
+                var shadingNormals = normals;
+                var shadingTangents = tangents;
+                SkinnedSurface.ApplyShapePose(Result, pose, ref points, ref shadingNormals, ref shadingTangents);
+                shading.Rotate(points, delta, shadingNormals, shadingTangents, dn, dt, ShadingRadius);
+            }
+            if (toleranceMm > 0 && peak <= toleranceMm * toleranceMm * 1e-6f &&
+                CorrectionBudget.TryOmit(world, dn, dt, toleranceMm))
+                return null;
+            maxOffset += Mathf.Sqrt(peak);
+            return new Frame(delta, dn, dt);
+        }
+
+        internal void CommitFrame(Frame frame, string key)
+        {
+            var delta = frame.Positions;
+            var dn = frame.Normals;
+            var dt = frame.Tangents;
+            if (key == null)
+            {
+                var vertices = Result.vertices;
+                var normals = Result.normals;
+                var tangents = Result.tangents;
+                for (int i = 0; i < delta.Length; i++)
+                    if (!delta[i].Equals(Vector3.zero))
+                        vertices[i] += delta[i];
+                Result.vertices = vertices;
+                for (int i = 0; i < normals.Length; i++)
+                    if (!dn[i].Equals(Vector3.zero))
+                        normals[i] += dn[i];
+                for (int i = 0; i < tangents.Length; i++)
+                    if (!dt[i].Equals(Vector3.zero))
+                        tangents[i] += (Vector4)dt[i];
+                if (normals.Length > 0)
+                    Result.normals = normals;
+                if (tangents.Length > 0)
+                    Result.tangents = tangents;
+            }
+            else
+                Result.AddBlendShapeFrame(key, 100, delta, dn, dt);
+        }
+
+        internal void Finish()
+        {
+            if (Result == null)
+                return;
+            if (Result != Renderer.sharedMesh)
+                Bind(Renderer, Result);
+            ReleaseInput();
+            Result.RecalculateBounds();
+            var bounds = Result.bounds;
+            bounds.Encapsulate(Source.bounds);
+            Result.bounds = bounds;
+            var m = (Renderer.rootBone != null ? Renderer.rootBone : Renderer.transform).worldToLocalMatrix;
+            var pad = new Vector3(((Vector3)m.GetRow(0)).magnitude, ((Vector3)m.GetRow(1)).magnitude,
+                                  ((Vector3)m.GetRow(2)).magnitude);
+            Bounds = initialBounds;
+            Bounds.Expand(2 * maxOffset * pad);
+            Renderer.localBounds = Bounds;
+        }
+    }
+}

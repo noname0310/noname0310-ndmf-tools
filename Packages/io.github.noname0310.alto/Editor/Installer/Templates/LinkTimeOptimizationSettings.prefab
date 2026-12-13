@@ -450,6 +450,7 @@ MonoBehaviour:
   SimplifyUnusedStateLogic: 1
   SimplifyConstantBlendTrees: 1
   MergeSameWeightClips: 1
+  InlineBinarySwitches: 1
   BakeConstantMaterialProperties: 1
   BakeConstantMaterialSlots: 1
   RemoveUnusedMaterialProperties: 1

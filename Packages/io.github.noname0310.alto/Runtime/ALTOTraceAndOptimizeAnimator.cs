@@ -27,6 +27,9 @@ namespace Noname.AvatarTools
         [Tooltip("Merge disjoint static clips with identical weights in non-normalized Direct Blend Trees.")]
         public bool MergeSameWeightClips = true;
 
+        [Tooltip("Put static switch outputs in the clips that set an internal 0/1 parameter. This removes the relay layer and its one-frame delay. Disable this if the delay is intentional.")]
+        public bool InlineBinarySwitches = true;
+
         [Tooltip("Bake proven constant Float/Range properties and complete Color, Vector and texture-transform channel groups into build material copies. Changing authored starting values requires Optimization Policy permission. Partial groups, dynamic material swaps and native writers remain animated.")]
         public bool BakeConstantMaterialProperties = true;
 

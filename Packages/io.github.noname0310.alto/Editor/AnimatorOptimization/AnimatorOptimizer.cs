@@ -14,27 +14,28 @@ namespace Noname.AvatarTools.AnimatorOptimization
 {
     internal sealed class AnimatorOptimizationSettings
     {
-        internal bool Unreachable, UnusedParameters, ConstantTrees, MergeClips, Materials, MaterialSlots, MaterialOutputs, StateLogic, ParameterDeclarations;
-        internal bool Enabled => Unreachable || UnusedParameters || ConstantTrees || MergeClips || Materials || MaterialSlots || MaterialOutputs || StateLogic || ParameterDeclarations;
+        internal bool Unreachable, UnusedParameters, ConstantTrees, MergeClips, InlineSwitches, Materials, MaterialSlots, MaterialOutputs, StateLogic, ParameterDeclarations;
+        internal bool Enabled => Unreachable || UnusedParameters || ConstantTrees || MergeClips || InlineSwitches || Materials || MaterialSlots || MaterialOutputs || StateLogic || ParameterDeclarations;
         internal static AnimatorOptimizationSettings From(ALTOTraceAndOptimizeAnimator component) => new() {
             Unreachable = component.RemoveUnreachableStates, UnusedParameters = component.RemoveUnusedParameterCurves,
             ConstantTrees = component.SimplifyConstantBlendTrees, MergeClips = component.MergeSameWeightClips,
+            InlineSwitches = component.InlineBinarySwitches,
             Materials = component.BakeConstantMaterialProperties, MaterialOutputs = component.RemoveUnusedMaterialProperties,
             MaterialSlots = component.BakeConstantMaterialSlots,
             StateLogic = component.SimplifyUnusedStateLogic, ParameterDeclarations = component.RemoveUnusedParameterDeclarations };
-        internal bool Same(AnimatorOptimizationSettings other) => (Unreachable, UnusedParameters, ConstantTrees, MergeClips, Materials, MaterialSlots, MaterialOutputs, StateLogic, ParameterDeclarations)
-            == (other.Unreachable, other.UnusedParameters, other.ConstantTrees, other.MergeClips, other.Materials, other.MaterialSlots, other.MaterialOutputs, other.StateLogic, other.ParameterDeclarations);
+        internal bool Same(AnimatorOptimizationSettings other) => (Unreachable, UnusedParameters, ConstantTrees, MergeClips, InlineSwitches, Materials, MaterialSlots, MaterialOutputs, StateLogic, ParameterDeclarations)
+            == (other.Unreachable, other.UnusedParameters, other.ConstantTrees, other.MergeClips, other.InlineSwitches, other.Materials, other.MaterialSlots, other.MaterialOutputs, other.StateLogic, other.ParameterDeclarations);
     }
 
     internal sealed class AnimatorOptimizationReport
     {
-        internal int Layers, States, Transitions, ParameterCurves, DriverOperations, NativeFaceOperations, Behaviours, Branches, Trees, MergedClips, MaterialCurves, MaterialSlotCurves, InitialOutputs, StateMachines, ParameterDeclarations, MissingBindings;
+        internal int Layers, States, Transitions, ParameterCurves, DriverOperations, NativeFaceOperations, Behaviours, Branches, Trees, InlinedSwitches, MergedClips, MaterialCurves, MaterialSlotCurves, InitialOutputs, StateMachines, ParameterDeclarations, MissingBindings;
         internal int FoldedDriverOperations;
-        internal int Changes => Layers + States + Transitions + ParameterCurves + DriverOperations + FoldedDriverOperations + NativeFaceOperations + Behaviours + Branches + Trees + MergedClips + MaterialCurves + MaterialSlotCurves + StateMachines + ParameterDeclarations + MissingBindings;
+        internal int Changes => Layers + States + Transitions + ParameterCurves + DriverOperations + FoldedDriverOperations + NativeFaceOperations + Behaviours + Branches + Trees + InlinedSwitches + MergedClips + MaterialCurves + MaterialSlotCurves + StateMachines + ParameterDeclarations + MissingBindings;
         internal string Fallback;
         internal readonly AppliedProofReport ConstantOutputProofs = new();
         public override string ToString() => $"removed {States} states, {Transitions} transitions, {ParameterCurves} unused parameter curves, " +
-            $"{Layers} unused layers, {ParameterDeclarations} unused parameter declarations, {DriverOperations} unused Driver operations, {NativeFaceOperations} unused native FT operations, {Behaviours} empty behaviours, {Branches} empty branches, {MissingBindings} missing-target curves; simplified {StateMachines} unused state machines and {Trees} trees; merged {MergedClips} clips; baked {MaterialCurves} material curves" +
+            $"{Layers} unused layers, {ParameterDeclarations} unused parameter declarations, {DriverOperations} unused Driver operations, {NativeFaceOperations} unused native FT operations, {Behaviours} empty behaviours, {Branches} empty branches, {MissingBindings} missing-target curves; simplified {StateMachines} unused state machines and {Trees} trees; merged {MergedClips} clips; inlined {InlinedSwitches} binary switches; baked {MaterialCurves} material curves" +
             $" and {MaterialSlotCurves} material-slot curves ({InitialOutputs} changed initial outputs); folded {FoldedDriverOperations} constant Driver copies" +
             (ConstantOutputProofs.HasApplications ? "; constant-output proof assumptions: " + ConstantOutputProofs : "") +
             (Fallback == null ? "" : "; conservative fallback: " + Fallback);
@@ -59,6 +60,9 @@ namespace Noname.AvatarTools.AnimatorOptimization
             if (settings.Unreachable) PruneStates(controllers, analysis, report, finalParameterDeclarations);
             if (settings.StateLogic && finalParameterDeclarations)
                 report.FoldedDriverOperations = DriverConstantPropagation.Apply(avatar, controllers, preservedParameters, controllerEntries);
+            if (settings.InlineSwitches && finalParameterDeclarations)
+                report.InlinedSwitches = BinarySwitchInlining.Apply(avatar, controllers, controllerEntries,
+                    (preservedParameters ?? Array.Empty<string>()).Concat(dependencyRoots ?? Array.Empty<string>()));
             if (settings.UnusedParameters || settings.StateLogic) ParameterLiveness.RemoveUnusedCurves(avatar, controllers, report, preservedParameters, observableBinding,
                 removeDeadDriverOperations: settings.StateLogic || settings.MaterialOutputs && observableBinding != null,
                 followStateOutputs: settings.StateLogic, analysis: analysis, dependencyRoots: dependencyRoots, controllerEntries: controllerEntries);

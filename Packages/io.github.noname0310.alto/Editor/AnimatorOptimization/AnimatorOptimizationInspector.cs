@@ -15,6 +15,7 @@ namespace Noname.AvatarTools.AnimatorOptimization
             EditorGUILayout.PropertyField(serializedObject.FindProperty("SimplifyUnusedStateLogic"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("SimplifyConstantBlendTrees"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("MergeSameWeightClips"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("InlineBinarySwitches"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("BakeConstantMaterialProperties"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("BakeConstantMaterialSlots"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("RemoveUnusedMaterialProperties"));

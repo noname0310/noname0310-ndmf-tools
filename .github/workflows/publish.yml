@@ -34,6 +34,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ci/build.cmd BuildMultiPackageListing --root ci --list-publish-directory "$GITHUB_WORKSPACE/Website"
+      - name: Retire the old package ID once its replacement is published
+        run: |
+          jq 'if .packages["io.github.noname0310.mesh-field-deformers"].versions | length > 0
+              then del(.packages["io.github.noname0310.normal-field-offset"]) else . end' \
+            Website/index.json > "$RUNNER_TEMP/index.json"
+          mv "$RUNNER_TEMP/index.json" Website/index.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         id: pages-artifact

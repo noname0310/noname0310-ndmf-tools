@@ -1,0 +1,83 @@
+using System;
+using UnityEngine;
+using Box = Noname.AvatarTools.Editor.SurfaceNormalField.Box;
+
+namespace Noname.AvatarTools.Editor
+{
+    // One projection at the rest pose, scoped to a single topology level and
+    // surface pair. Rows contain the barycentric coefficients, limits and lift.
+    // Re-evaluate the full prism when either side can affect the intersection.
+    internal sealed class ContactProjection
+    {
+        internal readonly ContactSurface Body;
+        internal readonly GarmentFit Shell;
+        internal readonly ContactDeformation Profile;
+        internal readonly int[] Offsets;
+        internal readonly float[] Depth;
+        internal ContactPlane[] Rows;
+
+        internal ContactProjection(ContactSurface body, GarmentFit shell, ContactDeformation profile, bool refine)
+        {
+            Body = body;
+            Shell = shell;
+            Profile = profile;
+            int count = body.G.ContactTriangles.Length / 3;
+            if (refine)
+                Depth = new float[count];
+            else
+                Offsets = new int[count + 1];
+        }
+
+        internal void Complete(ContactPlane[] planes)
+        {
+            Rows = planes;
+            if (Offsets == null)
+                return;
+            for (int i = 1; i < Offsets.Length; i++)
+                Offsets[i] = checked(Offsets[i] + Offsets[i - 1]);
+        }
+
+        internal bool Match(ContactSurface body, GarmentFit shell, ContactDeformation profile, bool refine,
+                            out byte[] changed, out Box affected)
+        {
+            changed = null;
+            affected = default;
+            var old = Body.G;
+            var g = body.G;
+            if (Rows == null || (Depth != null) != refine || Profile != profile || Shell.Weight != shell.Weight ||
+                !shell.Field.SameTraversal(Shell.Field) || !g.Rep.AsSpan().SequenceEqual(old.Rep) ||
+                !g.ContactTriangles.AsSpan().SequenceEqual(old.ContactTriangles))
+                return false;
+
+            changed = new byte[g.Count];
+            if (Body != body)
+                for (int i = 0; i < g.Count; i++)
+                {
+                    int v = g.Rep[i];
+                    if (!g.P[v].Equals(old.P[v]) || !g.N[v].Equals(old.N[v]) ||
+                        !body.Direction[v].Equals(Body.Direction[v]) || body.Pin[i] != Body.Pin[i] ||
+                        body.Pressure[i] != Body.Pressure[i] || body.Softness[i] != Body.Softness[i])
+                        changed[i] = 1;
+                }
+
+            // Both bounds matter: an old contact may leave or a previously
+            // unrelated face may enter. Include the whole incident triangle,
+            // not just its changed corner. Refit preserves BVH traversal order.
+            affected = new Box(Vector3.positiveInfinity, Vector3.negativeInfinity);
+            var f = shell.Faces;
+            bool Moved(int v) => !shell.Fitted[v].Equals(Shell.Fitted[v]) ||
+                                  !shell.Delta[v].Equals(Shell.Delta[v]) ||
+                                  !shell.Direction[v].Equals(Shell.Direction[v]) ||
+                                  shell.Pressure[v] != Shell.Pressure[v];
+            for (int t = 0; t < f.Length; t += 3)
+            {
+                int a = f[t], b = f[t + 1], c = f[t + 2];
+                if (!Moved(a) && !Moved(b) && !Moved(c))
+                    continue;
+                affected = affected.Union(new Box(Shell.Fitted[a], Shell.Fitted[b], Shell.Fitted[c]))
+                                   .Union(new Box(shell.Fitted[a], shell.Fitted[b], shell.Fitted[c]));
+            }
+            return true;
+        }
+    }
+}

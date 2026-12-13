@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.37
+
+- Inline eligible binary FX relays by default. Turn off **Inline Binary Switches** in Trace And Optimize Animator to preserve the relay delay.
+- Expose editor APIs for switch analysis, binary clip placement and generating compatible BlendShape layers without running the avatar optimizer.
+
 ## 0.0.36
 
 - Merge matching zero-default BlendShapes driven by identical curves while retaining their original reset value.

@@ -1,0 +1,31 @@
+{
+  "name": "io.github.noname0310.mesh-field-deformers",
+  "displayName": "Mesh Field Deformers",
+  "version": "0.0.3",
+  "unity": "2022.3",
+  "description": "Fit layered clothing and deform soft surfaces with Normal Field Offset and Contact Deformation in NDMF builds and previews.",
+  "author": {
+    "name": "noname0310",
+    "email": "hjnam2014@gmail.com",
+    "url": "https://github.com/noname0310"
+  },
+  "license": "MIT OR Apache-2.0",
+  "licensesUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/LICENSE.md",
+  "documentationUrl": "https://github.com/noname0310/noname0310-ndmf-tools/tree/main/Packages/io.github.noname0310.mesh-field-deformers",
+  "changelogUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/Packages/io.github.noname0310.mesh-field-deformers/CHANGELOG.md",
+  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/mesh-field-deformers-v0.0.3/io.github.noname0310.mesh-field-deformers-0.0.3.zip",
+  "repo": "https://noname0310.github.io/noname0310-ndmf-tools/index.json",
+  "vpmDependencies": {
+    "io.github.noname0310.alto": ">=0.0.37 <1.0.0-a",
+    "nadena.dev.ndmf": ">=1.14.8 <2.0.0-a"
+  },
+  "dependencies": {
+    "com.unity.burst": "1.8.4",
+    "com.unity.collections": "2.1.4"
+  },
+  "legacyPackages": ["io.github.noname0310.normal-field-offset"],
+  "legacyFolders": {
+    "Assets/Noname/NormalFieldOffset": "a46d982f69c7a9b488beeaaf00e28f3b"
+  },
+  "keywords": ["vrchat", "ndmf", "avatar", "clothing", "mesh"]
+}
