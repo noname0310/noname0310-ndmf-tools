@@ -74,7 +74,6 @@ namespace Noname.AvatarTools.MaterialAtlas
 
         private static void Capture(BuildContext context, MaterialAtlasState state)
         {
-            EditorBuildReadiness.RequireReady();
             if (state.Deferred) return;
             var shader = Shader.Find(InputShader);
             if (shader == null) throw new InvalidOperationException("The material atlas input shader is missing.");

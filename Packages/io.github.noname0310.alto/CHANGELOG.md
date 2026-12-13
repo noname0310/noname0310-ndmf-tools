@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.35
+
+- Fix a **Material Atlas** build failure when the VRChat SDK resumes a multi-platform upload immediately after switching platforms. ALTO now checks TexTransTool's compute resources when atlas packing begins, so a ready backend can proceed before the next Editor update.
+- Report a specific error if TexTransTool is still initializing. Keep the existing readiness checks for starting a new build analysis.
+- Add regression tests for the **Preserve** and **Chain** atlas policies during platform switches.
+
 ## 0.0.34
 
 - Speed up repeated shader analysis in **Remove Unused Material Resources** and mesh optimization. ALTO now remembers when identical inputs reach a fixed analysis limit or the compiled shader cannot identify a unique resource binding.

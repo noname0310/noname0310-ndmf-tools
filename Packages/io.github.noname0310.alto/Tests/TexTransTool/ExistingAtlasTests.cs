@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using nadena.dev.ndmf;
 using net.rs64.TexTransTool.TextureAtlas;
 using Noname.AvatarTools.Build;
@@ -262,6 +263,26 @@ namespace Noname.AvatarTools.MaterialAtlas.Tests
 
         [TestCase(ExistingAtlasPolicy.Preserve)] [TestCase(ExistingAtlasPolicy.Chain)]
         public void FinalAtlasPackingIncludesLaterMeshesAfterSettingsAreStrippedAndRunsOnce(ExistingAtlasPolicy mode)
+            => VerifyFinalAtlasPacking(mode);
+
+        [TestCase(ExistingAtlasPolicy.Preserve)] [TestCase(ExistingAtlasPolicy.Chain)]
+        public void FinalAtlasCanFinishAfterBackendInitializationBeforeNextEditorUpdate(ExistingAtlasPolicy mode)
+        {
+            // Reproduce the interval after TTT has initialized but before ALTO's
+            // first update. The real backend and the normal analysis gate stay in use.
+            var initialized = typeof(EditorBuildReadiness).GetProperty(nameof(EditorBuildReadiness.Initialized),
+                BindingFlags.Static | BindingFlags.NonPublic);
+            bool previous = EditorBuildReadiness.Initialized;
+            try
+            {
+                initialized.SetValue(null, false);
+                Assert.Throws<InvalidOperationException>(EditorBuildReadiness.RequireReady);
+                VerifyFinalAtlasPacking(mode);
+            }
+            finally { initialized.SetValue(null, previous); }
+        }
+
+        private void VerifyFinalAtlasPacking(ExistingAtlasPolicy mode)
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) Assert.Ignore("Requires a GPU.");
             state.Settings.MaterialConversion = AtlasMaterialConversionTiming.AfterGenerators;

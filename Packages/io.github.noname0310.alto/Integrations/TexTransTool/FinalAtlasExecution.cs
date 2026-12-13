@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using nadena.dev.ndmf;
+using net.rs64.TexTransCore;
 using net.rs64.TexTransTool.TextureAtlas;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -26,7 +27,8 @@ namespace Noname.AvatarTools.MaterialAtlas
             var apply = typeof(AtlasTexture).GetMethod("Apply", Instance);
             var transferred = holderType?.GetField("Transferred", Instance);
             var originEqual = domainType?.GetMethod("OriginEqual", Instance);
-            if (domainType == null || holderType == null || apply == null || transferred == null || originEqual == null)
+            var getEngine = domainType?.GetMethod("GetTexTransCoreEngineForUnity", Instance, null, Type.EmptyTypes, null);
+            if (domainType == null || holderType == null || apply == null || transferred == null || originEqual == null || getEngine == null)
                 throw new InvalidOperationException("ALTO final atlas execution requires the supported TexTransTool 1.0.2 domain API.");
             var holder = Activator.CreateInstance(holderType);
             object domain = null;
@@ -39,6 +41,12 @@ namespace Noname.AvatarTools.MaterialAtlas
                 domain = Activator.CreateInstance(domainType, new object[] { renderers, holder });
                 try
                 {
+                    // After a platform switch the SDK can resume between TTT's delayCall
+                    // and the next Editor update. Check the engine used by AtlasTexture
+                    // here. An in-flight synchronous build cannot wait for another tick.
+                    if (getEngine.Invoke(domain, null) is not ITexTransComputeKeyQuery engine || engine.StandardComputeKey == null)
+                        throw new InvalidOperationException("TexTransTool has not initialized the compute resources required by ALTO Material Atlas. " +
+                            "Wait for the platform switch and asset imports to finish, then retry the build.");
                     foreach (var atlas in backend.Atlases)
                         if (atlas.AtlasTargetMaterials.Count != 0) apply.Invoke(atlas, new[] { domain });
                 }

@@ -3,6 +3,8 @@ using UnityEditor;
 
 namespace Noname.AvatarTools.Build
 {
+    // Admission check for starting a new analysis. SDK callbacks run inside
+    // an existing build and must check the resources they actually consume.
     [InitializeOnLoad]
     internal static class EditorBuildReadiness
     {
