@@ -43,7 +43,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                 context.GetState<OptimizationBuildReport>().Messages.Add("Initial visibility retained: unverified external parameter declarations.");
                 return 0;
             }
-            var analysis = AnimatorReachability.Analyze(context.AvatarRootObject, entries.Values, policy.Preserved);
+            var analysis = AnimatorReachability.AnalyzeWithOwners(context.AvatarRootObject, entries, policy.Preserved);
             var index = AvatarAnimationIndex.Create(context.AvatarRootObject, entries,
                 lease.Services.ObjectPathRemapper.GetVirtualToRealPathMap(), policy.Preserved);
             return Bake(context.AvatarRootObject, index, analysis, state.Scope,
@@ -71,6 +71,7 @@ namespace Noname.AvatarTools.ParameterPolicy
             var liveClips = new HashSet<VirtualClip>(index.Controllers.SelectMany(analysis.Clips));
             var removals = new Dictionary<VirtualClip, HashSet<EditorCurveBinding>>();
             var bindingCache = new Dictionary<VirtualMotion, HashSet<EditorCurveBinding>>();
+            var outputs = new FxPropertyOutput(index.ControllerEntries, analysis);
             int changed = 0;
             var groups = index.Bindings.Where(u => !u.Binding.isPPtrCurve &&
                 (u.Binding.type == typeof(GameObject) && u.Binding.propertyName == "m_IsActive" ||
@@ -84,12 +85,11 @@ namespace Noname.AvatarTools.ParameterPolicy
                 bool initial = target is GameObject gameObject ? gameObject.activeSelf : ((Renderer)target).enabled;
                 var uses = group.Select(p => p.Use).Distinct().ToArray();
                 var first = uses[0];
-                // Unreachable states can remain solely to preserve Write Defaults binding
-                // coverage. Their curve values are not possible outputs. Pick a candidate
-                // from a live clip, then prove it against every reachable writer state below.
-                var live = uses.FirstOrDefault(u => liveClips.Contains(u.Clip));
-                if (live == null || !MotionAnalysis.Constant(live.Curve, out float value, preserveZeroSign: false) || value != 0 && value != 1 ||
-                    initial == (value == 1)) continue;
+                // Only the opposite Boolean needs initialization. A lower layer or
+                // transient startup clip may write the scene value first.
+                float value = initial ? 0 : 1;
+                if (!uses.Any(u => liveClips.Contains(u.Clip) &&
+                    MotionAnalysis.Constant(u.Curve, out float candidate, preserveZeroSign: false) && candidate == value)) continue;
                 if (transform == avatar.transform || !scope.Contains(transform) ||
                     preservation?.Protected(transform) == true || target is Component component && preservation?.Protected(component) == true) continue;
                 string reason = null;
@@ -102,7 +102,8 @@ namespace Noname.AvatarTools.ParameterPolicy
                 else if (uses.Select(u => u.Binding).Distinct().Count() != 1) reason = "multiple animation binding aliases";
                 var writers = uses.SelectMany(u => contexts[u.Clip]).ToArray();
                 if (reason == null && writers.Any(c => !IsFx(c.Owner))) reason = "visibility is not exclusively controlled by FX";
-                if (reason == null)
+                if (reason == null && !outputs.MatchesFinalOverride(writers.Select(c => (c.Owner, c.Layer)),
+                        first.Binding, value, bindingCache, ConstantOutputKind.Discrete))
                 {
                     var caches = new[] { new Dictionary<VirtualMotion, bool>(), new Dictionary<VirtualMotion, bool>() };
                     foreach (var writer in writers.GroupBy(c => (c.Controller, c.Layer)).Select(g => g.First()))
@@ -116,7 +117,7 @@ namespace Noname.AvatarTools.ParameterPolicy
                         { reason = "an additive or synchronized layer can change the output"; break; }
                         if (layer != writer.Controller.Layers.First() && layer.DefaultWeight != 1)
                         { reason = "FX layer '" + layer.Name + "' does not have full default weight"; break; }
-                        if (FxPropertyOutput.WeightCanChange(index.ControllerEntries, writer.Controller, writer.Layer, analysis))
+                        if (outputs.WeightCanChange(writer.Controller, writer.Layer))
                         { reason = "an SDK behaviour can change the FX playable or writer layer weight"; break; }
                         var states = layer.AllReachableNodes().OfType<VirtualState>().Where(analysis.IsReachable).ToArray();
                         if (states.Length == 0 || states.Any(s => !ConstantPropertyOutput.Matches(s.Motion, first.Binding, value,

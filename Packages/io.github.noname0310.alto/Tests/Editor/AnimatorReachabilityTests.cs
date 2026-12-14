@@ -18,6 +18,54 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
     public sealed partial class BlendShapeOptimizationTests
     {
+        [TestCase("OtherPlayable", true)]
+        [TestCase("OtherLayer", true)]
+        [TestCase("VirtualWriter", false)]
+        [TestCase("PhysicalWriter", false)]
+        [TestCase("WholeFx", false)]
+        [TestCase("SharedController", false)]
+        [TestCase("ExternalInput", false)]
+        [TestCase("DifferentWrite", false)]
+        public void AnimatorParameterCurveProofScopesControlsToTheWriter(string mode, bool constant)
+        {
+            var clip = StaticCurve(EditorCurveBinding.FloatCurve("", typeof(Animator), "Signal"), mode == "DifferentWrite" ? 1 : 0);
+            var source = Controller(Clip());
+            source.AddParameter("Signal", AnimatorControllerParameterType.Float);
+            var clone = new CloneContext(GenericPlatformAnimatorBindings.Instance);
+            var fx = clone.Clone(source);
+            var layer = clone.Clone(Controller(clip)).Layers.Single();
+            fx.AddLayer(new LayerPriority(0), layer);
+            var action = clone.Clone(Controller(Clip()));
+            var entries = new Dictionary<object, VirtualAnimatorController>
+            {
+                [VRCAvatarDescriptor.AnimLayerType.FX] = fx,
+                [VRCAvatarDescriptor.AnimLayerType.Action] = action
+            };
+            var state = action.Layers.First().StateMachine.DefaultState;
+            if (mode == "SharedController") entries[VRCAvatarDescriptor.AnimLayerType.Gesture] = fx;
+            if (mode == "OtherPlayable" || mode == "WholeFx")
+            {
+                var control = Track(ScriptableObject.CreateInstance<VRCPlayableLayerControl>());
+                control.layer = mode == "OtherPlayable" ? VRC_PlayableLayerControl.BlendableLayer.Action : VRC_PlayableLayerControl.BlendableLayer.FX;
+                control.goalWeight = 0;
+                state.Behaviours = state.Behaviours.Add(control);
+            }
+            else
+            {
+                var control = Track(ScriptableObject.CreateInstance<VRCAnimatorLayerControl>());
+                control.playable = VRC_AnimatorLayerControl.BlendableLayer.FX;
+                if (mode == "VirtualWriter") state = fx.Layers.First().StateMachine.DefaultState;
+                control.layer = mode == "VirtualWriter" ? layer.VirtualLayerIndex : mode == "PhysicalWriter" ? 1 : 0;
+                control.goalWeight = 0;
+                state.Behaviours = state.Behaviours.Add(control);
+            }
+            var analysis = AnimatorReachability.AnalyzeWithOwners(root, entries, mode == "ExternalInput" ? new[] { "Signal" } : null);
+            Assert.That(analysis.FallbackReason, Is.Null);
+            Assert.That(analysis.Values("Signal").TryGetConstant(out float value), Is.EqualTo(constant));
+            if (constant) Assert.That(value, Is.Zero);
+            Assert.That(AnimatorReachability.Analyze(root, entries.Values).Values("Signal").TryGetConstant(out _), Is.False);
+        }
+
         [Test]
         public void ReachabilityConditionCacheTracksImmutableConditionReplacement()
         {

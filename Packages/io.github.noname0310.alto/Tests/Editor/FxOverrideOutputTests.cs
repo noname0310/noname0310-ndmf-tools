@@ -95,6 +95,50 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             return transition;
         }
 
+        [TestCase("Guaranteed", true)]
+        [TestCase("EarlierImpossible", true)]
+        [TestCase("UnknownGuard", false)]
+        [TestCase("FallbackFirst", false)]
+        [TestCase("ReturnsToFallback", false)]
+        [TestCase("AnyState", false)]
+        [TestCase("Muted", false)]
+        public void FxEntryPriorityRequiresAnAbsorbingDefaultAndAnUnambiguousEntry(string mode, bool expected)
+        {
+            Mesh("a"); var settings = ObjectSettings(); var obj = PolicyChild("Output");
+            obj.SetActive(false);
+            var binding = EditorCurveBinding.FloatCurve(obj.name, typeof(GameObject), "m_IsActive");
+            var fixture = VisibilityOverride(binding, false, true);
+            var machine = fixture.Machine;
+            machine.anyStateTransitions = new AnimatorStateTransition[0];
+            var fallback = machine.defaultState;
+            machine.defaultState = fixture.Output;
+            if (mode == "FallbackFirst") Track(machine.AddEntryTransition(fallback));
+            if (mode == "EarlierImpossible")
+                Track(machine.AddEntryTransition(fallback)).AddCondition(AnimatorConditionMode.Greater, 0.5f, "Gate");
+            var entry = Track(machine.AddEntryTransition(fixture.Output));
+            entry.AddCondition(AnimatorConditionMode.Less, 0.5f, "Gate");
+            entry.mute = mode == "Muted";
+            Track(machine.AddEntryTransition(fallback));
+            if (mode == "ReturnsToFallback") Edge(fixture.Output, fallback, "Gate", 0.5f, AnimatorConditionMode.Less);
+            if (mode == "AnyState")
+                Track(machine.AddAnyStateTransition(fallback)).AddCondition(AnimatorConditionMode.Less, 0.5f, "Gate");
+            if (mode == "UnknownGuard")
+                FreezeExpressions(new VRCExpressionParameters.Parameter { name = "Gate", valueType = VRCExpressionParameters.ValueType.Float });
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(fixture.Controller);
+            var overlay = controller.Layers.Last().StateMachine;
+            var count = overlay.EntryTransitions.Count;
+            if (expected)
+            {
+                var samples = SampleFrozen(fixture.Controller, (p, i) => { }, 12, () => obj.activeSelf ? 1 : 0);
+                Assert.That(samples, Is.All.EqualTo(0));
+                obj.SetActive(false);
+            }
+            OptimizeObjectCurves(controller, settings);
+            var removed = !controller.AllReachableNodes().OfType<VirtualClip>().Any(c => c.GetFloatCurve(binding) != null);
+            Assert.That(removed, Is.EqualTo(expected));
+            Assert.That(overlay.EntryTransitions.Count, Is.EqualTo(count));
+        }
+
         [TestCase("MissingEntry")] [TestCase("EntryReturnsToInitial")] [TestCase("DelayedInitial")]
         [TestCase("InitialExitTime")] [TestCase("PossibleReturn")] [TestCase("UnknownEntry")]
         public void InitialOutputProofRetainsUncertainExitAndEntryPaths(string mode)

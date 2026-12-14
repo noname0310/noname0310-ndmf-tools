@@ -70,6 +70,8 @@ namespace Noname.AvatarTools.Analysis
         private bool fallback;
         private readonly bool reuseFixedInputs;
         private readonly bool parameterWeightsUncertain;
+        private readonly VirtualAnimatorController fxController;
+        private readonly HashSet<VirtualLayer> stableFxLayers;
         private bool valueFlowComplete;
         private ParameterDriverStorage driverStorage;
         internal int StateCount { get; private set; }
@@ -103,6 +105,10 @@ namespace Noname.AvatarTools.Analysis
             IEnumerable<string> preservedParameters = null, bool reuseFixedInputs = true)
             => AnalyzeCore(avatar, source, preservedParameters, null, reuseFixedInputs: reuseFixedInputs);
 
+        internal static AnimatorReachability AnalyzeWithOwners(GameObject avatar,
+            IDictionary<object, VirtualAnimatorController> entries, IEnumerable<string> preservedParameters = null)
+            => AnalyzeCore(avatar, entries.Values, preservedParameters, null, entries: entries);
+
         // An explicit caller-owned input model. Ordinary reachability continues
         // to treat every expression input as unknown; no global assumption changes.
         internal static AnimatorReachability AnalyzeWithInputBounds(GameObject avatar, IEnumerable<VirtualAnimatorController> source,
@@ -118,10 +124,10 @@ namespace Noname.AvatarTools.Analysis
 
         private static AnimatorReachability AnalyzeCore(GameObject avatar, IEnumerable<VirtualAnimatorController> source,
             IEnumerable<string> preservedParameters, bool? local, IReadOnlyDictionary<string, ParameterValues> expressionInputs = null,
-            bool reuseFixedInputs = true)
+            bool reuseFixedInputs = true, IDictionary<object, VirtualAnimatorController> entries = null)
         {
             using var cost = AnalysisCost.Measure("Animator reachability");
-            var result = new AnimatorReachability(source.Distinct().ToArray(), reuseFixedInputs) { LocalInstance = local };
+            var result = new AnimatorReachability(source.Distinct().ToArray(), reuseFixedInputs, entries) { LocalInstance = local };
             using (AnalysisCost.Measure("Reachability inputs"))
             {
                 result.InitializeInputs(avatar, expressionInputs);
@@ -148,13 +154,24 @@ namespace Noname.AvatarTools.Analysis
             return result;
         }
 
-        private AnimatorReachability(VirtualAnimatorController[] source, bool reuseFixedInputs)
+        private AnimatorReachability(VirtualAnimatorController[] source, bool reuseFixedInputs,
+            IDictionary<object, VirtualAnimatorController> entries)
         {
             this.reuseFixedInputs = reuseFixedInputs;
             controllers = source;
             parameterWeightsUncertain = ParameterSpecialization.Behaviours(source.SelectMany(c => c.AllReachableNodes())).Any(b =>
                 b is VRC_AnimatorLayerControl layer && (layer.goalWeight != 1 || !MotionAnalysis.Finite(layer.blendDuration)) ||
                 b is VRC_PlayableLayerControl playable && (playable.goalWeight != 1 || !MotionAnalysis.Finite(playable.blendDuration)));
+            // Parameter values determine reachability, so include controls in *all* states
+            // here. A reachable-only scan would depend on the fact it is trying to prove.
+            if (parameterWeightsUncertain && entries != null &&
+                entries.TryGetValue(VRCAvatarDescriptor.AnimLayerType.FX, out var fx) &&
+                entries.Values.Count(c => c == fx) == 1 && fx.Layers.FirstOrDefault()?.AvatarMask == null)
+            {
+                fxController = fx;
+                var controls = new FxPropertyOutput.WeightControls(entries, null);
+                stableFxLayers = new HashSet<VirtualLayer>(fx.Layers.Where(l => !controls.CanChange(fx, l)));
+            }
             foreach (var controller in controllers)
             {
                 live.Add(controller, new());
@@ -438,7 +455,8 @@ namespace Noname.AvatarTools.Analysis
             if (!motionInputs.TryGetValue(motion, out var inputs))
                 motionInputs.Add(motion, inputs = ParameterSpecialization.Reads(motion.AllReachableNodes())
                     .Where(n => !string.IsNullOrEmpty(n)).Distinct().ToArray());
-            bool supported = !parameterWeightsUncertain && (layer == controller.Layers.First() || layer.DefaultWeight == 1) &&
+            bool supported = (!parameterWeightsUncertain || controller == fxController && stableFxLayers.Contains(layer)) &&
+                (layer == controller.Layers.First() || layer.DefaultWeight == 1) &&
                 layer.AvatarMask == null && layer.SyncedLayerIndex == -1 &&
                 layer.BlendingMode == AnimatorLayerBlendingMode.Override && clips.All(c =>
                     !c.IsMarkerClip && !c.Legacy && c.AdditiveReferencePoseClip == null &&

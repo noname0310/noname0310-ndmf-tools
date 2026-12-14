@@ -190,8 +190,13 @@ namespace Noname.AvatarTools.Analysis
             var initial = machine.DefaultState;
             if (initial == null || !states.Contains(initial)) return states;
             var first = Enabled(initial.Transitions).FirstOrDefault(analysis.CanTake);
-            if (first == null || !Immediate(first, analysis)) return states;
             var entry = Enabled(machine.EntryTransitions).FirstOrDefault(analysis.CanTake);
+            // A flat machine can start at the default state or select an Entry edge.
+            // If both select the same absorbing state, later fallback edges cannot
+            // expose a lower layer. Keep the full graph for behaviour reachability.
+            if (first == null && entry != null && !entry.IsExit && entry.DestinationStateMachine == null &&
+                entry.DestinationState == initial && Guaranteed(entry, analysis)) return new[] { initial };
+            if (first == null || !Immediate(first, analysis)) return states;
             // Entry selection is used only after an actual Exit transition. Unity
             // does not necessarily select the matching Entry edge on startup.
             VirtualState Destination(VirtualTransitionBase transition)
@@ -232,7 +237,7 @@ namespace Noname.AvatarTools.Analysis
         // The reachable behaviour inventory is shared by all layer queries in
         // this analysis only. Keep ownership: FX references use virtual indices,
         // while controls in other playables use the writer's physical ordering.
-        private sealed class WeightControls
+        internal sealed class WeightControls
         {
             private readonly bool playable;
             private readonly List<(object Owner, VirtualAnimatorController Controller, int Layer)> layers = new();
@@ -243,7 +248,7 @@ namespace Noname.AvatarTools.Analysis
                 foreach (var entry in entries)
                 foreach (var node in entry.Value.AllReachableNodes())
                 {
-                    var behaviours = node is VirtualState state ? analysis.IsReachable(state) ? state.Behaviours : Enumerable.Empty<StateMachineBehaviour>() :
+                    var behaviours = node is VirtualState state ? analysis == null || analysis.IsReachable(state) ? state.Behaviours : Enumerable.Empty<StateMachineBehaviour>() :
                         node is VirtualStateMachine machine ? machine.Behaviours : Enumerable.Empty<StateMachineBehaviour>();
                     foreach (var behaviour in behaviours)
                     {

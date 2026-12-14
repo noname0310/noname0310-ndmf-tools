@@ -24,7 +24,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             entries ??= new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
             var index = AvatarAnimationIndex.Create(root, entries, null, preserved);
-            return InitialVisibilityPolicy.Bake(root, index, AnimatorReachability.Analyze(root, entries.Values, preserved),
+            return InitialVisibilityPolicy.Bake(root, index, AnimatorReachability.AnalyzeWithOwners(root, entries, preserved),
                 scope ?? preservation.Scope, preservation, new List<string>());
         }
 
@@ -94,6 +94,31 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(before, Is.All.EqualTo(0));
             Assert.That(AnimationUtility.GetEditorCurve((AnimationClip)states[0].state.motion, binding), Is.Not.Null);
             Assert.That(BakeVisibility(controller, preservation), Is.Zero, "A second pass must not change the result.");
+        }
+
+        [TestCase(false, false)] [TestCase(false, true)]
+        [TestCase(true, false)] [TestCase(true, true)]
+        public void InitialVisibilityUsesSettledOutputEvenWhenFirstClipMatchesScene(bool rendererProperty, bool writeDefaults)
+        {
+            Mesh("a"); var settings = ObjectSettings(); var obj = PolicyChild("Output");
+            var target = obj.AddComponent<MeshRenderer>();
+            var binding = EditorCurveBinding.FloatCurve(obj.name, rendererProperty ? typeof(MeshRenderer) : typeof(GameObject),
+                rendererProperty ? "m_Enabled" : "m_IsActive");
+            var source = Controller(StaticCurve(binding, 1), StaticCurve(binding, 0));
+            source.AddParameter("Gate", AnimatorControllerParameterType.Float);
+            var machine = source.layers[0].stateMachine;
+            foreach (var state in machine.states) state.state.writeDefaultValues = writeDefaults;
+            var edge = Edge(machine.defaultState, machine.states[1].state, "Gate", 0.5f, AnimatorConditionMode.Less);
+            edge.hasExitTime = false; edge.duration = 0;
+            float Visible() => (rendererProperty ? target.enabled : obj.activeSelf) ? 1 : 0;
+            var before = SampleFrozen(source, (p, i) => { }, 8, Visible);
+            obj.SetActive(true); target.enabled = true;
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(source);
+            Assert.That(BakeVisibility(controller, settings), Is.EqualTo(1));
+            Assert.That(Visible(), Is.Zero);
+            var after = SampleFrozen(CommitAnimator(controller, root), (p, i) => { }, 8, Visible);
+            Assert.That(before, Is.All.EqualTo(0));
+            Assert.That(after, Is.EqualTo(before));
         }
 
         [TestCase("PlayableWeight", false)] [TestCase("LayerWeight", false)]

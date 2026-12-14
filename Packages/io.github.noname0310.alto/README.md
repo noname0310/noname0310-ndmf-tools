@@ -642,8 +642,11 @@ external-only sensors still require explicit input freezing.
   particle stop actions and auto-destroying trails retain their visibility targets.
   A full-weight FX override can prove the final visibility even when lower layers
   write different values. Known immediate transitions from Any State or the
-  initial state are considered, including root Exit/Entry transitions. States,
-  callbacks and clip timing remain intact. Missing upper-layer tracks can expose
+  initial state are considered, including root Exit/Entry transitions. In a flat
+  state machine, later Entry branches cannot affect visibility when the first
+  guaranteed branch selects the default state, no earlier branch can run and
+  no transition can leave that state. States, callbacks and clip timing remain
+  intact. Missing upper-layer tracks can expose
   lower outputs even with Write Defaults enabled; they are not assumed constant.
   Delayed, masked, weight-controlled or uncertain paths remain unchanged.
   Use the explicit **Bake Initial Visibility** policy below to allow that change.
@@ -1562,12 +1565,19 @@ contributors, without disabling the unrelated features.
 **Bake Initial Visibility** is disabled by default. Enable it to initialize
 objects and renderers to proven constant FX Active/Enabled outputs after
 parameter specialization. It uses this policy's scope and platform selection.
-This changes initialization callbacks and visibility before the first Animator
-evaluation. All reachable motions must guarantee the same boolean output at
-full layer weight; dynamic outputs, masks, ambiguous bindings, native visibility
-writers and explicit preservation prevent baking. Occlusion and object cleanup
-then use the resulting static visibility. The option does not pick one state
-from an otherwise dynamic Animator.
+This can change initialization callbacks and visibility before the first Animator
+evaluation. A full-weight FX override can establish the final value even if a
+lower layer or an immediate startup transition writes the opposite value.
+Dynamic outputs, ambiguous bindings, native visibility writers and explicit
+preservation prevent baking. Occlusion and object cleanup then use the resulting
+static visibility.
+
+Both visibility options can follow an intermediate FX parameter when its
+initial value and every possible write agree. A weight control on an unrelated
+layer does not invalidate that proof. ALTO checks the FX playable and the
+actual writing layer, including controls from other playables. Unresolved
+controller ownership and external inputs keep the analysis conservative.
+
 Unreachable clips retained for Write Defaults binding coverage do not contribute
 motion values to this proof. Their bindings remain subject to the same safety
 checks before a proven constant output is baked.

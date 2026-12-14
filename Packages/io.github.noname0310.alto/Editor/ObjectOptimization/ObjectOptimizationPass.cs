@@ -149,7 +149,7 @@ namespace Noname.AvatarTools.ObjectOptimization
                 var controllers = entries.Values.Distinct().ToArray();
                 CaptureConsumers(context, entries);
                 var policy = ParameterPolicyPass.Resolve(context, entries);
-                var analysis = AnimatorReachability.Analyze(avatar, controllers, policy.Preserved);
+                var analysis = AnimatorReachability.AnalyzeWithOwners(avatar, entries, policy.Preserved);
                 string unsupported = ObjectOptimizationSafety.UnsupportedRuntime(avatar);
                 if (policy.Uncertain || analysis.FallbackReason != null || unsupported != null)
                 {

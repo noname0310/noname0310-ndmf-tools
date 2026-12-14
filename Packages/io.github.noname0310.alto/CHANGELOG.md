@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.39
+
+- Fix missed visibility optimizations after freezing clothing toggles. ALTO can now prove that an intermediate FX parameter stays constant when unrelated layers change weight.
+- **Bake Constant Visibility** now recognizes a fixed default state when the first guaranteed Entry transition selects it and no transition can leave it. This lets ALTO remove hidden meshes and merge compatible visible meshes.
+- **Bake Initial Visibility** now accounts for immediate startup transitions and full-weight FX overrides when the final visibility differs from the scene value.
+
 ## 0.0.38
 
 - Merge eligible corrective BlendShapes driven by the same animation after mesh assembly, even when an earlier mesh edit lost the original shape mapping. ALTO checks the current animation and respects optimization scope and exclusions.
