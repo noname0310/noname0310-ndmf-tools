@@ -44,6 +44,8 @@ namespace Noname.AvatarTools.Editor
     {
         internal readonly SMR Original, Renderer;
         internal readonly Mesh Source;
+        private Mesh retained;
+        internal Mesh PreviewSource => retained != null ? retained : Source;
         internal Mesh Result, Draft;
         internal bool Heatmap;
         internal Bounds Bounds;
@@ -90,8 +92,11 @@ namespace Noname.AvatarTools.Editor
 
         internal void Restore()
         {
-            Bind(Renderer, Source);
-            Renderer.localBounds = initialBounds;
+            if (Renderer != null)
+            {
+                Bind(Renderer, Source);
+                Renderer.localBounds = initialBounds;
+            }
             Dispose();
         }
 
@@ -115,8 +120,21 @@ namespace Noname.AvatarTools.Editor
                 axis[i] = inverse[i].MultiplyVector(axis[i]);
         }
 
+        // The upstream filter can destroy its private input as soon as the
+        // old pipeline is retired. Drafts and vertex streams still need it.
+        internal void RetainPreviewSource()
+        {
+            if (Source == Original.sharedMesh)
+                return;
+            retained = Object.Instantiate(Source);
+            retained.hideFlags = HideFlags.HideAndDontSave;
+        }
+
         internal void Dispose()
         {
+            if (retained != null)
+                Object.DestroyImmediate(retained);
+            retained = null;
             if (Result != null)
                 Object.DestroyImmediate(Result);
             Result = null;

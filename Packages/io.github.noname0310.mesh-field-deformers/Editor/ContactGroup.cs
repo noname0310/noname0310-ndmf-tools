@@ -18,6 +18,10 @@ namespace Noname.AvatarTools.Editor
         internal static IEnumerable<SMR> ActiveOuters(ContactDeformation c) =>
             c.OuterMeshes.Where(r => r != null && c.GetOuterWeight(r) > 0);
 
+        internal static IEnumerable<SMR> PressingLayers(ContactDeformation c) =>
+            c.AdditionalLayers.Where(l => l != null && l.ApplyPressure).SelectMany(l => l.Meshes)
+             .Where(r => r != null);
+
         // Keep inactive animated renderers available to build-time analysis.
         // During preview NDMF combines renderer and hierarchy visibility on
         // the proxy, including changes made by earlier preview filters.
@@ -56,13 +60,14 @@ namespace Noname.AvatarTools.Editor
                 return false;
             if (c.AdditionalLayers.Count == 0)
                 return true;
-            if (First.SyncVisibility != c.SyncVisibility)
+            if (First.SyncVisibility != c.SyncVisibility || First.RelaxPhysBoneTrim != c.RelaxPhysBoneTrim ||
+                Inner.Any(r => First.GetSoftnessScale(r) != c.GetSoftnessScale(r)))
                 return false;
             for (int i = 0; i < c.AdditionalLayers.Count; i++)
             {
                 var a = First.AdditionalLayers[i];
                 var b = c.AdditionalLayers[i];
-                if (a == null || b == null || a.GapMm != b.GapMm ||
+                if (a == null || b == null || a.GapMm != b.GapMm || a.ApplyPressure != b.ApplyPressure ||
                     !new HashSet<SMR>(a.Meshes).SetEquals(b.Meshes) ||
                     a.Meshes.Any(r => a.AttachmentFor(r) != b.AttachmentFor(r) ||
                                       a.FixesInitialPenetration(r) != b.FixesInitialPenetration(r)))
@@ -90,7 +95,7 @@ namespace Noname.AvatarTools.Editor
             foreach (var c in inputs)
             {
                 if (c == null || !c.enabled || (!preview && NormalFieldOffsetPlugin.IsEditorOnly(c.transform)) ||
-                    !ActiveOuters(c).Any())
+                    (!ActiveOuters(c).Any() && !PressingLayers(c).Any()))
                     continue;
                 ContactGroup match = null;
                 // Never move a fit across a component which reads or writes one of

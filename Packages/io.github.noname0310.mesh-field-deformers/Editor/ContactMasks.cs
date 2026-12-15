@@ -104,11 +104,38 @@ namespace Noname.AvatarTools.Editor
 
     internal sealed class ContactSurface
     {
-        internal readonly SurfaceGraph G;
+        internal SurfaceGraph G { get; private set; }
+
+        // Reuse the sampled material properties, pinned vertices and skin
+        // directions. Only positions, area and the contact field change.
+        internal ContactSurface WithFit(SurfaceGraph fitted)
+        {
+            var copy = (ContactSurface)MemberwiseClone();
+            copy.G = fitted;
+            return copy;
+        }
+
+        // An active layer already spent some of its travel on its own fit.
+        // Solve |fit + normal * u| <= limit for the remaining inward motion.
+        // A fit within the separate pull budget can always stay where it is.
+        internal float InwardBound(int vertex, float limit)
+        {
+            if (G.FitDelta == null)
+                return -limit;
+            var fit = G.FitDelta[vertex];
+            float normal = Vector3.Dot(fit, Direction[vertex]);
+            float radius2 = Mathf.Max(limit * limit, fit.sqrMagnitude);
+            return Mathf.Min(0, -normal - Mathf.Sqrt(Mathf.Max(0, radius2 - fit.sqrMagnitude + normal * normal)));
+        }
         internal readonly SkinnedMeshRenderer Original;
         internal readonly Vector3[] Direction, Axis;
         internal readonly float[] Softness, Pull, Pressure, Recovery, Edge, Pin;
-        internal readonly bool IsInner;
+        internal readonly float[] TrimSupport;
+        internal readonly GarmentTrim.Link[] TrimLinks;
+        internal float FitPull(int i) => Mathf.Clamp01(Pull[i]) * (TrimSupport?[i] ?? 1);
+        internal readonly bool IsInner, IsIntermediate;
+        internal readonly float SoftnessScale;
+        internal float Flexibility => Mathf.Min(1, SoftnessScale);
 
         internal ContactSurface(SurfaceGraph g, SkinnedMeshRenderer original, ContactRig rig, ContactDeformation c,
                                 bool inner, ComputeContext context, List<ContactRegion> overrides = null)
@@ -116,6 +143,8 @@ namespace Noname.AvatarTools.Editor
             G = g;
             Original = original;
             IsInner = inner;
+            IsIntermediate = inner && c.LayerOf(original) > 0;
+            SoftnessScale = inner ? c.GetSoftnessScale(original) : 1;
             Direction = new Vector3[g.Count];
             Axis = new Vector3[g.Count];
             float[] Ones()
@@ -132,6 +161,18 @@ namespace Noname.AvatarTools.Editor
             Pin = new float[g.Count];
             if (inner)
                 rig.Apply(g, original, Softness, Direction, Axis);
+            if (rig != null && c.RelaxPhysBoneTrim && (!inner || IsIntermediate))
+            {
+                TrimSupport = rig.TrimSupport(g, original);
+                if (TrimSupport != null)
+                {
+                    TrimLinks = GarmentTrim.Bind(g, TrimSupport, !inner);
+                    g.Scatter(TrimSupport);
+                    // Apply authored masks afterwards. A loose region remains
+                    // a collision surface even when it generates no pressure.
+                    Array.Copy(TrimSupport, Pressure, g.Count);
+                }
+            }
             foreach (var m in overrides ?? c.Masks)
             {
                 if (m == null || (m.Renderer != null && m.Renderer != original))
@@ -208,12 +249,16 @@ namespace Noname.AvatarTools.Editor
             for (int i = 0; i < g.Count; i++)
                 if (n[i] > 0)
                 {
-                    Softness[i] /= n[i];
+                    Softness[i] = Mathf.Clamp01(Softness[i] / n[i] * SoftnessScale);
+                    if (SoftnessScale == 0)
+                        Pin[i] = 1;
                     Pull[i] /= n[i];
                     Pressure[i] /= n[i];
                     Recovery[i] /= n[i];
                     Direction[i] = Direction[i].sqrMagnitude < 1e-8f ? g.N[i] : Direction[i].normalized;
                 }
+            if (IsIntermediate)
+                g.StabilizeFoldDirections(Direction);
             g.Scatter(Direction);
             g.Scatter(Softness);
             g.Scatter(Pin);

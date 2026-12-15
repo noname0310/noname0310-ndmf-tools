@@ -130,6 +130,62 @@ namespace Noname.AvatarTools.Tests
         }
 
         [Test]
+        public void TensionStraightensASlackSpanWithoutMovingPinnedEnds()
+        {
+            var r = Renderer("Span", new[] { new Vector3(-.012f, 0, .005f), new Vector3(0, 0, .009f),
+                                             new Vector3(.012f, 0, .005f), new Vector3(0, .005f, .009f) });
+            r.sharedMesh.triangles = new[] { 0, 1, 3, 1, 2, 3 };
+            var c = Contact(Body(), r);
+            c.EdgePressure = false;
+            c.DetailScaleMm = 0;
+            c.FitStrength = .25f;
+            var g = new SurfaceGraph(r);
+            var s = new ContactSurface(g, r, null, c, false, null);
+            s.Pin[0] = s.Pin[2] = 1;
+            Vector3[] At(float t)
+            {
+                c.Tension = t;
+                var d = new Vector3[4];
+                _ = new GarmentArap(s, c, g.P.Select(p => p.z).ToArray(), new[] { 1f, 1f, 1f, 1f }, d);
+                AssertVector(Vector3.zero, d[0]);
+                AssertVector(Vector3.zero, d[2]);
+                Assert.LessOrEqual(d[1].magnitude, .002251f);
+                return d;
+            }
+            var rest = At(0);
+            var middle = At(.5f);
+            var taut = At(1);
+            Assert.Less(taut[1].z, middle[1].z);
+            Assert.Less(middle[1].z, rest[1].z);
+        }
+
+        [Test]
+        public void TensionBridgesAConcavityAndDraftUsesTheSameSignedResponse()
+        {
+            var r = Renderer("Hollow", new[] { new Vector3(-.015f, 0, 0), Vector3.zero,
+                                               new Vector3(.015f, 0, 0), Vector3.up * .005f });
+            r.sharedMesh.triangles = new[] { 0, 1, 3, 1, 2, 3 };
+            var c = Contact(Body(), r);
+            c.EdgePressure = false;
+            c.DetailScaleMm = 0;
+            c.FitStrength = 1;
+            var g = new SurfaceGraph(r);
+            var s = new ContactSurface(g, r, null, c, false, null);
+            var valid = new[] { 1f, 1f, 1f, 1f };
+            var gap = new[] { .001f, .007f, .001f, .007f };
+            var rest = new Vector3[4];
+            c.Tension = 0;
+            var draft = new GarmentArap(s, c, gap, valid, rest, draft: true);
+            c.Tension = 1;
+            var taut = new Vector3[4];
+            _ = new GarmentArap(s, c, gap, valid, taut);
+            Assert.Greater(taut[1].z - rest[1].z, .001f);
+            Assert.Less(draft.TautPull(1), -.001f);
+            Assert.LessOrEqual(taut[1].z, 0);
+            Assert.GreaterOrEqual(taut[0].z, -.000501f);
+        }
+
+        [Test]
         public void SupportOnBothSidesPreservesAFreeSpan()
         {
             var outer = Renderer(

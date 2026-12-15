@@ -89,12 +89,20 @@ namespace Noname.AvatarTools.Editor
         private readonly Vector3[] target, delta, normal;
         private readonly Quaternion[] rotations;
         private readonly float[] slack, cap, diagonal, inertia;
-        internal float TargetPull(int i) => target[i].magnitude;
+        private readonly float[] draftPull;
+        internal float TargetPull(int i) => draftPull?[i] ?? target[i].magnitude;
+        private readonly float[] taut;
+        internal float TautPull(int i) => taut?[i] ?? 0;
+        internal static float Tautness(float value)
+        {
+            float t = Mathf.Clamp01(value);
+            return t * t;
+        }
         private readonly float bend;
         private readonly int[] active;
 
         internal GarmentArap(ContactSurface surface, ContactDeformation c, float[] gaps, float[] valid,
-                             Vector3[] result, float[] offset = null)
+                             Vector3[] result, float[] offset = null, bool draft = false)
         {
             var g = surface.G;
             int n = g.Count;
@@ -110,7 +118,7 @@ namespace Noname.AvatarTools.Editor
                 return;
             float radius = Mathf.Max(0, c.DetailScaleMm) * .001f;
             var envelope = radius > 1e-6f ? new Envelope(radius, g.P[0]) : null;
-            float clearance = Mathf.Max(0, c.ClearanceMm) * .001f;
+            float clearance = Mathf.Max(0, c.GetFitGapMm(surface.Original)) * .001f;
             for (int i = 0; i < n; i++)
             {
                 if (g.Rep[i] != i || valid[i] <= 0)
@@ -121,6 +129,10 @@ namespace Noname.AvatarTools.Editor
             }
             var movable = new List<int>();
             var stiffness = new float[n];
+            // The same response is sampled by the exact solve and the slider.
+            // Keep the slack of the supporting envelope, not the height of each
+            // individual fold or each vertex around the cross section of a cord.
+            var envelopeSlack = c.Tension > 0 || draft ? new float[n] : null;
             float largest = 0;
             for (int i = 0; i < n; i++)
             {
@@ -133,7 +145,7 @@ namespace Noname.AvatarTools.Editor
 
                 float fit = c.EdgePressure ? Mathf.Lerp(c.InteriorFit, c.EdgeFit, edge) : 1;
                 float freedom =
-                    strength * valid[i] * Mathf.Clamp01(surface.Pull[i]) * (1 - Mathf.Clamp01(surface.Pin[i]));
+                    strength * valid[i] * surface.FitPull(i) * (1 - Mathf.Clamp01(surface.Pin[i]));
                 if (freedom <= 0 || fit <= 0)
                     continue;
                 float distance =
@@ -143,6 +155,8 @@ namespace Noname.AvatarTools.Editor
                 if (radius > 0 && distance > .0005f)
                     distance = LimitSpan(g, i, distance, valid);
                 float amount = Mathf.Min(capture, distance * fit) * freedom;
+                if (envelopeSlack != null)
+                    envelopeSlack[i] = distance;
                 largest = Mathf.Max(largest, amount);
                 cap[i] = capture * freedom;
                 target[i] = -normal[i] * amount;
@@ -183,7 +197,146 @@ namespace Noname.AvatarTools.Editor
                 delta[i] = target[i];
             }
             links = edges.ToArray();
+            if (envelopeSlack != null)
+                taut = Straighten(gaps, valid, envelopeSlack, capture);
+            float force = Tautness(c.Tension);
+            if (draft)
+            {
+                draftPull = envelopeSlack;
+                foreach (int i in active)
+                    draftPull[i] = target[i].magnitude;
+            }
+            if (force > 0)
+                foreach (int i in active)
+                {
+                    target[i] -= normal[i] * (force * taut[i]);
+                    delta[i] = target[i];
+                }
             Fit();
+        }
+
+        // A stretched membrane tends towards a chord between supports. Solve for
+        // extra inward travel on the welded graph. Curvature is measured on the
+        // supporting surface; the remaining height is the fitted lower envelope.
+        // This keeps a tubular cross section from shrinking towards its own axis.
+        private float[] Straighten(float[] gaps, float[] valid, float[] envelope, float capture)
+        {
+            const float span = .024f;
+            var rows = new TensionRow[target.Length];
+            var weights = new float[links.Length];
+            var motion = new float[target.Length];
+            foreach (int i in active)
+            {
+                float pull = TargetPull(i);
+                float freedom = cap[i] / capture;
+                // Tension may take up slack, but it cannot override the authored
+                // edge/interior fit or flatten raised detail into the support.
+                float fitted = Mathf.Min(envelope[i], pull / Mathf.Max(freedom, 1e-6f));
+                float available = Mathf.Min(cap[i], fitted) - pull;
+                rows[i] = new TensionRow
+                {
+                    Min = -pull, Max = Mathf.Max(0, available) * Mathf.Min(freedom, pull * 500),
+                    Height = gaps[i] - slack[i] + envelope[i] - pull
+                };
+            }
+            foreach (int i in active)
+            {
+                ref var row = ref rows[i];
+                float diagonal = 0;
+                for (int k = start[i]; k < start[i + 1]; k++)
+                {
+                    ref readonly var link = ref links[k];
+                    int j = link.Other;
+                    float cosine = Vector3.Dot(normal[i], normal[j]);
+                    if (valid[j] <= 0 || cosine <= .55f)
+                        continue;
+                    var edge = link.Rest - normal[i] * gaps[i] + normal[j] * gaps[j];
+                    float sq = edge.sqrMagnitude;
+                    if (sq < 1e-14f)
+                        continue;
+                    // Very short projected edges mostly connect layers of detail.
+                    float w = valid[j] * Mathf.InverseLerp(.55f, 1, cosine) * sq / (sq + .000009f);
+                    float height = cap[j] > 0 ? rows[j].Height : gaps[j];
+                    float sag = .5f * Vector3.Dot(edge, normal[i] - normal[j]);
+                    sag += ChordCorrection(i, j, edge, sag, gaps, valid);
+                    row.Rhs += w * (sag + row.Height - height);
+                    diagonal += w * (1 + sq / (span * span));
+                    weights[k] = w;
+                }
+                row.Inverse = diagonal > 1e-6f ? 1 / diagonal : 0;
+            }
+            ProjectTension(rows, weights, motion);
+            return motion;
+        }
+
+        // Smoothed or painted normals can hide a hollow. Compare opposite
+        // supports in the tangent plane so a constant slope cancels out.
+        // With only one side supported retain the curvature estimate.
+        private float ChordCorrection(int i, int j, Vector3 edge, float sag, float[] gaps, float[] valid)
+        {
+            var n = normal[i];
+            float height = Vector3.Dot(edge, n);
+            var x = edge - height * n;
+            float xx = x.sqrMagnitude;
+            if (xx < 1e-10f)
+                return 0;
+            float correction = 0, best = .64f;
+            for (int k = start[i]; k < start[i + 1]; k++)
+            {
+                ref readonly var link = ref links[k];
+                int other = link.Other;
+                if (other == j || valid[other] <= 0 || Vector3.Dot(n, normal[other]) <= .55f)
+                    continue;
+                var opposite = link.Rest - n * gaps[i] + normal[other] * gaps[other];
+                float h = Vector3.Dot(n, opposite);
+                var y = opposite - h * n;
+                float dot = Vector3.Dot(x, y), yy = y.sqrMagnitude;
+                if (dot >= 0 || yy < 1e-10f || dot * dot <= best * xx * yy)
+                    continue;
+                best = dot * dot / (xx * yy);
+                float otherSag = .5f * Vector3.Dot(opposite, n - normal[other]);
+                float t = Mathf.Clamp01((xx - dot) / (xx + yy - 2 * dot));
+                correction = Mathf.Lerp(height - sag, h - otherSag, t) *
+                             Mathf.InverseLerp(.64f, 1, best) * valid[other];
+            }
+            return correction;
+        }
+
+        private struct TensionRow
+        {
+            internal float Min, Max, Height, Rhs, Inverse;
+        }
+
+        private unsafe void ProjectTension(TensionRow[] rows, float[] weights, float[] motion)
+        {
+            fixed (int* indices = active, ranges = start)
+            fixed (Link* edges = links)
+            fixed (TensionRow* limits = rows)
+            fixed (float* w = weights, x = motion)
+                ProjectTension(indices, active.Length, ranges, edges, limits, w, x);
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private static unsafe void ProjectTension(int* indices, int count, int* ranges, Link* edges,
+                                                  TensionRow* rows, float* weights, float* motion)
+        {
+            for (int pass = 0; pass < 20; pass++)
+            {
+                float change = 0;
+                for (int v = 0; v < count; v++)
+                {
+                    int i = indices[(pass & 1) == 0 ? v : count - 1 - v];
+                    ref readonly var row = ref rows[i];
+                    float sum = row.Rhs;
+                    for (int k = ranges[i]; k < ranges[i + 1]; k++)
+                        sum += weights[k] * motion[edges[k].Other];
+                    float x = Mathf.Clamp(sum * row.Inverse, row.Min, row.Max);
+                    change = Mathf.Max(change, Mathf.Abs(x - motion[i]));
+                    motion[i] = x;
+                }
+                if (change < .0000005f)
+                    break;
+            }
         }
 
         // Arrays belong to this fit. Execute immediately while the storage is pinned.

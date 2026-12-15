@@ -66,9 +66,12 @@ namespace Noname.AvatarTools.Editor
                     !SameRows(patch.Contacts[k].Planes, contacts[k].Planes, patch.Support))
                     return false;
             if (before == body) return true;
+            if (before.SoftnessScale != body.SoftnessScale) return false;
+            if ((a.FitDelta == null) != (b.FitDelta == null)) return false;
             for (int i = 0; i < b.Count; i++)
             {
                 if (!patch.Support[i] || i != b.Rep[i]) continue;
+                if (a.FitDelta != null && !a.FitDelta[i].Equals(b.FitDelta[i])) return false;
                 if (!a.P[i].Equals(b.P[i]) || !before.Direction[i].Equals(body.Direction[i]) ||
                     !before.Axis[i].Equals(body.Axis[i]) || a.Area[i] != b.Area[i] ||
                     before.Pin[i] != body.Pin[i] || before.Softness[i] != body.Softness[i] ||

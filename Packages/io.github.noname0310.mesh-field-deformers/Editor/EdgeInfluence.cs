@@ -173,6 +173,9 @@ namespace Noname.AvatarTools.Editor
                     }
                 }
             }
+            var support = c.BoundarySelection == ContactEdgeMode.Automatic ? s.TrimSupport : null;
+            if (support != null)
+                seeds.RemoveAll(i => support[i] <= 0);
             float range = Mathf.Max(.0001f, c.EdgeFalloffMm * .001f), band = c.HemWidthMm * .001f;
             var dists = g.Distances(seeds, range + band, out var source);
             float Profile(float d) => Mathf.Clamp01(c.Curve.Evaluate(Mathf.Clamp01((d - band) / range)));
@@ -181,6 +184,8 @@ namespace Noname.AvatarTools.Editor
                 if (g.Rep[i] != i || source[i] < 0)
                     continue;
                 float w = Profile(dists[i]), opposite = 0;
+                if (support != null)
+                    w *= support[source[i]];
                 var dir = g.P[source[i]] - g.P[i];
                 foreach (int j in g.Neighbors[i])
                 {
@@ -190,9 +195,10 @@ namespace Noname.AvatarTools.Editor
                     if (Vector3.Dot(dir.normalized, other.normalized) > -.5f)
                         continue;
                     float dist = dists[j] + Vector3.Distance(g.P[i], g.P[j]);
-                    opposite = Mathf.Max(opposite, Profile(dist));
+                    opposite = Mathf.Max(opposite, Profile(dist) * (support?[source[j]] ?? 1));
                 }
-                s.Edge[i] = Mathf.Max(s.Edge[i], 1 - (1 - w) * (1 - opposite));
+                float edge = 1 - (1 - w) * (1 - opposite);
+                s.Edge[i] = Mathf.Max(s.Edge[i], Mathf.Min(edge, support?[i] ?? 1));
             }
             g.Scatter(s.Edge);
         }

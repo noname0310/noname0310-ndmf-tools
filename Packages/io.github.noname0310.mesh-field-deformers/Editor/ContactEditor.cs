@@ -48,7 +48,7 @@ namespace Noname.AvatarTools.Editor
         private readonly HashSet<string> open = new HashSet<string>();
         private readonly BoundaryPicker picker = new BoundaryPicker();
         private readonly ContactRangeControl range = new ContactRangeControl();
-        private readonly OuterMeshWeightControl weights = new OuterMeshWeightControl();
+        private readonly MeshResponseControl slider = new MeshResponseControl();
         private SerializedProperty P(string name) => serializedObject.FindProperty(name);
 
         private void Field(string name, string label = null, string hint = null)
@@ -74,7 +74,8 @@ namespace Noname.AvatarTools.Editor
         {
             var overrides = weighted ? P(nameof(ContactDeformation.OuterMeshWeights)) : null;
             var layerData = layer < 0 ? null : P(nameof(ContactDeformation.AdditionalLayers)).GetArrayElementAtIndex(layer);
-            var settings = layerData?.FindPropertyRelative(nameof(ContactLayer.MeshSettings));
+            var settings = overrides ?? layerData?.FindPropertyRelative(nameof(ContactLayer.MeshSettings)) ??
+                           P(nameof(ContactDeformation.InnerMeshSettings));
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 if (layer >= 0)
@@ -104,10 +105,8 @@ namespace Noname.AvatarTools.Editor
                         return;
                     }
                 }
-                else if (overrides == null)
-                    EditorGUILayout.LabelField(label, EditorStyles.boldLabel);
                 else
-                    OuterMeshWeightControl.Header(EditorGUILayout.GetControlRect(false), label);
+                    EditorGUILayout.LabelField(label, EditorStyles.boldLabel);
                 bool edited = false;
                 for (int i = 0; i < list.arraySize; i++)
                 {
@@ -115,29 +114,35 @@ namespace Noname.AvatarTools.Editor
                     var row = EditorGUILayout.GetControlRect(false);
                     var remove = new Rect(row.xMax - 24, row.y, 24, row.height);
                     var reference = row;
-                    reference.xMax = (overrides == null ? remove.xMin : OuterMeshWeightControl.Column(row).xMin) - 4;
-                    if (settings != null)
-                    {
-                        LayerMeshControl.Foldout(row, item, settings);
-                        reference.xMin += 25;
-                    }
+                    reference.xMax = remove.xMin - 4;
+                    LayerMeshControl.Foldout(row, item, settings, weighted);
+                    reference.xMin += 25;
                     EditorGUI.BeginChangeCheck();
                     EditorGUI.PropertyField(reference, item, GUIContent.none);
                     edited |= EditorGUI.EndChangeCheck();
-                    if (overrides != null)
-                        weights.Draw(OuterMeshWeightControl.Column(row), overrides, item.objectReferenceValue as SMR);
                     if (GUI.Button(remove, "−"))
                     {
                         item.objectReferenceValue = null;
                         list.DeleteArrayElementAtIndex(i--);
                         edited = true;
                     }
-                    else if (settings != null && item.isExpanded && item.objectReferenceValue != null)
-                        LayerMeshControl.Draw(item, settings, layerData.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue);
+                    else if (item.isExpanded && item.objectReferenceValue != null)
+                    {
+                        using (new EditorGUI.IndentLevelScope())
+                        {
+                            if (weighted)
+                            {
+                                var mesh = item.objectReferenceValue as SMR;
+                                if (slider.Draw(settings, mesh, true, out float weight))
+                                    MeshResponseControl.SetWeight(settings, mesh, weight);
+                            }
+                            else
+                                LayerMeshControl.Draw(item, settings, slider,
+                                    layerData?.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue);
+                        }
+                    }
                 }
-                if (edited && overrides != null)
-                    OuterMeshWeightControl.Prune(overrides, list);
-                if (edited && settings != null)
+                if (edited)
                     LayerMeshControl.Prune(settings, list);
                 var rect = GUILayoutUtility.GetRect(0, 26, GUILayout.ExpandWidth(true));
                 if (GUI.Button(rect, "+   Add mesh or drop a hierarchy here", EditorStyles.miniButton))
@@ -147,6 +152,9 @@ namespace Noname.AvatarTools.Editor
                 }
                 if (layer >= 0)
                 {
+                    EditorGUILayout.PropertyField(layerData.FindPropertyRelative(nameof(ContactLayer.ApplyPressure)),
+                        new GUIContent("Apply Pressure", "Fit this layer to the surfaces beneath it, even when " +
+                            "nothing covers it. It can still be pressed by higher layers. Leave off for a passive lining."));
                     range.Slider(layerData.FindPropertyRelative(nameof(ContactLayer.Attachment)), "Attachment",
                         "How closely this layer follows the surface beneath it. Zero still enforces the minimum gap.");
                 }
@@ -197,6 +205,7 @@ namespace Noname.AvatarTools.Editor
                 int index = groups.arraySize++;
                 var item = groups.GetArrayElementAtIndex(index);
                 item.FindPropertyRelative(nameof(ContactLayer.Meshes)).ClearArray();
+                item.FindPropertyRelative(nameof(ContactLayer.ApplyPressure)).boolValue = false;
                 item.FindPropertyRelative(nameof(ContactLayer.GapMm)).floatValue = .5f;
                 item.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue = 1;
                 item.FindPropertyRelative(nameof(ContactLayer.MeshSettings)).ClearArray();
@@ -209,7 +218,7 @@ namespace Noname.AvatarTools.Editor
             var root = RuntimeUtil.FindAvatarInParents(c.transform);
             var outer = ContactGroup.ActiveOuters(c).ToArray();
             var inputs = c.AllInnerMeshes().Concat(outer).Where(r => r != null).ToArray();
-            if (!c.InnerMeshes.Any(r => r != null) || !c.OuterMeshes.Any(r => r != null))
+            if (!c.InnerMeshes.Any(r => r != null) || (outer.Length == 0 && !ContactGroup.PressingLayers(c).Any()))
                 EditorGUILayout.HelpBox("Choose an inner surface and drop one or more garments. Add this component " +
                                             "on a garment to start with its renderers.",
                                         MessageType.Info);
@@ -228,7 +237,7 @@ namespace Noname.AvatarTools.Editor
                   "Fit the garment to the inner surface. Turn this off to keep the garment in place.");
             range.Draw(serializedObject);
             if (P("PullOuterMeshIn").boolValue)
-                Field("Tension", "Tension", "Shorten the preferred edge lengths by up to 4% in the fitting region.");
+                Field("Tension", "Tension", "Tighten fabric over curved areas and straighten spans between supports. The contact range and pull limit still apply.");
             Field("VolumeRecovery", "Volume recovery",
                   "Restore a fraction of the displaced volume on the base meshes. Intermediate layers follow the base.");
             Field("SyncVisibility", "Follow clothing toggles",
@@ -273,11 +282,15 @@ namespace Noname.AvatarTools.Editor
                 using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox)) using (
                     new EditorGUI.IndentLevelScope())
                 {
+                    Field("RelaxPhysBoneTrim", "Relax PhysBone trim",
+                          "Reduce pull and pressure on loose garment parts. Restore the fit gradually near " +
+                          "rigid fabric. Intermediate layers also follow the body less in loose areas. " +
+                          "Minimum gap and penetration checks still apply.");
                     Field("EdgePressure", "Enable edge pressure");
                     if (P("EdgePressure").boolValue)
                     {
                         Field("BoundarySelection");
-                        picker.Draw(serializedObject, outer);
+                        picker.Draw(serializedObject, outer.Concat(ContactGroup.PressingLayers(c)).Distinct().ToArray());
                         Field("HemWidthMm", "Hem width (mm)");
                         Field("EdgeFalloffMm", "Falloff distance (mm)");
                         Field("EdgeProfile", "Edge profile");

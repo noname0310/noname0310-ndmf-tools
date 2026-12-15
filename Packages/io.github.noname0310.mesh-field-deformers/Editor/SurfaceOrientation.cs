@@ -27,8 +27,8 @@ namespace Noname.AvatarTools.Editor
         }
 
         // A uniform scale reduction around a fold also cancels useful motion
-        // on neighbouring triangles. For a two-sided repair, first shorten
-        // only the displacements that reduce the signed area at its minimum.
+        // on neighbouring triangles. First shorten only the displacements
+        // that reduce the signed area at its minimum.
         // Limit still checks the entire interpolation after this projection.
         internal static unsafe void ProjectRepair(SurfaceGraph g, Vector3[] direction, float[] u)
         {
@@ -83,7 +83,7 @@ namespace Noname.AvatarTools.Editor
 
         [BurstCompile(FloatMode = FloatMode.Strict)]
         private static unsafe int FindFolds(int* faces, int length, int* rep, Vector3* p, Vector3* delta,
-                                            float* scale, int start, int* failed, out int count)
+                                            float* scale, Vector3* fit, int start, int* failed, out int count)
         {
             count = 0;
             for (int j = start; j < length; j += 3)
@@ -98,6 +98,12 @@ namespace Noname.AvatarTools.Editor
                     v *= scale[b];
                     w *= scale[c];
                 }
+                if (fit != null)
+                {
+                    u += fit[a];
+                    v += fit[b];
+                    w += fit[c];
+                }
                 if (u.Equals(v) && u.Equals(w)) continue;
                 if (Safe(p[b] - p[a], p[c] - p[a], v - u, w - u)) continue;
                 failed[count++] = j;
@@ -106,7 +112,10 @@ namespace Noname.AvatarTools.Editor
             return length;
         }
 
-        internal static unsafe float[] Limit(SurfaceGraph g, Vector3[] delta)
+        // A fitted lining has already passed the full interpolation test.
+        // Test the combined path from the authored pose but back off only the
+        // extra displacement. Zero correction must recover the validated fit.
+        internal static unsafe float[] Limit(SurfaceGraph g, Vector3[] delta, Vector3[] fit = null)
         {
             float[] scale = null, next = null;
             // Already collapsed or inverted faces must not suppress nearby
@@ -114,7 +123,7 @@ namespace Noname.AvatarTools.Editor
             var f = g.ContactTriangles;
             int* failed = stackalloc int[Batch];
             fixed (int* faces = f, rep = g.Rep)
-            fixed (Vector3* points = g.P, motion = delta)
+            fixed (Vector3* points = g.P, motion = delta, baseline = fit)
             for (int pass = 0; pass < 12; pass++)
             {
                 bool bad = false;
@@ -122,7 +131,8 @@ namespace Noname.AvatarTools.Editor
                 fixed (float* current = scale)
                 while (cursor < f.Length)
                 {
-                    cursor = FindFolds(faces, f.Length, rep, points, motion, current, cursor, failed, out int count);
+                    cursor = FindFolds(faces, f.Length, rep, points, motion, current, baseline, cursor, failed,
+                                       out int count);
                     if (count == 0) break;
                     if (!bad)
                     {
@@ -149,7 +159,7 @@ namespace Noname.AvatarTools.Editor
                     break;
                 (scale, next) = (next, scale);
                 if (pass == 11)
-                    LimitRemaining(g, delta, scale);
+                    LimitRemaining(g, delta, scale, fit);
             }
             if (scale != null)
             {
@@ -173,7 +183,7 @@ namespace Noname.AvatarTools.Editor
         // its moving corners, then recheck every face whose motion changed.
         // Each update halves a positive scale or pins the vertex, so even a
         // chain of degenerate patches terminates without a global reduction.
-        private static void LimitRemaining(SurfaceGraph g, Vector3[] delta, float[] scale)
+        private static void LimitRemaining(SurfaceGraph g, Vector3[] delta, float[] scale, Vector3[] fit)
         {
             var faces = g.ContactTriangles;
             var first = new int[g.Count];
@@ -201,6 +211,12 @@ namespace Noname.AvatarTools.Editor
                 var u = delta[a] * scale[a];
                 var v = delta[b] * scale[b];
                 var w = delta[c] * scale[c];
+                if (fit != null)
+                {
+                    u += fit[a];
+                    v += fit[b];
+                    w += fit[c];
+                }
                 if (u.Equals(v) && u.Equals(w) || Safe(g.P[b] - g.P[a], g.P[c] - g.P[a], v - u, w - u))
                     return;
                 Reduce(a);

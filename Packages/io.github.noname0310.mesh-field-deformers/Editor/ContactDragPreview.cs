@@ -91,7 +91,11 @@ namespace Noname.AvatarTools.Editor
                 if (patch.Profile == owner && (value.Garment == null || patch.Renderer == value.Garment))
                     patch.Fit(rest, value);
             foreach (var patch in preview.inner)
+            {
                 patch.Press(owner, rest, value);
+                if (value.Garment == null && patch.OwnFit?.Profile == owner)
+                    patch.IncludeFit();
+            }
             if (preview.Stack != null)
             {
                 if (preview.motion == null)
@@ -172,17 +176,23 @@ namespace Noname.AvatarTools.Editor
         // in the fitted shell. Keep a response at zero pressure as well.
         private struct Pull
         {
-            internal float Gap, Offset, Freedom, Fit, Limit, Hem, Tension;
+            internal float Gap, Offset, Freedom, Fit, Limit, Hem, Tension, Pressure, MaxIndent, StraightenRatio, Follow;
 
-            internal float At(Values v)
+            internal float At(Values v, LayerPressure load, int i)
             {
                 float offset = v.Inner * .001f * Offset;
-                if (offset < 0)
-                    offset *= Hem;
+                if (v.Inner < 0)
+                {
+                    float amount = load != null ? load.Indent(i, -v.Inner * .001f * Pressure * Hem) : -offset * Hem;
+                    offset = -Mathf.Min(MaxIndent, amount);
+                }
                 float slack = Mathf.Max(0, Gap - v.Gap * .001f - offset);
                 float pull = Mathf.Min(Limit, slack * Fit);
-                return -Mathf.Clamp(pull + Tension * v.Tension * Mathf.Min(1, pull * 500), 0, Limit) *
-                       Freedom * v.Fit;
+                // A drag can also remove all slack or turn the fit down to zero.
+                // Scale the prepared chord correction with the current pull.
+                float taut = pull * StraightenRatio * GarmentArap.Tautness(v.Tension);
+                float contraction = Tension * v.Tension * Mathf.Min(1, pull * 500);
+                return -Mathf.Clamp(pull + taut + contraction, 0, Limit) * Freedom * v.Fit;
             }
         }
 
@@ -198,43 +208,52 @@ namespace Noname.AvatarTools.Editor
 
             internal float At(Values v, float shift)
             {
-                float available = Distance + shift - v.Gap * .001f * Garment.Weight;
-                return Mathf.Min(available, Mathf.Max(0, v.Inner * .001f) * Weight * Garment.Weight);
+                float available = Distance + shift - Garment.Gap(v) * .001f * Garment.Weight;
+                return Mathf.Min(available, Mathf.Max(0, Garment.InnerTarget(v) * .001f) * Weight * Garment.Weight);
             }
         }
 
         internal void Garment(ContactDeformation owner, SurfaceOutput o, ContactSurface s, float[] gap, float[] valid, float[] influence,
-                              float[] target, GarmentArap fit)
+                              float[] target, GarmentArap fit, LayerPressure load)
         {
             var g = s.G;
             var rest = defaults[owner];
+            rest.Gap = owner.GetFitGapMm(s.Original);
             var pulls = new Pull[g.Count];
             for (int i = 0; i < pulls.Length; i++)
             {
-                if (g.Rep[i] != i || valid[i] <= 0 || !owner.PullOuterMeshIn)
+                if (g.Rep[i] != i || !owner.PullOuterMeshIn)
+                    continue;
+                float follow = Mathf.Clamp01(s.Pull[i]) * (1 - Mathf.Clamp01(s.Pin[i]));
+                pulls[i].Follow = follow;
+                if (valid[i] <= 0)
                     continue;
                 float edge = s.Edge[i];
                 float curvature = 0;
                 foreach (int j in g.Neighbors[i])
                     curvature += Vector3.Dot(s.Direction[i], g.P[i] - g.P[j]);
-                float freedom = valid[i] * Mathf.Clamp01(s.Pull[i]) * (1 - Mathf.Clamp01(s.Pin[i]));
+                float freedom = valid[i] * s.FitPull(i) * (1 - Mathf.Clamp01(s.Pin[i]));
                 float amount = owner.EdgePressure ? Mathf.Lerp(owner.InteriorFit, owner.EdgeFit, edge) : 1;
                 float gapAtRest = gap[i];
                 // A raised detail follows the lower envelope, not its own distance
                 // to the body. Recover the actual supporting gap from the ARAP goal.
                 float scale = amount * freedom * rest.Fit;
+                float solvedPull = fit?.TargetPull(i) ?? 0;
                 if (fit != null && scale > 1e-6f && gapAtRest > target[i] + rest.Gap * .001f)
-                    gapAtRest = Mathf.Min(gapAtRest, fit.TargetPull(i) / scale + target[i] + rest.Gap * .001f);
+                    gapAtRest = Mathf.Min(gapAtRest, solvedPull / scale + target[i] + rest.Gap * .001f);
                 pulls[i] = new Pull
                 {
                     Gap = gapAtRest, Offset = influence[i] * s.Pressure[i],
+                    Pressure = s.Pressure[i], MaxIndent = Mathf.Max(.1f, owner.MaximumIndentMm) * .001f,
                     Hem = Mathf.Lerp(1, Mathf.Max(0, owner.EdgeCompression), edge),
                     Limit = Mathf.Max(0, owner.MaximumPullMm) * .001f,
                     Fit = amount, Freedom = freedom,
+                    Follow = follow,
+                    StraightenRatio = solvedPull > 1e-7f ? fit.TautPull(i) / solvedPull : 0,
                     Tension = .04f * curvature / Mathf.Max(1, g.Neighbors[i].Count)
                 };
             }
-            outer.Add(new Patch(o, s, pulls, null, null, owner));
+            outer.Add(new Patch(o, s, pulls, null, null, owner, load));
         }
 
         internal void Body(SurfaceOutput o, ContactSurface s, GarmentFit[] shells, SurfaceContact[] planes,
@@ -246,6 +265,7 @@ namespace Noname.AvatarTools.Editor
             var displacement = result.Displacement;
             var captures = Array.ConvertAll(planes, x => Mathf.Max(.0001f, x.Profile.CaptureMm * .001f));
             var support = new Support[g.Count];
+            int layer = planes.Length == 0 ? 0 : planes[0].Profile.LayerOf(s.Original);
             SurfaceWork.For(g.Count, (worker, start, end) =>
             {
                 for (int i = start; i < end; i++)
@@ -257,6 +277,8 @@ namespace Noname.AvatarTools.Editor
                     for (int j = 0; j < shells.Length; j++)
                     {
                         var shell = shells[j];
+                        if (shell.Layer > 0 && shell.Layer <= layer)
+                            continue;
                         var surface = planes[j].Body;
                         if (local != null && !ReferenceEquals(planes[j].Profile, local.Profile) ||
                             surface.Pin[i] >= 1 || shell.Field == null || best <= 0 ||
@@ -275,7 +297,7 @@ namespace Noname.AvatarTools.Editor
                         {
                             Profile = planes[j].Profile, Garment = outer[j], A = a, B = b, C = d, Bary = bary, Distance = gap,
                             Weight = surface.Softness[i] * surface.Pressure[i] * (1 - surface.Pin[i]),
-                            Freedom = 1 - surface.Pin[i]
+                            Freedom = (1 - surface.Pin[i]) * surface.Flexibility
                         };
                     }
                 }
@@ -291,7 +313,7 @@ namespace Noname.AvatarTools.Editor
                 if (local != null && hit.Profile == null)
                 {
                     hit.Profile = local.Profile;
-                    hit.Freedom = 1 - local.Body.Pin[i];
+                    hit.Freedom = (1 - local.Body.Pin[i]) * local.Body.Flexibility;
                 }
                 if (hit.Profile == null)
                     continue;
@@ -323,7 +345,10 @@ namespace Noname.AvatarTools.Editor
                                           Mathf.Clamp01(p.RecoveryProfile.Evaluate(distance[i] / radius));
                 }
             }
-            inner.Add(new Patch(o, s, null, support, displacement, null));
+            var patch = new Patch(o, s, null, support, displacement, null);
+            if (layer > 0)
+                patch.OwnFit = outer.Find(candidate => candidate.Renderer == o.Original);
+            inner.Add(patch);
         }
 
         // Only the compact one-ring, contact samples and a local frame per
@@ -332,11 +357,19 @@ namespace Noname.AvatarTools.Editor
         {
             private readonly SurfaceOutput output;
             private readonly Pull[] pulls;
+            private readonly LayerPressure load;
+            private readonly GarmentTrim.Link[] trim;
             private readonly Support[] support;
             private readonly float[] displacement;
             internal readonly ContactDeformation Profile;
             internal SkinnedMeshRenderer Renderer => output.Original;
             internal readonly float Weight;
+            private readonly int layer;
+            private readonly float layerGap;
+            internal Patch OwnFit;
+            internal float Gap(Values v) => layer == 0 ? v.Gap :
+                v.LayerGaps != null && v.LayerGaps.Length >= layer ? v.LayerGaps[layer - 1] : layerGap;
+            internal float InnerTarget(Values v) => LayerPressure.InnerTarget(Profile, layer, v.Inner, v.LayerGaps);
             private readonly int[] rep, starts, links;
             private readonly float[] scratch;
             internal readonly float[] Shift;
@@ -347,14 +380,19 @@ namespace Noname.AvatarTools.Editor
             private Vector4[] tangents, posedTangents, t;
 
             internal Patch(SurfaceOutput o, ContactSurface s, Pull[] pulls, Support[] support,
-                           float[] displacement, ContactDeformation c)
+                           float[] displacement, ContactDeformation c, LayerPressure load = null)
             {
                 output = o;
                 this.pulls = pulls;
+                this.load = load;
+                trim = pulls == null ? null : s.TrimLinks;
                 this.support = support;
                 this.displacement = displacement;
                 Profile = c;
-                Weight = c != null ? c.GetOuterWeight(o.Original) : 1;
+                layer = c == null ? 0 : c.LayerOf(o.Original);
+                layerGap = layer == 0 ? 0 : c.GetFitGapMm(o.Original);
+                Weight = layer > 0 ? Mathf.Min(1, c.GetSoftnessScale(o.Original)) :
+                         c != null ? c.GetOuterWeight(o.Original) : 1;
                 var g = s.G;
                 int size = g.Count;
                 rep = g.Rep;
@@ -366,7 +404,8 @@ namespace Noname.AvatarTools.Editor
                 for (int i = 0; i < size; i++)
                 {
                     int r = rep[i];
-                    if ((pulls != null ? pulls[r].Freedom : support[r].Freedom) > 0)
+                    if ((pulls != null ? pulls[r].Freedom : support[r].Freedom) > 0 ||
+                        g.FitDelta != null && s.Pin[r] < 1 && s.Flexibility > 0)
                     {
                         axis[i] = s.Direction[r];
                         if (r == i)
@@ -375,6 +414,18 @@ namespace Noname.AvatarTools.Editor
                     starts[i + 1] = edges.Count;
                 }
                 links = edges.ToArray();
+                if (trim != null)
+                {
+                    // Loose vertices can have zero direct pull yet receive a
+                    // nonzero shift from the cloth during an interactive drag.
+                    foreach (ref readonly var link in trim.AsSpan())
+                    {
+                        int i = link.Vertex;
+                        if (pulls[i].Follow > 0)
+                            axis[i] = link.Follow(s.Direction, pulls[i].Follow).normalized;
+                    }
+                    g.Scatter(axis);
+                }
                 o.LocalizeAxes(axis);
             }
 
@@ -388,7 +439,7 @@ namespace Noname.AvatarTools.Editor
                         return;
                     if (mesh == null)
                         Prepare();
-                    source ??= output.Source.vertices;
+                    source ??= output.PreviewSource.vertices;
                     float factor = value.Weight / Weight - 1;
                     for (int i = 0; i < v.Length; i++)
                     {
@@ -398,9 +449,32 @@ namespace Noname.AvatarTools.Editor
                     UpdateMesh();
                     return;
                 }
+                rest.Gap = Gap(rest);
+                value.Gap = Gap(value);
+                rest.Inner = InnerTarget(rest);
+                value.Inner = InnerTarget(value);
                 for (int i = 0; i < Shift.Length; i++)
-                    Shift[i] = pulls[i].Freedom > 0 ? (pulls[i].At(value) - pulls[i].At(rest)) * Weight : 0;
-                Draw();
+                    Shift[i] = pulls[i].Freedom > 0 ? (pulls[i].At(value, load, i) - pulls[i].At(rest, load, i)) * Weight : 0;
+                if (trim != null)
+                    foreach (ref readonly var link in trim.AsSpan())
+                        link.FollowDraft(Shift, pulls[link.Vertex].Follow);
+                if (layer == 0)
+                    Draw();
+                else
+                    for (int i = 0; i < Shift.Length; i++)
+                        Shift[i] = Shift[rep[i]];
+            }
+
+            // A pressing lining is drawn once by its receiver patch. Its
+            // own fit and pressure from above can describe the same travel.
+            internal void IncludeFit()
+            {
+                for (int i = 0; i < Shift.Length; i++)
+                {
+                    float self = OwnFit.Shift[i], other = Shift[i];
+                    Shift[i] = self * other <= 0 ? self + other :
+                               Mathf.Abs(self) > Mathf.Abs(other) ? self : other;
+                }
             }
 
             internal void Press(ContactDeformation owner, Values rest, Values value)
@@ -488,7 +562,7 @@ namespace Noname.AvatarTools.Editor
 
             private void Prepare()
             {
-                mesh = Object.Instantiate(output.Result != null ? output.Result : output.Source);
+                mesh = Object.Instantiate(output.Result != null ? output.Result : output.PreviewSource);
                 mesh.hideFlags = HideFlags.HideAndDontSave;
                 mesh.MarkDynamic();
                 positions = points = mesh.vertices;

@@ -76,7 +76,7 @@ namespace Noname.AvatarTools.Editor
             {
                 if (!visited.Add(ancestor))
                     break;
-                ctx.Observe(ancestor, a => a.localToWorldMatrix);
+                ctx.Observe(ancestor, a => a.localToWorldMatrix, ContactPreviewInputs.SamePose);
                 ctx.Observe(ancestor.gameObject, o => (o.activeSelf, o.tag));
             }
         }
@@ -101,7 +101,10 @@ namespace Noname.AvatarTools.Editor
                     bool InAvatar(SMR r) => r != null && context.ObservePath(r.transform).Contains(root.transform);
                     var ins = inner.Where(InAvatar).ToArray();
                     var outs = outer.Where(InAvatar).ToArray();
-                    if (ins.Length == 0 || outs.Length == 0 || ins.Intersect(outs).Any())
+                    bool hasPressure = outs.Length != 0 ||
+                        context.Observe(c, x => ContactGroup.PressingLayers(x).ToArray(),
+                                       (a, b) => a.SequenceEqual(b)).Any(InAvatar);
+                    if (ins.Length == 0 || !hasPressure || ins.Intersect(outs).Any())
                         continue;
                     active.Add(c);
                     inputs.UnionWith(ins);
@@ -117,13 +120,31 @@ namespace Noname.AvatarTools.Editor
                                                    ComputeContext context)
         {
             var map = proxyPairs.ToDictionary(k => (SMR)k.Item1, v => (SMR)v.Item2);
-            var node = new Node();
+            return context == ComputeContext.NullContext ? Create(group, map, context)
+                : ContactPreviewWork.Schedule(() => Create(group, map, context));
+        }
+
+        private static async Task<IRenderFilterNode> Create(RenderGroup group, Dictionary<SMR, SMR> map,
+                                                           ComputeContext generation)
+        {
+            var context = new ComputeContext("Contact Deformation geometry");
+            using var work = await ContactPreviewWork.Enter(context);
+            var settings = group.GetData<ContactDeformation[]>();
+            // A group can disappear while another avatar is using the slot.
+            if (settings.Any(c => c == null) || map.Any(p => p.Key == null || p.Value == null))
+            {
+                context.Invalidate();
+                return new Node(new Geometry(context, new Dictionary<SMR, SMR>()), generation);
+            }
+            var geometry = new Geometry(context, map);
+            var node = new Node(geometry, generation);
             try
             {
                 var transforms = new HashSet<Transform>();
                 foreach (var r in map.Keys)
                 {
-                    context.Observe(r);
+                    context.Observe(r, x => x.sharedMesh);
+                    context.Observe(r, x => x.bones, (a, b) => a.SequenceEqual(b));
                     if (r.sharedMesh != null)
                         context.Observe(r.sharedMesh);
                     transforms.Add(r.transform);
@@ -134,7 +155,6 @@ namespace Noname.AvatarTools.Editor
                 var visited = new HashSet<Transform>();
                 foreach (var t in transforms)
                     Observe(context, t, visited);
-                var settings = group.GetData<ContactDeformation[]>();
                 foreach (var c in settings)
                 {
                     context.Observe(c);
@@ -162,16 +182,24 @@ namespace Noname.AvatarTools.Editor
                     // a frozen response. Only stage independent preview groups.
                     if (shared.Members.All(x => x.Visualization == ContactPreview.Deformed) &&
                         batches.All(other => other == shared || !batch.Outputs.Any(o => other.Touches(o.Original))))
-                        batch.Drag = node.CreateDrag(shared);
-                    batch.Run();
-                    batch.Drag?.Register();
+                        batch.Drag = geometry.CreateDrag(shared);
+                    await batch.RunCore(work);
                     foreach (var o in batch.Outputs)
                         if (o.Result != null || batch.Drag != null)
-                            node.Track(o, o.Heatmap);
+                            geometry.Track(o, o.Heatmap);
                 }
-                if (context.Observe(VertexTextures.IsEnabled))
-                    node.PrepareTextures(context);
-                return Task.FromResult<IRenderFilterNode>(node);
+                if (work.Enabled)
+                    work.CheckValidity();
+                node.PrepareTextures(map, generation);
+                geometry.Register();
+                return node;
+            }
+            catch (OperationCanceledException) when (context.IsInvalidated)
+            {
+                // Discard incomplete output. The dependency invalidation already
+                // belongs to the generation and requests a fresh node.
+                geometry.Rollback();
+                return node;
             }
             catch
             {
@@ -180,14 +208,16 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private sealed class Node : IRenderFilterNode
+        // A setup proxy is only valid for its own pipeline. Keep the computed
+        // meshes and draft response alive while either generation is displayed.
+        private sealed class Geometry
         {
-            private readonly List<SurfaceOutput> owned = new List<SurfaceOutput>();
-            private readonly Dictionary<Renderer, (SurfaceOutput result, Material[] materials)> applied =
-                new Dictionary<Renderer, (SurfaceOutput, Material[])>();
-            private Material display;
-            private readonly ContactVertexTextures vertexTextures = new();
-            internal void PrepareTextures(ComputeContext context) => vertexTextures.Prepare(owned, context);
+            internal readonly ComputeContext Context;
+            internal readonly ContactPreviewInputs Inputs;
+            internal int Owners;
+            internal readonly List<SurfaceOutput> Outputs = new();
+            internal readonly Dictionary<Renderer, (SurfaceOutput result, Material[] materials)> Applied = new();
+            internal Material Display;
             private readonly List<ContactDragPreview> drafts = new();
 
             internal ContactDragPreview CreateDrag(ContactGroup group)
@@ -199,30 +229,106 @@ namespace Noname.AvatarTools.Editor
 
             internal void Track(SurfaceOutput o, bool debug)
             {
-                owned.Add(o);
+                Outputs.Add(o);
                 Material[] mats = null;
                 if (debug)
                 {
                     var shader = Shader.Find("Hidden/Mesh Field Deformers/Heatmap");
-                    if (display == null && shader != null)
-                        display = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-                    if (display != null)
-                        mats = Enumerable.Repeat(display, o.Result.subMeshCount).ToArray();
+                    if (Display == null && shader != null)
+                        Display = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+                    if (Display != null)
+                        mats = Enumerable.Repeat(Display, o.Result.subMeshCount).ToArray();
                 }
-                applied[o.Original] = (o, mats);
+                Applied[o.Original] = (o, mats);
             }
 
-            public RenderAspects WhatChanged => RenderAspects.Mesh | (display == null && !vertexTextures.Any ? 0 : RenderAspects.Material);
+            internal Geometry(ComputeContext context, Dictionary<SMR, SMR> map)
+            {
+                Context = context;
+                Inputs = new ContactPreviewInputs(map);
+            }
+
+            internal void Rollback()
+            {
+                for (int i = Outputs.Count - 1; i >= 0; i--)
+                    Outputs[i].Restore();
+                Outputs.Clear();
+                Applied.Clear();
+            }
+
+            internal void Register()
+            {
+                foreach (var output in Outputs)
+                    output.RetainPreviewSource();
+                foreach (var draft in drafts)
+                    draft.Register();
+            }
+
+            internal void Release()
+            {
+                if (--Owners != 0)
+                    return;
+                foreach (var drag in drafts)
+                    drag.Dispose();
+                foreach (var output in Outputs)
+                    output.Dispose();
+                if (Display != null)
+                    Object.DestroyImmediate(Display);
+            }
+        }
+
+        private sealed class Node : IRenderFilterNode
+        {
+            private readonly Geometry geometry;
+            private readonly ContactVertexTextures vertexTextures = new();
+
+            internal Node(Geometry geometry, ComputeContext context)
+            {
+                this.geometry = geometry;
+                geometry.Owners++;
+                geometry.Context.Invalidates(context);
+            }
+
+            internal void PrepareTextures(Dictionary<SMR, SMR> proxies, ComputeContext context)
+            {
+                if (context.Observe(VertexTextures.IsEnabled))
+                    vertexTextures.Prepare(geometry.Outputs, proxies, context);
+            }
+
+            public RenderAspects WhatChanged => RenderAspects.Mesh |
+                (geometry.Display == null && !vertexTextures.Any ? 0 : RenderAspects.Material);
+
             public Task<IRenderFilterNode> Refresh(IEnumerable<(Renderer, Renderer)> pairs, ComputeContext context,
-                                                   RenderAspects changes) => Task.FromResult<IRenderFilterNode>(null);
+                                                   RenderAspects changes)
+            {
+                if (geometry.Context.IsInvalidated)
+                    return Task.FromResult<IRenderFilterNode>(null);
+                var map = pairs.ToDictionary(k => (SMR)k.Item1, v => (SMR)v.Item2);
+                if (!geometry.Inputs.Matches(map, changes))
+                    return Task.FromResult<IRenderFilterNode>(null);
+
+                // Remap against this generation's material instances. Neither a
+                // material swap nor a texture edit requires another contact solve.
+                var next = new Node(geometry, context);
+                try
+                {
+                    next.PrepareTextures(map, context);
+                    return Task.FromResult<IRenderFilterNode>(next);
+                }
+                catch
+                {
+                    next.Dispose();
+                    throw;
+                }
+            }
 
             public void OnFrame(Renderer original, Renderer proxy)
             {
-                if (!applied.TryGetValue(original, out var data))
+                if (!geometry.Applied.TryGetValue(original, out var data))
                     return;
                 var r = (SMR)proxy;
                 r.sharedMesh = data.result.Draft != null ? data.result.Draft :
-                               data.result.Result != null ? data.result.Result : data.result.Source;
+                               data.result.Result != null ? data.result.Result : data.result.PreviewSource;
                 r.localBounds = data.result.Bounds;
                 if (data.materials != null)
                     r.sharedMaterials = data.materials;
@@ -233,12 +339,7 @@ namespace Noname.AvatarTools.Editor
             public void Dispose()
             {
                 vertexTextures.Dispose();
-                foreach (var drag in drafts)
-                    drag.Dispose();
-                foreach (var output in owned)
-                    output.Dispose();
-                if (display != null)
-                    Object.DestroyImmediate(display);
+                geometry.Release();
             }
         }
     }

@@ -112,6 +112,14 @@ namespace Noname.AvatarTools
     public sealed class ContactLayerMeshSettings
     {
         public SkinnedMeshRenderer Renderer;
+        // Unity zero-fills new fields on existing prefab array overrides.
+        // Store a delta so those rows retain the neutral multiplier.
+        [HideInInspector] public float SoftnessScaleDelta;
+        public float SoftnessScale
+        {
+            get => 1 + SoftnessScaleDelta;
+            set => SoftnessScaleDelta = value - 1;
+        }
         public bool FixInitialPenetration;
         public bool OverrideAttachment;
         [Range(0, 1)] public float Attachment = 1;
@@ -121,6 +129,8 @@ namespace Noname.AvatarTools
     public sealed class ContactLayer
     {
         public List<SkinnedMeshRenderer> Meshes = new List<SkinnedMeshRenderer>();
+        [Tooltip("Fit this layer against the surfaces below it and apply pressure even without an outer garment.")]
+        public bool ApplyPressure;
         [Min(0)] public float GapMm = .5f;
         [Range(0, 1)] public float Attachment = 1;
         public List<ContactLayerMeshSettings> MeshSettings = new List<ContactLayerMeshSettings>();
@@ -149,6 +159,7 @@ namespace Noname.AvatarTools
     public sealed class ContactDeformation : MonoBehaviour, INDMFEditorOnly
     {
         public List<SkinnedMeshRenderer> InnerMeshes = new List<SkinnedMeshRenderer>();
+        [HideInInspector] public List<ContactLayerMeshSettings> InnerMeshSettings = new List<ContactLayerMeshSettings>();
         // Layer zero keeps the original serialized path and prefab overrides.
         public List<ContactLayer> AdditionalLayers = new List<ContactLayer>();
 
@@ -168,6 +179,25 @@ namespace Noname.AvatarTools
                 if (AdditionalLayers[i] != null && AdditionalLayers[i].Meshes.Contains(r))
                     return i + 1;
             return 0;
+        }
+
+        public float GetSoftnessScale(SkinnedMeshRenderer renderer)
+        {
+            if (renderer == null)
+                return 1;
+            int layer = LayerOf(renderer);
+            var settings = layer == 0 ? InnerMeshSettings : AdditionalLayers[layer - 1].MeshSettings;
+            if (settings != null)
+                foreach (var entry in settings)
+                    if (entry != null && entry.Renderer == renderer && float.IsFinite(entry.SoftnessScale))
+                        return Mathf.Clamp(entry.SoftnessScale, 0, 2);
+            return 1;
+        }
+
+        public float GetFitGapMm(SkinnedMeshRenderer renderer)
+        {
+            int layer = LayerOf(renderer);
+            return layer == 0 ? ClearanceMm : AdditionalLayers[layer - 1].GapMm;
         }
 
         public List<SkinnedMeshRenderer> OuterMeshes = new List<SkinnedMeshRenderer>();
@@ -202,6 +232,8 @@ namespace Noname.AvatarTools
         [Range(0, 1)]
         public float ShapePreservation = .7f;
         public bool EdgePressure = true;
+        [Tooltip("Ease off pressure and pull on loose PhysBone-driven trim. Keep the fit near its attachment to rigid fabric.")]
+        public bool RelaxPhysBoneTrim = true;
         public ContactEdgeMode BoundarySelection;
         public List<ContactEdge> SelectedLoops = new List<ContactEdge>();
         [Min(0)]

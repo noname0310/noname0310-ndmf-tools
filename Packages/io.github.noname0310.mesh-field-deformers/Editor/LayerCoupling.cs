@@ -11,14 +11,19 @@ namespace Noname.AvatarTools.Editor
     [BurstCompile]
     internal sealed class LayerCoupling
     {
-        private readonly ContactDeformation settings;
+        // Snapshot renderer-specific choices on the main thread. The solve
+        // only reads numerical data, including when running off the editor thread.
+        private readonly float[] gaps;
+        private readonly bool[] repair;
+        private readonly float indent, bulge;
+        private readonly bool preventFoldovers;
+        private bool initialized;
         private readonly ContactSurface[] surfaces;
         private readonly int[] level, gate, start;
         private readonly int layerMask;
         private readonly Dictionary<int, Link[]> attachments = new();
         private readonly List<(int low, int high, SurfaceContact.Crossing[] hits)> repairs = new();
         private float[] relief, fringe;
-        private bool[] repairing;
         private readonly float[] x, lower, upper, mobility;
         private readonly float[] attachment;
         private float[] multipliers = Array.Empty<float>();
@@ -28,7 +33,13 @@ namespace Noname.AvatarTools.Editor
 
         internal LayerCoupling(ContactDeformation settings, ContactSurface[] surfaces, int[] level, int[] gate)
         {
-            this.settings = settings;
+            indent = Mathf.Max(.1f, settings.MaximumIndentMm) * .001f;
+            bulge = Mathf.Max(0, settings.MaximumBulgeMm) * .001f;
+            preventFoldovers = settings.PreventFoldovers;
+            gaps = new float[settings.AdditionalLayers.Count];
+            for (int i = 0; i < gaps.Length; i++)
+                gaps[i] = settings.AdditionalLayers[i]?.GapMm ?? 0;
+            repair = new bool[surfaces.Length];
             this.surfaces = surfaces;
             this.level = level;
             this.gate = gate;
@@ -41,9 +52,26 @@ namespace Noname.AvatarTools.Editor
             {
                 var g = surfaces[i].G;
                 if (level[i] > 0)
-                    attachment[i] = settings.AdditionalLayers[level[i] - 1].AttachmentFor(surfaces[i].Original);
+                {
+                    var layer = settings.AdditionalLayers[level[i] - 1];
+                    attachment[i] = layer.AttachmentFor(surfaces[i].Original);
+                    repair[i] = layer.FixesInitialPenetration(surfaces[i].Original);
+                }
                 start[i + 1] = checked(start[i] + g.Count);
                 layerMask |= gate[i];
+            }
+            x = new float[start[n]];
+            lower = new float[x.Length];
+            upper = new float[x.Length];
+            mobility = new float[x.Length];
+        }
+
+        private void PrepareSurfaces()
+        {
+            int n = surfaces.Length;
+            for (int i = 0; i < n; i++)
+            {
+                var g = surfaces[i].G;
                 if (!g.HasSurface)
                     continue;
                 var b = new Bounds(g.P[0], Vector3.zero);
@@ -53,16 +81,12 @@ namespace Noname.AvatarTools.Editor
                 bounds[i] = b;
                 _ = g.Field;
             }
-            x = new float[start[n]];
-            lower = new float[x.Length];
-            upper = new float[x.Length];
-            mobility = new float[x.Length];
             // One coupling instance belongs to a sampled pose. Reuse its
             // initial triangle pairs across masks, never across body shapes.
-            for (int layer = 1; layer <= settings.AdditionalLayers.Count; layer++)
+            for (int layer = 1; layer <= gaps.Length; layer++)
                 for (int i = 0; i < n; i++)
                 {
-                    if (level[i] != layer || !settings.AdditionalLayers[layer - 1].FixesInitialPenetration(surfaces[i].Original))
+                    if (level[i] != layer || !repair[i])
                         continue;
                     for (int j = 0; j < n; j++)
                     {
@@ -76,7 +100,10 @@ namespace Noname.AvatarTools.Editor
         }
 
         private bool Enabled(int i, int mask) => (gate[i] & mask) == gate[i] && surfaces[i].G.HasSurface;
-        private float Gap(int i) => Mathf.Max(0, settings.AdditionalLayers[level[i] - 1].GapMm) * .001f;
+        private float Gap(int i) => Mathf.Max(0, gaps[level[i] - 1]) * .001f;
+
+        private float Follow(int i, int vertex) =>
+            attachment[i] * (surfaces[i].TrimSupport?[vertex] ?? 1);
 
         private struct Link
         {
@@ -107,14 +134,16 @@ namespace Noname.AvatarTools.Editor
                 var g = high.G;
                 var block = new Link[g.Count];
                 float gap = Gap(i);
-                float strength = attachment[i];
-                float compliance = strength <= 0 ? -1 : .025f + 2 * (1 - strength) / strength;
                 SurfaceWork.For(g.Count, (_, first, end) =>
                 {
                     for (int v = first; v < end; v++)
                     {
                         if (g.Rep[v] != v || g.Neighbors[v].Count == 0)
                             continue;
+                        // Relax only the spring that follows the lower surface.
+                        // The unilateral gap constraint is still hard.
+                        float strength = Follow(i, v);
+                        float compliance = strength <= 0 ? -1 : .025f + 2 * (1 - strength) / strength;
                         int best = -1;
                         float range = capture;
                         foreach (int j in candidates)
@@ -157,6 +186,11 @@ namespace Noname.AvatarTools.Editor
         // reserves slack in every active outer contact, including shared ones.
         internal unsafe float Solve(int mask, ContactSolution[] results, List<SurfaceContact>[] contacts, bool checkPull)
         {
+            if (!initialized)
+            {
+                PrepareSurfaces();
+                initialized = true;
+            }
             Settled = null;
             var rows = Bind(mask);
             int top = 0;
@@ -171,37 +205,24 @@ namespace Noname.AvatarTools.Editor
                 for (int v = 0; v < u.Length; v++)
                 {
                     int k = offset + v;
-                    float freedom = 1 - Mathf.Clamp01(s.Pin[v]);
+                    float freedom = (1 - Mathf.Clamp01(s.Pin[v])) * s.Flexibility;
                     x[k] = u[v];
                     mobility[k] = freedom * Mathf.Lerp(.15f, 1, s.Softness[v]);
-                    lower[k] = Mathf.Min(u[v], -Mathf.Max(.1f, settings.MaximumIndentMm) * .001f * freedom);
-                    upper[k] = Mathf.Max(u[v], Mathf.Max(0, settings.MaximumBulgeMm) * .001f * freedom);
+                    lower[k] = Mathf.Min(u[v], s.InwardBound(v, indent * freedom));
+                    upper[k] = Mathf.Max(u[v], bulge * freedom);
+                    // A fitted layer can release its own pull against a rigid
+                    // support, even with the outward bulge budget set to zero.
+                    if (s.G.FitDelta != null)
+                        upper[k] = Mathf.Max(upper[k], -Vector3.Dot(s.G.FitDelta[v], s.Direction[v]));
                 }
                 fixed (float* values = u, bounds = upper)
                 foreach (var set in contacts[i])
                     fixed (ContactPlane* rowsForSurface = set.Planes)
                         ReserveClearance(rowsForSurface, set.Planes.Length, values, bounds + offset);
             }
+            // With the last lining hidden, use the same fit as the bare solve.
             if (top == 0)
-            {
-                // Hiding the last lining must not switch clearance off for the
-                // whole avatar. The solved base is still a support for a pull.
-                if (checkPull)
-                {
-                    Settled = new GarmentFit[surfaces.Length];
-                    for (int i = 0; i < surfaces.Length; i++)
-                    {
-                        if (!Enabled(i, mask))
-                            continue;
-                        var g = surfaces[i].G;
-                        var positions = new Vector3[g.Count];
-                        for (int k = 0; k < positions.Length; k++)
-                            positions[k] = g.P[k] + results[i].Delta[k];
-                        Settled[i] = new GarmentFit(surfaces[i], positions, g.Field);
-                    }
-                }
                 return 0;
-            }
             if (rows.Length != 0)
             {
                 if (multipliers.Length < rows.Length)
@@ -213,8 +234,6 @@ namespace Noname.AvatarTools.Editor
                     Project(v, mass, lo, hi, links, dual, rows.Length);
             }
 
-            if (repairing != null)
-                Array.Clear(repairing, 0, repairing.Length);
             foreach (var repair in repairs)
             {
                 if (!Enabled(repair.low, mask) || !Enabled(repair.high, mask))
@@ -222,13 +241,11 @@ namespace Noname.AvatarTools.Editor
                 // A thin lining can reach its inversion limit well before
                 // the requested indentation. Use its feasible displacement
                 // when deciding how much space is needed above it.
-                if (settings.PreventFoldovers)
+                if (preventFoldovers)
                 {
                     int i = repair.low;
                     var u = results[i].Displacement;
                     Array.Copy(x, start[i], u, 0, u.Length);
-                    repairing ??= new bool[surfaces.Length];
-                    repairing[i] = repairing[repair.high] = true;
                     ApplyMotion(i, results[i]);
                     Array.Copy(u, 0, x, start[i], u.Length);
                 }
@@ -262,9 +279,7 @@ namespace Noname.AvatarTools.Editor
             {
                 level = solve.level;
                 map = new Binding[level.Length][];
-                gaps = new float[solve.settings.AdditionalLayers.Count];
-                for (int i = 0; i < gaps.Length; i++)
-                    gaps[i] = solve.settings.AdditionalLayers[i]?.GapMm ?? 0;
+                gaps = solve.gaps;
                 foreach (var link in solve.Bind(0))
                 {
                     int i = Array.BinarySearch(solve.start, link.D);
@@ -290,11 +305,11 @@ namespace Noname.AvatarTools.Editor
                         if (old.Strength >= influence)
                             return;
                         float d = current[j].Displacement[v];
-                        float freedom = 1 - s.Pin[v];
+                        float freedom = (1 - s.Pin[v]) * s.Flexibility;
                         old = new Binding
                         {
                             Source = i, Vertex = link.D - solve.start[i], Strength = influence,
-                            Follow = freedom * solve.attachment[i],
+                            Follow = freedom * solve.Follow(i, link.D - solve.start[i]),
                             Slack = link.Limit, Min = solve.lower[k] - d, Max = solve.upper[k] - d
                         };
                     }
@@ -427,17 +442,20 @@ namespace Noname.AvatarTools.Editor
             var g = surface.G;
             var u = result.Displacement;
             var delta = result.Delta;
-            if (settings.PreventFoldovers && repairing != null && repairing[index])
+            if (preventFoldovers)
                 SurfaceOrientation.ProjectRepair(g, surface.Direction, u);
             for (int v = 0; v < g.Count; v++)
                 delta[v] = surface.Direction[g.Rep[v]] * u[g.Rep[v]];
-            if (settings.PreventFoldovers)
+            if (preventFoldovers)
             {
-                var scale = SurfaceOrientation.Limit(g, delta);
+                var scale = SurfaceOrientation.Limit(g.Unfitted ?? g, delta, g.FitDelta);
                 if (scale != null)
                     for (int v = 0; v < g.Count; v++)
                         u[v] *= scale[v];
             }
+            if (g.FitDelta != null)
+                for (int v = 0; v < g.Count; v++)
+                    delta[v] += g.FitDelta[v];
             g.Scatter(u);
         }
 
@@ -470,8 +488,9 @@ namespace Noname.AvatarTools.Editor
                         if (pass == 1)
                             positions = new Vector3[g.Count];
                         ApplyMotion(i, result);
+                        var initial = (g.Unfitted ?? g).P;
                         for (int v = 0; v < g.Count; v++)
-                            positions[v] = g.P[v] + delta[v];
+                            positions[v] = initial[v] + delta[v];
                         scratch.Clear();
                         float miss = 0;
                         for (int j = 0; j < covers.Length; j++)

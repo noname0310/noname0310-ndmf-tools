@@ -17,24 +17,29 @@ namespace Noname.AvatarTools.Editor
         private readonly List<Material> slots = new();
         internal bool Any => remaps.Count != 0;
 
-        internal void Prepare(IReadOnlyList<SurfaceOutput> outputs, ComputeContext context)
+        internal void Prepare(IReadOnlyList<SurfaceOutput> outputs,
+                              Dictionary<SkinnedMeshRenderer, SkinnedMeshRenderer> proxies, ComputeContext context)
         {
-            var processed = new HashSet<Renderer>();
+            // Successive groups can deform the same surface. Remap the initial
+            // vertex streams directly to the final mesh, even after proxy disposal.
+            var final = new Dictionary<Renderer, Mesh>();
+            foreach (var o in outputs)
+                final[o.Original] = o.Result != null ? o.Result : o.PreviewSource;
             foreach (var o in outputs)
             {
-                if (!processed.Add(o.Original) || o.Heatmap)
+                if (!final.TryGetValue(o.Original, out var result) || o.Heatmap)
                     continue;
-                var result = o.Renderer.sharedMesh;
-                if (result == null || result == o.Source)
+                final.Remove(o.Original);
+                if (result == null || result == o.PreviewSource)
                     continue;
-                foreach (var material in o.Renderer.sharedMaterials)
+                foreach (var material in proxies[o.Original].sharedMaterials)
                 {
                     if (material == null)
                         continue;
                     context.Observe(material);
                     if (remaps.TryGetValue(o.Original, out var map) && map.ContainsKey(material))
                         continue;
-                    var copy = Extend(material, o.Source, result, context);
+                    var copy = Extend(material, o.PreviewSource, result, context);
                     if (copy == null)
                         continue;
                     if (map == null)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 using Unity.Burst;
 
@@ -150,14 +151,50 @@ namespace Noname.AvatarTools.Editor
         }
         private readonly Neighbor[] stencil;
         internal readonly float[] Displacement;
-        internal readonly float MaxError, UnavoidableError;
+        internal float MaxError { get; private set; }
+        internal float UnavoidableError { get; private set; }
         internal readonly float[] SupportDistances;
         internal readonly Vector3[] Delta;
         internal float MovedVolume, RecoveredVolume;
 
-        internal unsafe ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
-                               bool recoverVolume = true)
+        private readonly struct Pass
         {
+            internal readonly IReadOnlyList<SurfaceContact> Sources;
+            internal readonly List<int> Seeds;
+            internal readonly bool[] Seeded;
+            internal readonly int[] Closest;
+            internal readonly bool Smooth, Limit;
+
+            internal Pass(IReadOnlyList<SurfaceContact> sources, List<int> seeds, bool[] seeded, int[] closest,
+                          bool smooth, bool limit)
+            {
+                Sources = sources;
+                Seeds = seeds;
+                Seeded = seeded;
+                Closest = closest;
+                Smooth = smooth;
+                Limit = limit;
+            }
+        }
+
+        internal ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
+                               bool recoverVolume = true) : this(body, sources, c, recoverVolume, out var pass)
+        {
+            Execute(pass, default).GetAwaiter().GetResult();
+        }
+
+        internal static async ValueTask<ContactSolution> Pressure(ContactSurface body,
+            IReadOnlyList<SurfaceContact> sources, ContactDeformation c, bool recoverVolume, ContactPreviewWork work)
+        {
+            var solver = new ContactSolver(body, sources, c, recoverVolume, out var pass);
+            await solver.Execute(pass, work);
+            return new ContactSolution(solver);
+        }
+
+        private unsafe ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
+                                     bool recoverVolume, out Pass pass)
+        {
+            pass = default;
             this.body = body;
             this.c = c;
             g = body.G;
@@ -231,23 +268,28 @@ namespace Noname.AvatarTools.Editor
                 float falloff = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.68f, 1, distance[i] / range));
                 mass[i] = Mathf.Lerp(.15f, 1, surface.Softness[i]) * freedom * falloff /
                           Mathf.Clamp(g.Area[i] * 1e5f, .22f, 6);
-                lo[i] = -Mathf.Max(.0001f, profile.MaximumIndentMm * .001f) * freedom;
+                lo[i] = surface.InwardBound(i, Mathf.Max(.0001f, profile.MaximumIndentMm * .001f) *
+                                               freedom * surface.Flexibility);
                 goal[i] = Mathf.Min(goal[i], Mathf.Max(0, profile.InnerOffsetMm * .001f) *
                                                  surface.Softness[i] * surface.Pressure[i] * freedom);
-                hi[i] = Mathf.Max(goal[i], Mathf.Max(0, profile.MaximumBulgeMm * .001f) * freedom * falloff);
+                hi[i] = Mathf.Max(goal[i], Mathf.Max(0, profile.MaximumBulgeMm * .001f) * freedom * falloff *
+                                            surface.Flexibility);
             }
             active = subset.ToArray();
             var springs = new List<Spring>(active.Length * 3);
             foreach (int i in active)
             {
                 float strength = Mathf.Clamp01(Profile(i).ContactSmoothing);
-                float span = Range(i) * (.12f + .29f * strength);
+                // Couple displacements more strongly on stiff cloth. Stay within
+                // the existing geodesic support, including its cache footprint.
+                float spread = 1 + 2 * (1 - Surface(i).Flexibility);
+                float span = Range(i) * (.12f + .29f * strength) * spread;
                 foreach (int j in g.Neighbors[i])
                 {
                     if (i > j && mass[j] > 0)
                         continue;
                     float d = (g.P[i] - g.P[j]).magnitude;
-                    float k = Mathf.Clamp(span / Mathf.Max(.0002f, d), .075f, 1.8f + strength);
+                    float k = Mathf.Clamp(span / Mathf.Max(.0002f, d), .075f, (1.8f + strength) * spread);
                     springs.Add(new Spring(i, j, 1 / (k * k), mass));
                 }
             }
@@ -305,28 +347,57 @@ namespace Noname.AvatarTools.Editor
                     PrepareRows(planes, set.Planes.Length, weights, lower, destination + index);
                 index += set.Planes.Length;
             }
-            Solve();
-            if (recover && recoverVolume)
+            pass = new Pass(sources, recover && recoverVolume ? seeds : null, seeded, closest, smoothEnabled, limit);
+        }
+
+        // Solver order and stopping criteria are shared with builds. Only the
+        // isolated numeric sweeps can run away from the editor thread. Recovery
+        // samples the artist's AnimationCurve and optional direction transform.
+        private async ValueTask Execute(Pass pass, ContactPreviewWork work)
+        {
+            if (pass.Sources == null)
+                return;
+            bool background = work.Enabled && (rows.Length >= 1024 || active.Length >= 1024);
+            if (pass.Seeds != null)
             {
-                Recover(seeds, seeded, distance, closest);
-                Solve();
+                if (background)
+                {
+                    await Task.Run(Solve);
+                    work.CheckValidity();
+                }
+                else
+                    Solve();
+                Recover(pass.Seeds, pass.Seeded, SupportDistances, pass.Closest);
             }
-            if (smoothEnabled)
-                Fair();
-            foreach (int i in active)
-                Delta[i] = body.Direction[i] * Displacement[i];
-            if (limit)
+            if (background)
             {
+                await Task.Run(() => Finish(pass));
+                work.CheckValidity();
+            }
+            else
+                Finish(pass);
+        }
+
+        private void Finish(Pass pass)
+        {
+            Solve();
+            if (pass.Smooth)
+                Fair();
+            if (pass.Limit)
+            {
+                SurfaceOrientation.ProjectRepair(g, body.Direction, Displacement);
+                foreach (int i in active)
+                    Delta[i] = body.Direction[i] * Displacement[i];
                 var attenuation = SurfaceOrientation.Limit(g, Delta);
                 if (attenuation != null)
                     foreach (int i in active)
                         Displacement[i] *= attenuation[i];
             }
-            MaxError = ContactSolution.Maximum(sources, Displacement);
+            MaxError = ContactSolution.Maximum(pass.Sources, Displacement);
             // Nonnegative coefficients make the lower limits the best
             // attainable residual, including the corners pinned at zero.
-            UnavoidableError = ContactSolution.Maximum(sources, lo);
-            for (int i = 0; i < n; i++)
+            UnavoidableError = ContactSolution.Maximum(pass.Sources, lo);
+            for (int i = 0; i < g.Count; i++)
             {
                 Delta[i] = body.Direction[g.Rep[i]] * Displacement[g.Rep[i]];
                 if (i != g.Rep[i])

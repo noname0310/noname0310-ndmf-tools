@@ -36,6 +36,38 @@ namespace Noname.AvatarTools.Editor
 
         internal readonly Mesh Mesh;
         internal readonly SkinnedMeshRenderer Renderer;
+        internal readonly SurfaceGraph Unfitted;
+        internal readonly Vector3[] FitDelta, FitDirection;
+
+        // Use an active layer's own fit as the reference for all loads from
+        // above. Keep the authored graph immutable across poses and masks.
+        internal SurfaceGraph(SurfaceGraph source, GarmentFit fit)
+        {
+            Unfitted = source;
+            FitDelta = fit.Delta;
+            FitDirection = fit.Direction;
+            P = fit.Fitted;
+            N = source.N;
+            field = fit.Field;
+            HasSurface = field != null;
+            Count = source.Count;
+            Mesh = source.Mesh;
+            Renderer = source.Renderer;
+            Faces = source.Faces;
+            ContactTriangles = source.ContactTriangles;
+            Neighbors = source.Neighbors;
+            Edges = source.Edges;
+            Rep = source.Rep;
+            Area = new float[Count];
+            for (int k = 0; k < ContactTriangles.Length; k += 3)
+            {
+                int a = Rep[ContactTriangles[k]], b = Rep[ContactTriangles[k + 1]], c = Rep[ContactTriangles[k + 2]];
+                float mass = Vector3.Cross(P[b] - P[a], P[c] - P[a]).magnitude / 6;
+                Area[a] += mass;
+                Area[b] += mass;
+                Area[c] += mass;
+            }
+        }
         internal static long Key(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
         internal static int A(long key) => (int)(key >> 32);
         internal static int B(long key) => (int)key;
@@ -165,6 +197,66 @@ namespace Noname.AvatarTools.Editor
                     values[i] = values[Rep[i]];
         }
 
+        // A tiny return at a fold can have a nearly sideways normal. Estimate
+        // its support from the connected cloth, never from a spatial neighbor
+        // on the other side of a gap. Two one-ring passes reach past the lip
+        // without smoothing positions or changing the mesh's shading normals.
+        internal void StabilizeFoldDirections(Vector3[] directions)
+        {
+            // Half weight at 2 mm. Taper to zero by 6 mm instead of allowing
+            // a long edge to carry support across an entire garment panel.
+            const float falloff = .002f;
+            const float radius = 3 * falloff;
+            const float smooth = .95f, crease = .8f;
+            var scratch = new Vector3[Count];
+            if (Smooth(directions, scratch))
+                Smooth(scratch, directions);
+
+            bool Smooth(Vector3[] source, Vector3[] output)
+            {
+                bool changed = false;
+                for (int i = 0; i < Count; i++)
+                {
+                    if (Rep[i] != i)
+                        continue;
+                    var original = directions[i];
+                    var d = source[i];
+                    output[i] = d;
+                    if (Area[i] <= 0)
+                        continue;
+                    var sum = d * Area[i];
+                    float alignment = 1;
+                    foreach (int j in Neighbors[i])
+                    {
+                        float distance2 = (P[i] - P[j]).sqrMagnitude;
+                        if (distance2 > radius * radius || Area[j] <= 0)
+                            continue;
+                        float dot = Vector3.Dot(d, source[j]);
+                        // Ignore non-manifold joins and fade out the opposite
+                        // side of a fold before its direction can cancel ours.
+                        if (dot <= -smooth || Edges[Key(i, j)] > 2)
+                            continue;
+                        float w = Mathf.Min(1, (dot + smooth) / (smooth - crease)) *
+                                  Mathf.Min(1, 2 * (1 - distance2 / (radius * radius)));
+                        alignment = Mathf.Min(alignment, 1 - w * (1 - dot));
+                        sum += source[j] * (w * Area[j] / (1 + distance2 / (falloff * falloff)));
+                    }
+                    if (alignment >= smooth || sum.sqrMagnitude < 1e-20f)
+                        continue;
+                    var average = sum / Mathf.Sqrt(sum.sqrMagnitude);
+                    // Even two successive turns must stay in the original
+                    // hemisphere. This direction is also used to apply motion.
+                    float facing = Vector3.Dot(original, average);
+                    if (facing <= 0)
+                        continue;
+                    float blend = Mathf.Min(1, (smooth - alignment) / (smooth - crease));
+                    output[i] = Vector3.Lerp(d, average, blend * Mathf.Min(1, facing / .2f)).normalized;
+                    changed = true;
+                }
+                return changed;
+            }
+        }
+
         internal Vector3 Point(int face, Vector3 b)
         {
             int i = 3 * face;
@@ -253,7 +345,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        internal float[] Distances(IEnumerable<int> starts, float limit, out int[] origin)
+        internal float[] Distances(IEnumerable<int> starts, float limit, out int[] origin, float[] initial = null)
         {
             var d = new float[Count];
             origin = new int[Count];
@@ -266,11 +358,12 @@ namespace Noname.AvatarTools.Editor
             foreach (int raw in starts)
             {
                 int i = Rep[raw];
-                if (d[i] == 0)
+                float start = initial?[i] ?? 0;
+                if (d[i] <= start)
                     continue;
-                d[i] = 0;
+                d[i] = start;
                 origin[i] = i;
-                queue.Push(0, i);
+                queue.Push(start, i);
             }
             while (queue.Pop(out var item))
             {

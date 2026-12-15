@@ -51,6 +51,12 @@ namespace Noname.AvatarTools.Editor
                 {
                     var g = s.G;
                     Stream(ref hash, g.P);
+                    if (g.Unfitted != null)
+                    {
+                        Stream(ref hash, g.Unfitted.P);
+                        Stream(ref hash, g.FitDelta);
+                        Stream(ref hash, g.FitDirection);
+                    }
                     Stream(ref hash, g.N);
                     Stream(ref hash, g.Rep);
                     Stream(ref hash, g.ContactTriangles);
@@ -58,6 +64,7 @@ namespace Noname.AvatarTools.Editor
                     Stream(ref hash, s.Direction);
                     Stream(ref hash, s.Axis);
                     Stream(ref hash, s.Softness);
+                    hash.Append(s.SoftnessScale);
                     Stream(ref hash, s.Pressure);
                     Stream(ref hash, s.Recovery);
                     Stream(ref hash, s.Pin);
@@ -81,6 +88,7 @@ namespace Noname.AvatarTools.Editor
                         var layer = settings.AdditionalLayers[inputs.Levels[i] - 1];
                         h.Append(layer.GapMm);
                         h.Append(layer.AttachmentFor(body[i].Original));
+                        Stream(ref h, body[i].TrimSupport);
                         h.Append(layer.FixesInitialPenetration(body[i].Original) ? 1 : 0);
                     }
                 }

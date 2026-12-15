@@ -44,7 +44,9 @@ namespace Noname.AvatarTools.Editor
             affected = default;
             var old = Body.G;
             var g = body.G;
-            if (Rows == null || (Depth != null) != refine || Profile != profile || Shell.Weight != shell.Weight ||
+            if (Rows == null || (Depth != null) != refine || Profile != profile ||
+                Body.IsIntermediate != body.IsIntermediate || Shell.Weight != shell.Weight ||
+                (old.FitDirection == null) != (g.FitDirection == null) ||
                 !shell.Field.SameTraversal(Shell.Field) || !g.Rep.AsSpan().SequenceEqual(old.Rep) ||
                 !g.ContactTriangles.AsSpan().SequenceEqual(old.ContactTriangles))
                 return false;
@@ -55,6 +57,7 @@ namespace Noname.AvatarTools.Editor
                 {
                     int v = g.Rep[i];
                     if (!g.P[v].Equals(old.P[v]) || !g.N[v].Equals(old.N[v]) ||
+                        (g.FitDirection != null && !g.FitDirection[v].Equals(old.FitDirection[v])) ||
                         !body.Direction[v].Equals(Body.Direction[v]) || body.Pin[i] != Body.Pin[i] ||
                         body.Pressure[i] != Body.Pressure[i] || body.Softness[i] != Body.Softness[i])
                         changed[i] = 1;

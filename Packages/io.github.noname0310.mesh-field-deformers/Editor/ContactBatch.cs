@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using nadena.dev.ndmf.animator;
 using nadena.dev.ndmf.preview;
 using UnityEngine;
@@ -33,7 +34,7 @@ namespace Noname.AvatarTools.Editor
         private readonly ComputeContext preview;
         private readonly SurfaceOutput[] inside, outside;
         private readonly int serial;
-        private readonly int[] layers, gates;
+        private readonly int[] layers, gates, pressing;
         private readonly Dictionary<(SurfaceOutput, int), Vector3[]> baseline =
             new Dictionary<(SurfaceOutput, int), Vector3[]>();
         private readonly Dictionary<(int, ContactAnimation.Pose), List<(SMR, string)>> bindings =
@@ -69,7 +70,7 @@ namespace Noname.AvatarTools.Editor
             this.serial = serial;
             this.preview = preview;
             foreach (var profile in group.Members)
-                rigs.Add(profile, new ContactRig(root, profile));
+                rigs.Add(profile, new ContactRig(root, profile, preview));
             bool Valid(SMR r)
             {
                 var surface = ContactGroup.ResolveSurface(r, root, proxies);
@@ -102,7 +103,12 @@ namespace Noname.AvatarTools.Editor
             layers = inside.Select(o => c.LayerOf(o.Original)).ToArray();
             gates = inside.Select(o => animation.Groups.TryGetValue(o.Original, out int gate) ? gate : 0).ToArray();
             outside = outers.Where(animation.Groups.ContainsKey).Select(Wrap).ToArray();
-            profiles = outside.Select(o => group.Owners[o.Original]).ToArray();
+            // Each pressing layer has two roles but exactly one output.
+            // Append its loads after the independent garments so the existing
+            // layer gate also controls every pressure term it generates.
+            pressing = Enumerable.Range(0, inside.Length)
+                .Where(i => layers[i] > 0 && c.AdditionalLayers[layers[i] - 1].ApplyPressure).ToArray();
+            profiles = outside.Select(o => group.Owners[o.Original]).Concat(Enumerable.Repeat(c, pressing.Length)).ToArray();
             Outputs.AddRange(inside);
             Outputs.AddRange(outside);
             foreach (var pose in animation.Poses)
@@ -114,14 +120,14 @@ namespace Noname.AvatarTools.Editor
         internal void Prepare(ContactTopology plan)
         {
             Prepared = plan;
-            if (inside.Length == 0 || outside.Length == 0 || inside.All(o => plan.Deferred(o.Original)?.Length == 0))
+            if (inside.Length == 0 || profiles.Length == 0 || inside.All(o => plan.Deferred(o.Original)?.Length == 0))
                 return;
             try
             {
                 using var visible = new SkinnedSurface.VisiblePose();
                 foreach (var o in Outputs)
                     visible.Sample(o.Renderer);
-                Subdivide(true);
+                Subdivide(true, default).GetAwaiter().GetResult();
                 foreach (var o in inside)
                     o.Finish();
             }
@@ -133,7 +139,9 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        internal void Run()
+        internal void Run() => RunCore(default).GetAwaiter().GetResult();
+
+        internal async ValueTask RunCore(ContactPreviewWork work)
         {
             TrianglesAdded = Prepared?.Added ?? 0;
             if (inside.Length == 0)
@@ -153,8 +161,8 @@ namespace Noname.AvatarTools.Editor
                         }
                     return;
                 }
-                if (outside.Length != 0 && group.Budget > TrianglesAdded)
-                    Subdivide(false);
+                if (profiles.Length != 0 && group.Budget > TrianglesAdded)
+                    await Subdivide(false, work);
                 if (animation.Poses.Count > 1)
                     pressure = new ContactPressureCache();
                 foreach (var pose in animation.Poses)
@@ -162,7 +170,8 @@ namespace Noname.AvatarTools.Editor
                     pose.Apply();
                     try
                     {
-                        Evaluate(pose, null);
+                        await Evaluate(pose, null, work);
+                        await work.Checkpoint();
                         Emit(pose);
                         Poses++;
                     }
@@ -174,12 +183,18 @@ namespace Noname.AvatarTools.Editor
                 // Base offsets are applied only after all samples have been solved.
                 foreach (var pair in baseline)
                     if (pair.Key.Item2 == 0)
+                    {
                         pair.Key.Item1.Write(pair.Value, null);
+                        await work.Checkpoint();
+                    }
                 foreach (var pair in unconditional)
                     pair.Key.CommitFrame(pair.Value, null);
                 unconditional.Clear();
                 foreach (var o in Outputs)
+                {
                     o.Finish();
+                    await work.Checkpoint();
+                }
                 GeneratedLayers = animation.Bind(bindings);
                 ReusedPatches = pressure?.Hits ?? 0;
                 pressure = null;
@@ -197,23 +212,26 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private void Subdivide(bool preparing)
+        private async ValueTask Subdivide(bool preparing, ContactPreviewWork work)
         {
             int remaining = group.Budget - TrianglesAdded;
             int levels = preparing ? 1 : group.Levels;
             var patches = new HashSet<long>[inside.Length];
             for (int level = 0; level < levels && remaining > 0; level++)
             {
-                var split = inside.Select(o => new AdaptiveSubdivision(
-                    new SurfaceGraph(o.Renderer, c.IgnoreCollapsedInnerFaces))).ToArray();
+                var split = new AdaptiveSubdivision[inside.Length];
                 for (int i = 0; i < split.Length; i++)
+                {
+                    split[i] = new AdaptiveSubdivision(new SurfaceGraph(inside[i].Renderer, c.IgnoreCollapsedInnerFaces));
                     split[i].PreviousQuads = patches[i];
+                    await work.Checkpoint();
+                }
                 foreach (var pose in animation.Poses)
                 {
                     pose.Apply();
                     try
                     {
-                        Evaluate(pose, split, level);
+                        await Evaluate(pose, split, work, level);
                     }
                     finally
                     {
@@ -233,6 +251,7 @@ namespace Noname.AvatarTools.Editor
                         prior[i] = Prepared?.FirstLevel(originals[i]);
                 }
                 bool more = level + 1 < group.Levels;
+                await work.Checkpoint();
                 var subdivisions = AdaptiveSubdivision.BuildAll(split, originals, prior, preview, more, ref remaining);
                 for (int i = 0; i < inside.Length; i++)
                 {
@@ -243,6 +262,7 @@ namespace Noname.AvatarTools.Editor
                     patches[i] = split[i].ChildQuads;
                     output.Replace(mesh);
                 }
+                await work.Checkpoint();
                 if (start == remaining && !(level == 0 && TrianglesAdded > 0))
                     break;
                 fixedBodies.Clear();
@@ -252,7 +272,8 @@ namespace Noname.AvatarTools.Editor
                 Prepared.Added = TrianglesAdded;
         }
 
-        private void Evaluate(ContactAnimation.Pose pose, AdaptiveSubdivision[] split, int level = 0)
+        private async ValueTask Evaluate(ContactAnimation.Pose pose, AdaptiveSubdivision[] split,
+                                         ContactPreviewWork work, int level = 0)
         {
             bool fitNeeded = !fitted.TryGetValue(pose, out var shells);
             ContactSurface Snapshot(SurfaceOutput o, ContactDeformation profile, bool inner,
@@ -284,6 +305,7 @@ namespace Noname.AvatarTools.Editor
                 {
                     var graph = body[i]?.G ?? (pose.Driver == null ? split?[i].Source : null);
                     inputs[i] = Snapshot(inside[i], profile, true, graph);
+                    await work.Checkpoint();
                 }
                 bodies.Add(profile, inputs);
             }
@@ -301,12 +323,46 @@ namespace Noname.AvatarTools.Editor
                     shells[i] = new GarmentFit(Snapshot(o, profile, false), supports, profile,
                                                animation.Groups[o.Original], old, Prepared?.Loops, Drag, o);
                     trees[o] = shells[i].Field;
+                    await work.Checkpoint();
                 }
                 if (split != null)
                     fitted.Add(pose, shells);
             }
             if (split == null)
                 fitted.Remove(pose);
+            if (pressing.Length != 0)
+            {
+                // Unlike a separate outer garment a layer can be subdivided
+                // between passes. Refit its current topology at each level.
+                var all = new GarmentFit[profiles.Length];
+                Array.Copy(shells, all, shells.Length);
+                shells = all;
+                for (int k = 0; k < pressing.Length; k++)
+                {
+                    int i = pressing[k];
+                    var o = inside[i];
+                    var supports = body.Where((_, j) => layers[j] < layers[i] &&
+                        (gates[j] == 0 || gates[j] == gates[i])).ToArray();
+                    var garment = Snapshot(o, c, false, body[i].G);
+                    shells[outside.Length + k] = new GarmentFit(garment, supports, c, gates[i],
+                        null, Prepared?.Loops, split == null && pose.Driver == null ? Drag : null, o);
+                    await work.Checkpoint();
+                }
+                // All fits start from the same authored pose, so a lower
+                // layer's indentation is never requested a second time.
+                for (int k = 0; k < pressing.Length; k++)
+                {
+                    int i = pressing[k];
+                    var fit = shells[outside.Length + k];
+                    if (fit.Field == null)
+                        continue;
+                    var shifted = new SurfaceGraph(body[i].G, fit);
+                    foreach (var inputs in bodies.Values)
+                        inputs[i] = inputs[i].WithFit(shifted);
+                    if (split == null && pose.Driver == null && display.Visualization == ContactPreview.EdgeInfluence)
+                        Colorize(inside[i], fit.PreviewSurface, fit.Delta, c);
+                }
+            }
             bool layered = layers.Any(l => l > 0);
             if (split == null && !layered)
                 for (int i = 0; i < outside.Length; i++)
@@ -338,6 +394,13 @@ namespace Noname.AvatarTools.Editor
                                           level >= Mathf.Clamp(p.SubdivisionLevels, 1, 3)))
                         continue;
                     var surface = bodies[p][i];
+                    if (shells[j].Layer > 0 && layers[i] >= shells[j].Layer)
+                    {
+                        // A peer or the pressing surface itself is never a receiver.
+                        if (split == null)
+                            planes[j] = new SurfaceContact { Body = surface, Profile = p };
+                        continue;
+                    }
                     ContactProjection reference = null;
                     if (animation.Poses.Count > 1 && surface.G.HasSurface && shells[j].Field != null)
                     {
@@ -349,13 +412,17 @@ namespace Noname.AvatarTools.Editor
                     var contact = planes[j] = SurfaceContact.Find(surface, shells[j], p, split != null, reference);
                     ReusedFaces += contact.ReusedFaces;
                     ReusedPlanes += contact.ReusedPlanes;
+                    await work.Checkpoint();
                 }
                 if (split != null)
                 {
                     // Each profile requests detail on the same undivided surface.
                     // AdaptiveSubdivision keeps the highest request per edge.
                     foreach (var requests in planes.Where(x => x != null).GroupBy(x => x.Profile))
+                    {
                         split[i].SelectContact(bodies[requests.Key][i], requests.ToArray(), requests.Key, level);
+                        await work.Checkpoint();
+                    }
                     continue;
                 }
                 projected[i] = planes;
@@ -364,10 +431,14 @@ namespace Noname.AvatarTools.Editor
                 return;
             var shown = bodies[display];
             if (layered)
-                SolveMasks(pose, body, shown, shells, projected, 0, true);
+                await SolveMasks(pose, body, shown, shells, projected, 0, true, work);
             else
                 for (int i = 0; i < body.Length; i++)
-                    SolveMasks(pose, new[] { body[i] }, new[] { shown[i] }, shells, new[] { projected[i] }, i, false);
+                {
+                    await SolveMasks(pose, new[] { body[i] }, new[] { shown[i] }, shells,
+                                     new[] { projected[i] }, i, false, work);
+                    await work.Checkpoint();
+                }
         }
 
         private void StoreSolve(ContactAnimation.Pose pose, int i, ContactSurface shown,
@@ -396,8 +467,9 @@ namespace Noname.AvatarTools.Editor
             Save(inside[i], mask, pose, Contribution(result.Delta, mask, terms));
         }
 
-        private void SolveMasks(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
-                                GarmentFit[] shells, SurfaceContact[][] planes, int first, bool layered)
+        private async ValueTask SolveMasks(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
+                                           GarmentFit[] shells, SurfaceContact[][] planes, int first, bool layered,
+                                           ContactPreviewWork work)
         {
             var inputs = new ContactSolveInputs(c, body, shells, profiles, planes, layered ? layers : null,
                                                 layered ? gates : null);
@@ -455,7 +527,7 @@ namespace Noname.AvatarTools.Editor
                     }
                     continue;
                 }
-                var motions = solver.Solve(mask);
+                var motions = await solver.Solve(mask, work);
                 for (int j = 0; j < garmentTerms.Length; j++)
                     SaveGarment(pose, mask, j, shells[j], motions.Releases[j], garmentTerms[j]);
                 if (motions.GapError > MaxResidual)

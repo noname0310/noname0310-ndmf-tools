@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
 {
-    // For one inner face, each outer face is projected along the inner face normal.
+    // For one inner face, each outer face is projected along a common axis.
     // The gap is affine on their projected intersection polygon. Its extrema are at
     // contained corners and edge crossings, including contacts that hit no vertex ray.
     internal readonly struct ContactPlane
@@ -63,7 +63,8 @@ namespace Noname.AvatarTools.Editor
                 return Array.Empty<Crossing>();
             var result = new SurfaceContact();
             var shell = new GarmentFit(upper);
-            shell.Field.WithQuery(query => result.Collect(lower, shell, null, false, query, lower.G.P, gap, reach,
+            var start = (lower.G.Unfitted ?? lower.G).P;
+            shell.Field.WithQuery(query => result.Collect(lower, shell, null, false, query, start, gap, reach,
                                                          upperWeld: upper.G.Rep));
             return result.crossings;
         }
@@ -99,15 +100,18 @@ namespace Noname.AvatarTools.Editor
 
             // The caller retains the first position buffer and writes subsequent
             // passes to scratch storage. A single snapshot serves all opponents.
-            internal ContactPlane[] Sample(Vector3[] positions)
+            internal ContactPlane[] Sample(Vector3[] positions, byte[] coverage = null, bool baseLayer = false)
             {
                 var field = projection.Shell.Field;
                 if (field == null)
                     return Array.Empty<ContactPlane>();
+                if (coverage != null && coverage.Length != projection.Offsets.Length - 1)
+                    throw new ArgumentException("Coverage must have one entry per moving triangle.", nameof(coverage));
                 var result = new SurfaceContact();
                 initial ??= positions;
                 field.WithQuery(query => result.Collect(projection.Body, projection.Shell, null, false, query,
-                                                       positions, gap, reach, pull, projection, initial: initial));
+                                                       positions, gap, reach, pull, projection, initial: initial,
+                                                       coverage: coverage, baseLayer: baseLayer));
                 return result.Planes;
             }
         }
@@ -117,7 +121,7 @@ namespace Noname.AvatarTools.Editor
         private unsafe void Collect(ContactSurface body, GarmentFit shell, ContactDeformation c, bool refine,
                                     SurfaceNormalField.Query query, Vector3[] current, float gap = 0, float reach = 0,
                                     Vector3[] pull = null, ContactProjection reference = null, int[] upperWeld = null,
-                                    Vector3[] initial = null)
+                                    Vector3[] initial = null, byte[] coverage = null, bool baseLayer = false)
         {
             var g = body.G;
             int size = g.ContactTriangles.Length / 3;
@@ -136,7 +140,10 @@ namespace Noname.AvatarTools.Editor
                 fixed (int* indices = g.ContactTriangles, weld = g.Rep, outside = shell.Faces)
                 fixed (int* otherWeld = upperWeld)
                 fixed (byte* dirty = changed)
+                fixed (byte* covered = coverage)
                 fixed (Vector3* first = initial)
+                fixed (Vector3* fitDirection = g.FitDirection)
+                fixed (Vector3* lowerFit = upperWeld == null ? null : g.FitDelta)
                 fixed (int* offsets = reference?.Offsets)
                 fixed (ContactPlane* prior = reference?.Rows)
                 fixed (float* originalDepth = reference?.Depth)
@@ -152,8 +159,14 @@ namespace Noname.AvatarTools.Editor
                                                     direction = dir, fitted = fit,          outwardDirection = od,
                                                     delta = dv,      pressure = weight,     pin = anchor,
                                                     softness = soft, innerPressure = inner, depths = peak };
+                        ranges[i].fitDirection = fitDirection;
+                        ranges[i].foldThreshold = body.IsIntermediate ? .8f : 0;
                         if (record)
                             ranges[i].counts = offsets;
+                        if (baseLayer)
+                            ranges[i].requireCoverage = covered;
+                        else if (record)
+                            ranges[i].markCoverage = covered;
                         if (replay)
                         {
                             ranges[i].dirty = dirty;
@@ -166,10 +179,12 @@ namespace Noname.AvatarTools.Editor
                         if (c == null)
                             ranges[i].ConfigureLayer(gap, reach, pull != null);
                         else
-                            ranges[i].Configure(c, shell.Weight);
+                            ranges[i].Configure(c, shell.Weight, shell.Layer == 0 ? c.ClearanceMm : shell.LayerGapMm,
+                                                shell.Layer == 0 ? c.InnerOffsetMm : shell.InnerTargetMm);
                         if (upperWeld != null)
                         {
                             ranges[i].upperRep = otherWeld;
+                            ranges[i].lowerFit = lowerFit;
                             ranges[i].crossings = new UnsafeList<Crossing>(64, Allocator.Persistent);
                         }
                         else if (!refine)
@@ -249,12 +264,14 @@ namespace Noname.AvatarTools.Editor
             internal ContactPlane* prior;
             internal float* priorDepth;
             internal int* counts, offsets;
-            internal byte* dirty;
+            internal byte* dirty, markCoverage, requireCoverage;
             internal SurfaceNormalField.Box affected;
             internal int reusedFaces, reusedPlanes;
             internal int* faces, rep, outer;
-            internal Vector3* positions, normals, direction, fitted, outwardDirection, delta, initial;
+            internal Vector3* positions, normals, direction, fitted, outwardDirection, delta, initial, lowerFit;
             internal float* pressure, softness, innerPressure, pin, depths;
+            internal float foldThreshold;
+            internal Vector3* fitDirection;
             private int resolve;
             private float clearance, reach, recovery, capture, expansion, garmentWeight;
             private int a, b, k, face, layer;
@@ -267,15 +284,15 @@ namespace Noname.AvatarTools.Editor
                 resolve = releasePull ? 3 : 2;
             }
 
-            internal void Configure(ContactDeformation c, float weight)
+            internal void Configure(ContactDeformation c, float weight, float gapMm, float innerMm)
             {
                 garmentWeight = weight;
-                clearance = Mathf.Max(0, c.ClearanceMm) * .001f;
+                clearance = Mathf.Max(0, gapMm) * .001f;
                 reach = Mathf.Max(.0001f, c.MaximumIndentMm * .001f);
                 recovery = Mathf.Max(.0001f, c.MaximumBulgeMm * .001f);
-                if (c.InnerOffsetMm > 0)
+                if (innerMm > 0)
                 {
-                    expansion = .001f * c.InnerOffsetMm * weight;
+                    expansion = .001f * innerMm * weight;
                     capture = Mathf.Max(.0001f, c.CaptureMm * .001f);
                     recovery = Mathf.Max(recovery, capture);
                 }
@@ -303,6 +320,11 @@ namespace Noname.AvatarTools.Editor
                 var margin = new Vector3(radius, radius, radius);
                 var area = new SurfaceNormalField.Box(root.Min - margin, root.Max + margin);
                 var epsilon = new Vector3(.0001f, .0001f, .0001f);
+                // Reuse a single pair of clip buffers per worker. Four half-space
+                // cuts need seven convex corners. Even with roundoff the number
+                // of endpoints and sign changes is bounded by 3 -> 4 -> 6 -> 9 -> 13.
+                Vector3* polygon = stackalloc Vector3[13];
+                Vector3* scratch = stackalloc Vector3[9];
                 for (face = start; face < end; face += 3)
                 {
                     a = rep[faces[face]];
@@ -314,11 +336,6 @@ namespace Noname.AvatarTools.Editor
                         Replay(face / 3);
                         continue;
                     }
-                    // A zero pull cannot have a positive inward component
-                    // anywhere on this triangle, even at an edge crossing.
-                    if (resolve == 3 && delta[a].Equals(Vector3.zero) && delta[b].Equals(Vector3.zero) &&
-                        delta[k].Equals(Vector3.zero))
-                        continue;
                     Vector3 p = positions[a], x = positions[b] - p, y = positions[k] - p;
                     var faceBox = new SurfaceNormalField.Box(p, positions[b], positions[k]);
                     if (!faceBox.Intersects(area))
@@ -327,15 +344,50 @@ namespace Noname.AvatarTools.Editor
                     float size = cross.sqrMagnitude;
                     if (size < 1e-20f)
                         continue;
+                    if (resolve == 3)
+                    {
+                        ScanPull(faceBox, p, positions[b], positions[k], polygon, scratch);
+                        continue;
+                    }
                     normal = cross / Mathf.Sqrt(size);
                     if (Vector3.Dot(normal, normals[a] + normals[b] + normals[k]) < 0)
                         normal = -normal;
-                    var axes = resolve == 3 ? normals : direction;
-                    cosines = new Vector3(Vector3.Dot(normal, axes[a]), Vector3.Dot(normal, axes[b]),
-                                          Vector3.Dot(normal, axes[k]));
-                    if (resolve == 3)
-                        normal = -normal;
-                    if (Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z)) < .05f)
+                    cosines = new Vector3(Vector3.Dot(normal, direction[a]), Vector3.Dot(normal, direction[b]),
+                                          Vector3.Dot(normal, direction[k]));
+                    float alignment = Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z));
+                    if (alignment < .05f)
+                        continue;
+                    // A folded lining can already be steep before settling.
+                    // As the triangle turns away from its connected support,
+                    // turn the search prism toward the allowed motion. Otherwise
+                    // the side of a hem can reach far across the next panel.
+                    // Settling always uses the original directions of motion.
+                    var heightAxis = normal;
+                    var axis = cross;
+                    float divisor = size;
+                    bool settling = resolve == 2 && upperRep == null;
+                    if (settling || alignment < foldThreshold)
+                    {
+                        var support = (direction[a] + direction[b] + direction[k]).normalized;
+                        normal = settling ? support :
+                            Vector3.Lerp(normal, support, (foldThreshold - alignment) / .2f).normalized;
+                        // Reciprocal basis of (x, y, normal) for oblique rays.
+                        axis = normal;
+                        divisor = Vector3.Dot(normal, cross);
+                        if (Mathf.Abs(divisor) < .05f * Mathf.Sqrt(size))
+                            continue;
+                        heightAxis = cross / divisor;
+                        cosines = new Vector3(Vector3.Dot(normal, direction[a]), Vector3.Dot(normal, direction[b]),
+                                              Vector3.Dot(normal, direction[k]));
+                        if (Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z)) < .05f)
+                            continue;
+                    }
+                    // A return facing into the underlying support sees cloth
+                    // above it as a deep penetration. Require agreement at all
+                    // corners. Missing support has a zero direction, so a free
+                    // edge or an ambiguous wrap still gets a contact test.
+                    if (fitDirection != null && Vector3.Dot(normal, fitDirection[a]) < -.25f &&
+                        Vector3.Dot(normal, fitDirection[b]) < -.25f && Vector3.Dot(normal, fitDirection[k]) < -.25f)
                         continue;
                     // An accepted point is a barycentric point of this face plus z * normal.
                     // Bound only this prism instead of expanding by reach in all three axes.
@@ -350,8 +402,8 @@ namespace Noname.AvatarTools.Editor
                         continue;
                     }
                     int node = 0, item = 0, stop = 0;
-                    var dx = Vector3.Cross(y, cross) / size;
-                    var dy = Vector3.Cross(cross, x) / size;
+                    var dx = Vector3.Cross(y, axis) / divisor;
+                    var dy = Vector3.Cross(axis, x) / divisor;
                     while (query.Next(bounds, ref node, ref item, ref stop, out int f))
                     {
                         layer = 3 * f;
@@ -359,11 +411,11 @@ namespace Noname.AvatarTools.Editor
                         var outward = outwardDirection[ia] + outwardDirection[ib] + outwardDirection[ic];
                         if (resolve == 2 && Vector3.Dot(normal, outward) < .35f * outward.magnitude)
                             continue;
-                        if (resolve != 3 && outward.sqrMagnitude > 1e-8f && Vector3.Dot(normal, outward) < 0)
+                        if (outward.sqrMagnitude > 1e-8f && Vector3.Dot(normal, outward) < 0)
                             continue;
-                        var u = Project(fitted[ia] - p, dx, dy, normal);
-                        var v = Project(fitted[ib] - p, dx, dy, normal);
-                        var w = Project(fitted[ic] - p, dx, dy, normal);
+                        var u = Project(fitted[ia] - p, dx, dy, heightAxis);
+                        var v = Project(fitted[ib] - p, dx, dy, heightAxis);
+                        var w = Project(fitted[ic] - p, dx, dy, heightAxis);
                         if (Mathf.Min(u.z, Mathf.Min(v.z, w.z)) > clearance + recovery ||
                             Mathf.Max(u.z, Mathf.Max(v.z, w.z)) < -reach)
                             continue;
@@ -387,6 +439,129 @@ namespace Noname.AvatarTools.Editor
                         Edge(w, u, weightZ, weightX);
                     }
                 }
+            }
+
+            // The support defines the outside. A cord's side normal can point
+            // into the lining while every point of the cord is still outside.
+            // Keep the BVH and replay indexed by moving face, but project the
+            // garment into each settled triangle's frame for this query.
+            private void ScanPull(SurfaceNormalField.Box faceBox, Vector3 p, Vector3 q, Vector3 r,
+                                  Vector3* polygon, Vector3* scratch)
+            {
+                if (requireCoverage != null && requireCoverage[face / 3] == 0)
+                    return;
+                var lengths = new Vector3(delta[a].magnitude, delta[b].magnitude, delta[k].magnitude);
+                if (lengths.sqrMagnitude < 1e-12f)
+                    return;
+                var margin = Vector3.one * (reach + .0001f);
+                var box = new SurfaceNormalField.Box(faceBox.Min - margin, faceBox.Max + margin);
+                int node = 0, item = 0, stop = 0;
+                while (query.Next(box, ref node, ref item, ref stop, out int f))
+                {
+                    int i = outer[3 * f], j = outer[3 * f + 1], l = outer[3 * f + 2];
+                    var origin = fitted[i];
+                    var x = fitted[j] - origin;
+                    var y = fitted[l] - origin;
+                    var cross = Vector3.Cross(x, y);
+                    float size = cross.sqrMagnitude;
+                    if (size < 1e-20f)
+                        continue;
+                    normal = cross / Mathf.Sqrt(size);
+                    if (Vector3.Dot(normal, outwardDirection[i] + outwardDirection[j] + outwardDirection[l]) < 0)
+                        normal = -normal;
+                    var travel = new Vector3(-Vector3.Dot(normal, delta[a]), -Vector3.Dot(normal, delta[b]),
+                                             -Vector3.Dot(normal, delta[k]));
+                    if (Mathf.Max(travel.x, Mathf.Max(travel.y, travel.z)) <= 1e-6f)
+                        continue;
+                    var v0 = p - origin;
+                    var v1 = q - origin;
+                    var v2 = r - origin;
+                    var height = ProjectCorners(v0, v1, v2, normal);
+                    bool cover = markCoverage != null && markCoverage[face / 3] == 0;
+                    if (Mathf.Min(height.x, Mathf.Min(height.y, height.z)) > (cover ? reach : 0) ||
+                        Mathf.Max(height.x, Mathf.Max(height.y, height.z)) < -reach)
+                        continue;
+
+                    // Clip the moving triangle in its own barycentric coordinates.
+                    // No inverse of the projected garment is needed, even for an
+                    // edge-on hem. Cutting at the back of the search prism keeps
+                    // crossings whose original corners are all out of range.
+                    var u = ProjectCorners(v0, v1, v2, Vector3.Cross(y, cross) / size);
+                    var v = ProjectCorners(v0, v1, v2, Vector3.Cross(cross, x) / size);
+                    var w = Vector3.one - u - v;
+                    if (Outside(u) || Outside(v) || Outside(w))
+                        continue;
+                    polygon[0] = Vector3.right;
+                    polygon[1] = Vector3.up;
+                    polygon[2] = Vector3.forward;
+                    int count = Clip(polygon, 3, scratch, u);
+                    count = Clip(scratch, count, polygon, v);
+                    count = Clip(polygon, count, scratch, w);
+                    count = Clip(scratch, count, polygon, height + Vector3.one * reach);
+                    if (count == 0)
+                        continue;
+
+                    // The extrema of an affine height over the overlap occur at
+                    // its corners. Accept a real crossing or a face pulled fully
+                    // through the support, not an unrelated fold behind it.
+                    var authored = initial == null ? height + travel :
+                        ProjectCorners(initial[a] - origin, initial[b] - origin, initial[k] - origin, normal) + travel;
+                    float low = float.PositiveInfinity, high = float.NegativeInfinity;
+                    for (int t = 0; t < count; t++)
+                    {
+                        float h = Vector3.Dot(height, polygon[t]);
+                        low = Mathf.Min(low, h);
+                        high = Mathf.Max(high, Mathf.Max(h, Vector3.Dot(authored, polygon[t])));
+                    }
+                    if (high < -1e-6f || low > reach)
+                        continue;
+                    if (cover)
+                        markCoverage[face / 3] = 1;
+                    if (low >= -1e-6f)
+                        continue;
+
+                    // A unit of release travels back along the actual fit,
+                    // which need not coincide with either mesh's normal.
+                    cosines = new Vector3(lengths.x > 0 ? travel.x / lengths.x : 0,
+                                          lengths.y > 0 ? travel.y / lengths.y : 0,
+                                          lengths.z > 0 ? travel.z / lengths.z : 0);
+                    for (int t = 0; t < count; t++)
+                    {
+                        var bary = polygon[t];
+                        float h = Vector3.Dot(height, bary);
+                        if (h < -1e-6f && Vector3.Dot(travel, bary) > 1e-6f)
+                            Append(h - clearance, bary, 0);
+                    }
+                }
+            }
+
+            private static Vector3 ProjectCorners(Vector3 a, Vector3 b, Vector3 c, Vector3 axis) =>
+                new Vector3(Vector3.Dot(a, axis), Vector3.Dot(b, axis), Vector3.Dot(c, axis));
+
+            private static bool Outside(Vector3 distances) =>
+                distances.x < 0 && distances.y < 0 && distances.z < 0;
+
+            // Clip to dot(halfSpace, barycentric) >= 0, retaining boundary
+            // vertices exactly once. Each cut adds at most one convex corner.
+            private static int Clip(Vector3* input, int count, Vector3* output, Vector3 halfSpace)
+            {
+                if (count == 0)
+                    return 0;
+                int written = 0;
+                var last = input[count - 1];
+                float d = Vector3.Dot(halfSpace, last);
+                for (int i = 0; i < count; i++)
+                {
+                    var next = input[i];
+                    float e = Vector3.Dot(halfSpace, next);
+                    if ((d < 0 && e > 0) || (d > 0 && e < 0))
+                        output[written++] = Vector3.LerpUnclamped(last, next, d / (d - e));
+                    if (e >= 0)
+                        output[written++] = next;
+                    last = next;
+                    d = e;
+                }
+                return written;
             }
 
             private static Vector3 Project(Vector3 v, Vector3 x, Vector3 y,
@@ -449,6 +624,12 @@ namespace Noname.AvatarTools.Editor
                                                 Vector3.Dot(normal, outwardDirection[l]) * blend.z);
                         if (Mathf.Min(coeff.x, Mathf.Min(coeff.y, coeff.z)) < -1e-5f)
                             return;
+                        // The coupling variables measure motion relative to
+                        // the fitted pose. Account for both prior offsets once.
+                        if (lowerFit != null)
+                            limit -= Vector3.Dot(normal, lowerFit[a] * bary.x + lowerFit[b] * bary.y + lowerFit[k] * bary.z);
+                        if (delta != null)
+                            limit += Vector3.Dot(normal, delta[i] * blend.x + delta[j] * blend.y + delta[l] * blend.z);
                         crossings.Add(new Crossing
                         {
                             Lower = new ContactPlane(a, b, k, Vector3.Scale(cosines, bary), limit, 0),
@@ -456,11 +637,6 @@ namespace Noname.AvatarTools.Editor
                         });
                         return;
                     }
-                    // A narrow positive gap or a face moving away from the
-                    // lining is not a reason to relax the garment fit.
-                    if (resolve == 3 && (p.z >= -1e-6f ||
-                        Vector3.Dot(normal, delta[a] * bary.x + delta[b] * bary.y + delta[k] * bary.z) <= 1e-6f))
-                        return;
                     if (limit < -1e-6f)
                         Append(limit, bary, 0);
                     return;

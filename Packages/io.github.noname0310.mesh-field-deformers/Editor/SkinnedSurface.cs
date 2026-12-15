@@ -16,23 +16,30 @@ namespace Noname.AvatarTools.Editor
         {
             private List<(SkinnedMeshRenderer renderer, Transform[] original)> saved;
 
+            internal static Transform Resolve(SkinnedMeshRenderer renderer, Transform bone)
+            {
+                if (bone == null)
+                    return null;
+                var scale = bone.localScale;
+                if (!float.IsNaN(scale.x) || !float.IsNaN(scale.y) || !float.IsNaN(scale.z) ||
+                    !bone.localPosition.Equals(Vector3.zero) || !bone.localRotation.Equals(Quaternion.identity) ||
+                    bone.parent == null || renderer.transform.IsChildOf(bone) ||
+                    (renderer.rootBone != null && renderer.rootBone.IsChildOf(bone)))
+                    return bone;
+                return bone.parent;
+            }
+
             internal void Sample(SkinnedMeshRenderer renderer)
             {
                 var original = renderer.bones;
                 Transform[] visible = null;
                 for (int i = 0; i < original.Length; i++)
                 {
-                    var bone = original[i];
-                    if (bone == null)
-                        continue;
-                    var scale = bone.localScale;
-                    if (!float.IsNaN(scale.x) || !float.IsNaN(scale.y) || !float.IsNaN(scale.z) ||
-                        !bone.localPosition.Equals(Vector3.zero) || !bone.localRotation.Equals(Quaternion.identity) ||
-                        bone.parent == null || renderer.transform.IsChildOf(bone) ||
-                        (renderer.rootBone != null && renderer.rootBone.IsChildOf(bone)))
+                    var bone = Resolve(renderer, original[i]);
+                    if (bone == original[i])
                         continue;
                     visible ??= (Transform[])original.Clone();
-                    visible[i] = bone.parent;
+                    visible[i] = bone;
                 }
                 if (visible == null)
                     return;
@@ -46,7 +53,8 @@ namespace Noname.AvatarTools.Editor
                 if (saved == null)
                     return;
                 for (int i = saved.Count - 1; i >= 0; i--)
-                    saved[i].renderer.bones = saved[i].original;
+                    if (saved[i].renderer != null)
+                        saved[i].renderer.bones = saved[i].original;
                 saved = null;
             }
         }

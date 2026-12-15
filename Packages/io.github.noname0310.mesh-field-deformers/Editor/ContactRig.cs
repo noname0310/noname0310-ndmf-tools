@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using nadena.dev.ndmf.preview;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
@@ -9,6 +10,9 @@ namespace Noname.AvatarTools.Editor
     internal sealed class ContactRig
     {
         private readonly HashSet<Transform> dynamicBones = new HashSet<Transform>();
+        // Garment ownership includes fixed forks at the roots of simulated
+        // ornaments. These forks must never make the body itself softer.
+        private readonly HashSet<Transform> trimBones = new HashSet<Transform>();
         private readonly Dictionary<Transform, Segment> segments = new Dictionary<Transform, Segment>();
         private readonly Dictionary<Transform, Segment> segmentCache = new Dictionary<Transform, Segment>();
         private readonly ContactDeformation settings;
@@ -24,7 +28,9 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        internal ContactRig(Transform avatar, ContactDeformation c)
+        internal ContactRig(Transform avatar, ContactDeformation c) : this(avatar, c, null) { }
+
+        internal ContactRig(Transform avatar, ContactDeformation c, ComputeContext context)
         {
             settings = c;
             var animator = avatar.GetComponent<Animator>();
@@ -47,12 +53,14 @@ namespace Noname.AvatarTools.Editor
                 segments[j] = new Segment(j, end);
                 segments[end] = default;
             }
-            if (c.TreatPhysBonesAsSoft)
-                AddPhysics(avatar);
+            if (c.TreatPhysBonesAsSoft || c.RelaxPhysBoneTrim)
+                AddPhysics(avatar, context);
+            if (trimBones.Count != 0)
+                ExcludeBodyBones(avatar, animator);
         }
 
         // Optional SDK. https://creators.vrchat.com/common-components/physbones/#transforms
-        private void AddPhysics(Transform root)
+        private void AddPhysics(Transform root, ComputeContext context)
         {
             const string className = "VRC.SDK3.Dynamics.PhysBone.Components.VRCPhysBone";
             Type type = null;
@@ -65,8 +73,11 @@ namespace Noname.AvatarTools.Editor
             var starts = new HashSet<Transform>();
             object Read(Component pb, string field) =>
                 type.GetField(field, BindingFlags.Public | BindingFlags.Instance)?.GetValue(pb);
-            foreach (var pb in root.GetComponentsInChildren(type, true))
+            var components = context == null ? root.GetComponentsInChildren(type, true)
+                                             : context.GetComponentsInChildren(root.gameObject, type, true);
+            foreach (var pb in components)
             {
+                context?.Observe(pb);
                 if (NormalFieldOffsetPlugin.IsEditorOnly(pb.transform))
                     continue;
                 var start = Read(pb, "rootTransform") as Transform;
@@ -83,25 +94,72 @@ namespace Noname.AvatarTools.Editor
                 bool nested = Read(pb, "ignoreOtherPhysBones") is true;
                 bool ignore = Read(pb, "multiChildType")?.ToString() == "Ignore";
                 bool endpoint = Read(pb, "endpointPosition") is Vector3 v && v.sqrMagnitude > 0;
+                bool usable = settings.RelaxPhysBoneTrim && !NormalFieldOffsetPlugin.IsEditorOnly(start);
+                bool Participates(Transform child) =>
+                    skip?.Contains(child) != true && !(nested && starts.Contains(child));
                 Walk(start);
-                void Walk(Transform t)
+                bool Walk(Transform t)
                 {
                     int count = 0;
+                    bool movingChild = false;
                     foreach (Transform child in t)
                     {
-                        if (skip?.Contains(child) == true || (nested && starts.Contains(child)))
+                        if (!Participates(child))
                             continue;
                         count++;
-                        Walk(child);
+                        movingChild |= Walk(child);
                     }
-                    if (count == 1 || (count > 1 && !ignore) || (count == 0 && endpoint))
+                    bool moves = count == 1 || (count > 1 && !ignore) || (count == 0 && endpoint);
+                    if (moves)
                         dynamicBones.Add(t);
+                    // Ignore at a fork fixes the junction itself. Its skinned
+                    // knot still belongs to the child chains. An empty chain
+                    // without an endpoint supplies no such evidence.
+                    if (usable && (moves || movingChild))
+                    {
+                        trimBones.Add(t);
+                        // End bones inherit motion even without a virtual tip.
+                        if (moves && !endpoint)
+                            foreach (Transform child in t)
+                                if (Participates(child))
+                                    trimBones.Add(child);
+                    }
+                    return moves || movingChild;
+                }
+            }
+        }
+
+        private void ExcludeBodyBones(Transform root, Animator animator)
+        {
+            // A garment often shares the body's simulated breast or hip bones.
+            // Only positive skin weights count. Exporters commonly put every
+            // bone in each renderer's bind-pose table.
+            if (animator != null && animator.avatar != null && animator.avatar.isValid && animator.isHuman)
+                for (int i = 0; i < (int)HumanBodyBones.LastBone; i++)
+                    trimBones.Remove(animator.GetBoneTransform((HumanBodyBones)i));
+            foreach (var r in settings.InnerMeshes)
+            {
+                if (r == null || r.sharedMesh == null || !r.transform.IsChildOf(root) ||
+                    NormalFieldOffsetPlugin.IsEditorOnly(r.transform))
+                    continue;
+                var bones = r.bones;
+                if (!Array.Exists(bones, trimBones.Contains))
+                    continue;
+                var weights = r.sharedMesh.GetAllBoneWeights();
+                for (int i = 0; i < weights.Length; i++)
+                {
+                    var w = weights[i];
+                    if (w.weight > 0 && (uint)w.boneIndex < bones.Length)
+                        trimBones.Remove(bones[w.boneIndex]);
                 }
             }
         }
 
         // NDMF can replace every transform with a shadow bone. Skin with the proxy, but
         // resolve humanoid, physics and mask membership through the authored bone slots.
+        internal static Transform BindingBone(Transform source, Transform bone) =>
+            source != null && bone != null && bone.root != source.root ? source : bone;
+
         private static Transform[] BindingBones(SurfaceGraph g, SkinnedMeshRenderer original)
         {
             var bones = g.Renderer.bones;
@@ -111,9 +169,45 @@ namespace Noname.AvatarTools.Editor
             if (source.Length != bones.Length)
                 return bones;
             for (int i = 0; i < bones.Length; i++)
-                if (source[i] != null && bones[i] != null && bones[i].root != source[i].root)
-                    bones[i] = source[i];
+                bones[i] = BindingBone(source[i], bones[i]);
             return bones;
+        }
+
+        // Return null for ordinary fitted garments. A renderer may list the
+        // entire rig even when none of its vertices use the simulated bones.
+        internal float[] TrimSupport(SurfaceGraph g, SkinnedMeshRenderer original)
+        {
+            if (trimBones.Count == 0 || !g.HasSurface)
+                return null;
+            var bones = BindingBones(g, original);
+            if (!Array.Exists(bones, trimBones.Contains))
+                return null;
+            var simulated = Array.ConvertAll(bones, trimBones.Contains);
+            var counts = g.Mesh.GetBonesPerVertex();
+            if (counts.Length != g.Count)
+                return null;
+            var weights = g.Mesh.GetAllBoneWeights();
+            float[] support = null;
+            for (int i = 0, k = 0; i < g.Count; i++)
+            {
+                float influence = 0;
+                int end = k + counts[i];
+                for (; k < end; k++)
+                {
+                    var w = weights[k];
+                    if ((uint)w.boneIndex < simulated.Length && simulated[w.boneIndex])
+                        influence += w.weight;
+                }
+                if (influence <= .05f || g.Rep[i] != i)
+                    continue;
+                if (support == null)
+                {
+                    support = new float[g.Count];
+                    Array.Fill(support, 1);
+                }
+                support[i] = Mathf.SmoothStep(1, 0, Mathf.InverseLerp(.05f, .95f, influence));
+            }
+            return support;
         }
 
         internal void Apply(SurfaceGraph g, SkinnedMeshRenderer original, float[] softness, Vector3[] directions,
@@ -131,7 +225,7 @@ namespace Noname.AvatarTools.Editor
                 var t = bones[i];
                 if (t == null)
                     continue;
-                softJoint[i] = dynamicBones.Contains(t);
+                softJoint[i] = c.TreatPhysBonesAsSoft && dynamicBones.Contains(t);
                 if (!segmentCache.TryGetValue(t, out var line))
                 {
                     for (var p = t; p != null; p = p.parent)

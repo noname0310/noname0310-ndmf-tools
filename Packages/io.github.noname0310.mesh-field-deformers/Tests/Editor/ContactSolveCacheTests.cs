@@ -39,6 +39,26 @@ namespace Noname.AvatarTools.Tests
 
         [TestCase(false)]
         [TestCase(true)]
+        public void SettlingATiltedFaceMeasuresClearanceAlongItsMotion(bool reversed)
+        {
+            var moving = Renderer("Patch", new[] { Vector3.zero, .002f * Vector3.right, .002f * Vector3.up });
+            if (reversed)
+                moving.sharedMesh.triangles = new[] { 0, 2, 1 };
+            var cover = Clothing(0);
+            var c = Contact(moving, cover);
+            var rig = new ContactRig(root.transform, c);
+            ContactSurface Surface(SMR r) => new ContactSurface(new SurfaceGraph(r), r, rig, c, true, null);
+            var surface = Surface(moving);
+            var sample = new SurfaceContact.Recheck(surface, new GarmentFit(Surface(cover)), .0005f, .006f);
+            var tilted = surface.G.P.Select((v, i) => v + (i == 2 ? .003f : .001f) * Vector3.forward).ToArray();
+            var rows = sample.Sample(tilted);
+            Assert.IsNotEmpty(rows);
+            Assert.AreEqual(-.0035f, rows.Min(p => p.Limit), 1e-6f);
+            Assert.AreEqual(-.0015f, rows.Max(p => p.Limit), 1e-6f);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void RepeatContactQueriesPreserveRowOrderWhenFacesLeaveAndReenter(bool release)
         {
             var patch = Clothing(0).sharedMesh.vertices;
@@ -146,6 +166,12 @@ namespace Noname.AvatarTools.Tests
             Assert.AreEqual(0, Run());
             layer.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = lining, FixInitialPenetration = true });
             Assert.AreEqual(0, Run());
+            layer.MeshSettings[0].SoftnessScale = .3f;
+            Assert.AreEqual(0, Run());
+            Assert.AreEqual(1, Run());
+            c.InnerMeshSettings.Add(new ContactLayerMeshSettings { Renderer = body, SoftnessScale = .8f });
+            Assert.AreEqual(0, Run());
+            Assert.AreEqual(1, Run());
             layer.Attachment *= .5f;
             Assert.AreEqual(0, Run());
             c.ContactSmoothing *= .75f;

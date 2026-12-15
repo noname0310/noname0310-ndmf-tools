@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.5
+
+- Reuse **Contact Deformation** preview meshes when NDMF refreshes unchanged inputs. Tiny fluctuations in constrained bones no longer trigger repeated fits. Preview updates now run in smaller steps, with pressure and layer calculations on background threads.
+- Enable **Apply Pressure** on an intermediate layer to let it press on the surfaces below, even when the outer garment is hidden. This option is off by default.
+- Adjust **Softness Scale** per inner or intermediate renderer. Pressure now passes through close-fitting layers according to their stiffness and the softness of the surface underneath.
+- Improve **Tension** so fabric can span small hollows. Refine contact near folds and partial linings to reduce unwanted creases and gaps.
+- Add **Relax PhysBone trim**, enabled by default, to ease pressure on loose ribbons and similar details while keeping them attached to nearby fabric. Turn it off for fitted garments that use their own PhysBones.
+
 ## 0.0.4
 
 - Expand an intermediate renderer in **Contact Deformation** to adjust **Attachment** for that mesh or enable **Fix Initial Penetration**. The new correction is off by default and targets intersections with the layer directly underneath.

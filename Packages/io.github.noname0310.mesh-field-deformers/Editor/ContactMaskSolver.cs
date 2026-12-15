@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
@@ -54,6 +55,7 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<(int surface, int mask), ContactSolution> saved = new();
         private readonly List<SurfaceContact>[] contacts;
         private LayerCoupling coupling;
+        private GarmentClearance.Limits[] limits;
 
         // Drag previews need the uncompressed pressure state and the live graph.
         internal readonly ContactSolution[] Solutions;
@@ -104,7 +106,7 @@ namespace Noname.AvatarTools.Editor
                 }
         }
 
-        private ContactSolution Pressure(int i, int mask)
+        private async ValueTask<ContactSolution> Pressure(int i, int mask, ContactPreviewWork work)
         {
             var patch = (surface: i, mask: mask & relevant[i]);
             var sets = contacts[i];
@@ -114,7 +116,7 @@ namespace Noname.AvatarTools.Editor
                 var profile = sets.Count == 0 ? inputs.Settings : sets[0].Profile;
                 bool recover = !inputs.Layered || inputs.Levels[i] == 0;
                 solution = pressure == null
-                               ? new ContactSolution(new ContactSolver(body, sets, profile, recover))
+                               ? await ContactSolver.Pressure(body, sets, profile, recover, work)
                                : pressure.Solve(i + firstSurface, patch.mask, rest, body, sets, profile, recover);
             }
             // Coupling mutates both arrays. Only the final consumer may take ownership.
@@ -127,7 +129,7 @@ namespace Noname.AvatarTools.Editor
             return solution;
         }
 
-        internal ContactMotions Solve(int mask)
+        internal async ValueTask<ContactMotions> Solve(int mask, ContactPreviewWork work)
         {
             var job = jobs[mask];
             jobs.Remove(mask);
@@ -144,30 +146,46 @@ namespace Noname.AvatarTools.Editor
                     if (inputs.HasShell(j, mask) && inputs.HasPressure(i, j))
                         sets.Add(inputs.Projected[i][j]);
                 if (inputs.Layered || sets.Count != 0)
-                    Solutions[i] = Pressure(i, mask);
+                    Solutions[i] = await Pressure(i, mask, work);
+                await work.Checkpoint();
             }
             var releases = inputs.Layered ? new Vector3[inputs.Shells.Length][] : Array.Empty<Vector3[]>();
             float gap = 0;
             if (inputs.Layered)
             {
                 coupling ??= new LayerCoupling(inputs.Settings, inputs.Bodies, inputs.Levels, inputs.Gates);
-                bool checkPull = false;
-                for (int j = 0; j < inputs.Shells.Length; j++)
-                    checkPull |= inputs.HasShell(j, mask) && inputs.Shells[j].Movable != null;
-                gap = coupling.Solve(mask, Solutions, contacts, checkPull);
-                for (int j = 0; j < inputs.Shells.Length; j++)
+                limits ??= Array.ConvertAll(inputs.Profiles, p => new GarmentClearance.Limits(p));
+                if (work.Enabled)
                 {
-                    var shell = inputs.Shells[j];
-                    if (!inputs.HasShell(j, mask))
-                        continue;
-                    var motion = releases[j] = GarmentClearance.Release(shell, coupling.Settled, inputs.Profiles[j]);
-                    if (motion != null && warnings)
-                        GarmentClearance.UpdateWarnings(shell, motion, j, Solutions, contacts, inputs.Projected);
+                    gap = await Task.Run(() => Settle(mask, releases));
+                    work.CheckValidity();
                 }
+                else
+                    gap = Settle(mask, releases);
+
+                if (warnings)
+                    for (int j = 0; j < releases.Length; j++)
+                        if (releases[j] != null)
+                            GarmentClearance.UpdateWarnings(inputs.Shells[j], releases[j], j, Solutions, contacts,
+                                                            inputs.Projected);
             }
             var result = new ContactMotions(Solutions, releases, gap);
             cache?.Store(job.key, result);
             return result;
+        }
+
+        // Private arrays for this solve only. Unity objects, preview drafts,
+        // warnings and the shared build cache stay on the calling thread.
+        private float Settle(int mask, Vector3[][] releases)
+        {
+            bool checkPull = false;
+            for (int j = 0; j < inputs.Shells.Length; j++)
+                checkPull |= inputs.HasShell(j, mask) && inputs.Shells[j].Movable != null;
+            float gap = coupling.Solve(mask, Solutions, contacts, checkPull);
+            for (int j = 0; j < inputs.Shells.Length; j++)
+                if (inputs.HasShell(j, mask))
+                    releases[j] = GarmentClearance.Release(inputs.Shells[j], coupling.Settled, inputs.Levels, limits[j]);
+            return gap;
         }
     }
 }
