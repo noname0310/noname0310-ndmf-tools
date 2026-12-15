@@ -59,6 +59,11 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
+        // NDMF can replace every transform with a shadow bone. Skin with the proxy, but
+        // resolve humanoid, physics and mask membership through the authored bone slots.
+        internal static Transform BindingBone(Transform source, Transform bone) =>
+            source != null && bone != null && bone.root != source.root ? source : bone;
+
         internal static void BakeWorld(SkinnedMeshRenderer renderer, out Vector3[] positions, out Vector3[] normals)
         {
             var baked = new Mesh();

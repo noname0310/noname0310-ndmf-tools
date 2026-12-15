@@ -155,11 +155,6 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        // NDMF can replace every transform with a shadow bone. Skin with the proxy, but
-        // resolve humanoid, physics and mask membership through the authored bone slots.
-        internal static Transform BindingBone(Transform source, Transform bone) =>
-            source != null && bone != null && bone.root != source.root ? source : bone;
-
         private static Transform[] BindingBones(SurfaceGraph g, SkinnedMeshRenderer original)
         {
             var bones = g.Renderer.bones;
@@ -169,7 +164,7 @@ namespace Noname.AvatarTools.Editor
             if (source.Length != bones.Length)
                 return bones;
             for (int i = 0; i < bones.Length; i++)
-                bones[i] = BindingBone(source[i], bones[i]);
+                bones[i] = SkinnedSurface.BindingBone(source[i], bones[i]);
             return bones;
         }
 

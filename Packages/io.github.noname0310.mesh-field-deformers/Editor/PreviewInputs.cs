@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using nadena.dev.ndmf.preview;
 using UnityEngine;
 using SMR = UnityEngine.SkinnedMeshRenderer;
@@ -8,10 +9,9 @@ namespace Noname.AvatarTools.Editor
     // NDMF reports the union of changes to the whole upstream render group. A
     // different proxy does not necessarily mean a different posed surface.
     // Keep only the inputs that are not already covered by the geometry context.
-    internal sealed class ContactPreviewInputs
+    internal sealed class PreviewInputs
     {
         private readonly Dictionary<SMR, Surface> inputs = new();
-        private readonly SkinWeights quality = QualitySettings.skinWeights;
 
         // Constraint evaluation can round a stationary bone differently on
         // successive editor ticks. Compare to the captured pose, never to the
@@ -38,15 +38,46 @@ namespace Noname.AvatarTools.Editor
             return true;
         }
 
-        internal ContactPreviewInputs(Dictionary<SMR, SMR> proxies)
+        private readonly ComputeContext rig;
+        internal bool Reuses(SMR source, PreviewInputs previous) =>
+            previous != null && previous.inputs.TryGetValue(source, out var old) && inputs[source] == old;
+
+        internal PreviewInputs(Dictionary<SMR, SMR> proxies, Sampling sampling = Sampling.EnabledVisiblePose,
+                               PreviewInputs previous = null, RenderAspects changes = RenderAspects.Everything,
+                               ComputeContext generation = null)
         {
-            foreach (var pair in proxies)
-                inputs.Add(pair.Key, new Surface(pair.Key, pair.Value));
+            // Keep a single subscription to the original armature across
+            // material updates and slider edits. Each source asset still has
+            // its own dependency so an in-place mesh edit stays local.
+            if (generation != null)
+            {
+                rig = previous?.rig;
+                if (rig == null || rig.IsInvalidated || previous.inputs.Count != proxies.Count ||
+                    !proxies.Keys.All(previous.inputs.ContainsKey))
+                {
+                    rig = new ComputeContext("Deformer armature");
+                    var observations = new PreviewObservations(rig);
+                    foreach (var renderer in proxies.Keys)
+                        observations.Renderer(renderer, observeMesh: false);
+                }
+                rig.Invalidates(generation);
+            }
+            foreach (var (source, proxy) in proxies)
+            {
+                // The identity of the snapshot is a revision token. Keep the
+                // original pose on a hit, including the tolerance baseline.
+                if (previous == null || !previous.inputs.TryGetValue(source, out var surface) ||
+                    surface.Mode != sampling || !surface.Matches(source, proxy, changes))
+                    surface = new Surface(source, proxy, sampling, generation != null);
+                if (generation != null)
+                    surface.Watch(generation);
+                inputs.Add(source, surface);
+            }
         }
 
         internal bool Matches(Dictionary<SMR, SMR> proxies, RenderAspects changes)
         {
-            if (quality != QualitySettings.skinWeights || inputs.Count != proxies.Count)
+            if (inputs.Count != proxies.Count)
                 return false;
             foreach (var pair in proxies)
                 if (pair.Key == null || pair.Value == null || !inputs.TryGetValue(pair.Key, out var surface) ||
@@ -62,18 +93,27 @@ namespace Noname.AvatarTools.Editor
 
             internal Bone(Transform original, Transform sampled)
             {
-                binding = ContactRig.BindingBone(original, sampled);
+                binding = SkinnedSurface.BindingBone(original, sampled);
                 matrix = sampled != null ? sampled.localToWorldMatrix : default;
             }
 
             internal bool Matches(Transform original, Transform sampled) =>
-                ReferenceEquals(binding, ContactRig.BindingBone(original, sampled)) &&
+                ReferenceEquals(binding, SkinnedSurface.BindingBone(original, sampled)) &&
                 SamePose(matrix, sampled != null ? sampled.localToWorldMatrix : default);
         }
 
+        // Contact ignores disabled renderers and samples the visible pose of
+        // NaN switches. An offset is also needed for hidden garments and bodies
+        // and uses the unmodified skinning of the upstream pipeline.
+        internal enum Sampling { EnabledVisiblePose, AllRenderers }
+
         private sealed class Surface
         {
+            internal readonly Sampling Mode;
+            private readonly ComputeContext authoredMesh;
+
             private readonly bool enabled;
+            private readonly SkinWeights skinWeights = QualitySettings.skinWeights;
             private readonly Mesh mesh;
             private readonly bool generated;
             private readonly Hash128? fingerprint;
@@ -83,12 +123,25 @@ namespace Noname.AvatarTools.Editor
             private readonly Bone[] bones;
             private readonly float[] weights;
 
+            internal void Watch(ComputeContext generation) => authoredMesh?.Invalidates(generation);
+
             private static Matrix4x4 BoundsSpace(SMR r) =>
                 (r.rootBone != null ? r.rootBone : r.transform).worldToLocalMatrix;
 
-            internal Surface(SMR source, SMR proxy)
+            private Transform Sampled(SMR proxy, Transform bone) =>
+                Mode == Sampling.EnabledVisiblePose ? SkinnedSurface.VisiblePose.Resolve(proxy, bone) : bone;
+
+            internal Surface(SMR source, SMR proxy, Sampling sampling, bool watchMesh)
             {
-                enabled = proxy.enabled;
+                Mode = sampling;
+                if (watchMesh && source.sharedMesh != null)
+                {
+                    // Preserve in-place edit notifications per renderer across
+                    // generations even when another garment invalidates the group.
+                    authoredMesh = new ComputeContext("Deformer source mesh");
+                    authoredMesh.Observe(source.sharedMesh);
+                }
+                enabled = sampling == Sampling.AllRenderers || proxy.enabled;
                 mesh = proxy.sharedMesh;
                 if (!enabled || mesh == null)
                     return;
@@ -105,7 +158,7 @@ namespace Noname.AvatarTools.Editor
                 bones = new Bone[current.Length];
                 for (int i = 0; i < current.Length; i++)
                     bones[i] = new Bone(original.Length == current.Length ? original[i] : null,
-                                        SkinnedSurface.VisiblePose.Resolve(proxy, current[i]));
+                                        Sampled(proxy, current[i]));
                 weights = new float[mesh.blendShapeCount];
                 for (int i = 0; i < weights.Length; i++)
                     weights[i] = proxy.GetBlendShapeWeight(i);
@@ -113,7 +166,8 @@ namespace Noname.AvatarTools.Editor
 
             internal bool Matches(SMR source, SMR proxy, RenderAspects changes)
             {
-                if (enabled != proxy.enabled)
+                if (authoredMesh?.IsInvalidated == true || skinWeights != QualitySettings.skinWeights ||
+                    (Mode == Sampling.EnabledVisiblePose && enabled != proxy.enabled))
                     return false;
                 if (!enabled)
                     return true;
@@ -140,7 +194,7 @@ namespace Noname.AvatarTools.Editor
                     return false;
                 for (int i = 0; i < current.Length; i++)
                     if (!bones[i].Matches(original.Length == current.Length ? original[i] : null,
-                                          SkinnedSurface.VisiblePose.Resolve(proxy, current[i])))
+                                          Sampled(proxy, current[i])))
                         return false;
                 if (!generated || (ReferenceEquals(mesh, currentMesh) && (changes & RenderAspects.Mesh) == 0))
                     return true;

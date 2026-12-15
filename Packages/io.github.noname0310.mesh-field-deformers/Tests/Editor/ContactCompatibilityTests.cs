@@ -4,6 +4,7 @@ using nadena.dev.ndmf;
 using Noname.AvatarTools.Editor;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 #if MFD_MA
 using nadena.dev.modular_avatar.core;
 #endif
@@ -136,6 +137,9 @@ namespace Noname.AvatarTools.Tests
             Solve(c);
             Assert.AreEqual(before, body.bones);
             Assert.IsTrue(float.IsNaN(proxy.localScale.x));
+            // Deliberately bake the restored NaN switch. Unity reports the
+            // invalid bounds before returning the hidden vertices.
+            LogAssert.Expect(LogType.Assert, "Invalid AABB result");
             Assert.IsTrue(Bake(body).All(v => !SurfaceNormalField.Finite(v)));
             proxy.localScale = Vector3.one;
             var actual = Bake(body);
@@ -158,6 +162,7 @@ namespace Noname.AvatarTools.Tests
             invalid.SetParent(shell.rootBone, false);
             shell.bones = new[] { invalid };
             SampleScale(invalid, new Vector3(float.NaN, 1, 1));
+            LogAssert.Expect(LogType.Assert, "Invalid AABB result");
             var error = Assert.Throws<InvalidOperationException>(() => Solve(Contact(body, shell)));
             StringAssert.Contains("non-finite", error.Message);
             Assert.AreSame(switchBone, body.bones[0]);

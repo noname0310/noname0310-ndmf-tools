@@ -141,7 +141,7 @@ namespace Noname.AvatarTools.Editor
 
         internal void Run() => RunCore(default).GetAwaiter().GetResult();
 
-        internal async ValueTask RunCore(ContactPreviewWork work)
+        internal async ValueTask RunCore(PreviewWork work)
         {
             TrianglesAdded = Prepared?.Added ?? 0;
             if (inside.Length == 0)
@@ -212,7 +212,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private async ValueTask Subdivide(bool preparing, ContactPreviewWork work)
+        private async ValueTask Subdivide(bool preparing, PreviewWork work)
         {
             int remaining = group.Budget - TrianglesAdded;
             int levels = preparing ? 1 : group.Levels;
@@ -273,7 +273,7 @@ namespace Noname.AvatarTools.Editor
         }
 
         private async ValueTask Evaluate(ContactAnimation.Pose pose, AdaptiveSubdivision[] split,
-                                         ContactPreviewWork work, int level = 0)
+                                         PreviewWork work, int level = 0)
         {
             bool fitNeeded = !fitted.TryGetValue(pose, out var shells);
             ContactSurface Snapshot(SurfaceOutput o, ContactDeformation profile, bool inner,
@@ -469,7 +469,7 @@ namespace Noname.AvatarTools.Editor
 
         private async ValueTask SolveMasks(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
                                            GarmentFit[] shells, SurfaceContact[][] planes, int first, bool layered,
-                                           ContactPreviewWork work)
+                                           PreviewWork work)
         {
             var inputs = new ContactSolveInputs(c, body, shells, profiles, planes, layered ? layers : null,
                                                 layered ? gates : null);

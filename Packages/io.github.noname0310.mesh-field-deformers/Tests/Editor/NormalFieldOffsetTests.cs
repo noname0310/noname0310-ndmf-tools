@@ -320,11 +320,12 @@ namespace Noname.AvatarTools.Tests
             bodyProxy.sharedMesh = body.sharedMesh;
             var clothingProxy = Clothing();
             clothingProxy.sharedMesh = clothing.sharedMesh;
+            clothingProxy.localBounds = clothing.localBounds;
             var expected = Generate(clothing, body, component.Offset);
             var filter = new NormalFieldOffsetPreview();
             var group = RenderGroup.For(new Renderer[] { body, clothing }).WithData(new[] { component }, (a, b) => a.SequenceEqual(b));
             var pairs = new (Renderer, Renderer)[] { (body, bodyProxy), (clothing, clothingProxy) };
-            var node = filter.Instantiate(group, pairs, new ComputeContext("NormalFieldOffset test")).GetAwaiter().GetResult();
+            var node = filter.Instantiate(group, pairs, ComputeContext.NullContext).GetAwaiter().GetResult();
             try
             {
                 node.OnFrame(clothing, clothingProxy);
@@ -332,7 +333,11 @@ namespace Noname.AvatarTools.Tests
                 Assert.AreSame(body.sharedMesh, bodyProxy.sharedMesh);
                 CollectionAssert.AreEqual(expected.Mesh.vertices, clothingProxy.sharedMesh.vertices);
                 Assert.IsTrue(filter.StrictRenderGroup);
-                Assert.IsNull(node.Refresh(pairs, new ComputeContext("refresh test"), RenderAspects.Shapes).GetAwaiter().GetResult());
+                clothingProxy.sharedMesh = source;
+                clothingProxy.localBounds = clothing.localBounds;
+                using var next = node.Refresh(pairs, ComputeContext.NullContext, RenderAspects.Shapes).GetAwaiter().GetResult();
+                Assert.IsNotNull(next);
+                Assert.AreEqual((RenderAspects)0, next.WhatChanged);
             }
             finally { node.Dispose(); }
         }

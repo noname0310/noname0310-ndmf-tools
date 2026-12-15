@@ -70,7 +70,7 @@ namespace Noname.AvatarTools.Tests
             mesh.AddBlendShapeFrame("Shape", 100, new[] { Vector3.forward, Vector3.zero, Vector3.zero }, null, null);
             var p = ContactProxy(src);
             var pairs = new Dictionary<SMR, SMR> { { src, p } };
-            var snapshot = new ContactPreviewInputs(pairs);
+            var snapshot = new PreviewInputs(pairs);
             bool Matches() => snapshot.Matches(pairs, RenderAspects.Material);
             Assert.IsTrue(Matches());
             p.enabled = false;
@@ -93,7 +93,7 @@ namespace Noname.AvatarTools.Tests
             Assert.IsTrue(Matches());
             p.sharedMesh = Body().sharedMesh;
             Assert.IsFalse(Matches());
-            var upstream = new ContactPreviewInputs(pairs);
+            var upstream = new PreviewInputs(pairs);
             Assert.IsTrue(upstream.Matches(pairs, RenderAspects.Mesh));
             p.sharedMesh.triangles = new[] { 0, 2, 1 };
             Assert.IsFalse(upstream.Matches(pairs, RenderAspects.Mesh));
@@ -110,7 +110,7 @@ namespace Noname.AvatarTools.Tests
             ownedMeshes.Add(mesh);
             var delta = new[] { Vector3.zero, Vector3.up, Vector3.forward };
             mesh.AddBlendShapeFrame("Shape", 100, delta, null, null);
-            var snapshot = new ContactPreviewInputs(pairs);
+            var snapshot = new PreviewInputs(pairs);
             var output = new SurfaceOutput(src, p);
             output.RetainPreviewSource();
             try
@@ -145,21 +145,21 @@ namespace Noname.AvatarTools.Tests
             var jitter = basis;
             jitter.m11 -= 5.96046448e-8f;
             jitter.m13 += 5.96046448e-8f;
-            Assert.IsTrue(ContactPreviewInputs.SamePose(basis, jitter));
+            Assert.IsTrue(PreviewInputs.SamePose(basis, jitter));
             var shifted = basis;
             shifted.m03 += .00001f;
-            Assert.IsFalse(ContactPreviewInputs.SamePose(basis, shifted));
+            Assert.IsFalse(PreviewInputs.SamePose(basis, shifted));
             var zero = Matrix4x4.Scale(new Vector3(0, 1, 1));
             var tiny = Matrix4x4.Scale(new Vector3(1e-8f, 1, 1));
-            Assert.IsFalse(ContactPreviewInputs.SamePose(zero, tiny));
-            Assert.IsFalse(ContactPreviewInputs.SamePose(tiny, zero));
+            Assert.IsFalse(PreviewInputs.SamePose(zero, tiny));
+            Assert.IsFalse(PreviewInputs.SamePose(tiny, zero));
             jitter.m00 = float.NaN;
-            Assert.IsFalse(ContactPreviewInputs.SamePose(basis, jitter));
+            Assert.IsFalse(PreviewInputs.SamePose(basis, jitter));
 
             var src = Clothing();
             var p = ContactProxy(src);
             var pairs = new Dictionary<SMR, SMR> { { src, p } };
-            var snapshot = new ContactPreviewInputs(pairs);
+            var snapshot = new PreviewInputs(pairs);
             p.rootBone.localPosition = Vector3.up * .0000006f;
             Assert.IsTrue(snapshot.Matches(pairs, RenderAspects.Shapes));
             p.rootBone.localPosition += Vector3.up * .0000006f;
@@ -172,7 +172,7 @@ namespace Noname.AvatarTools.Tests
             var src = Clothing();
             var p = ContactProxy(src);
             var pairs = new Dictionary<SMR, SMR> { { src, p } };
-            var snapshot = new ContactPreviewInputs(pairs);
+            var snapshot = new PreviewInputs(pairs);
             var shadow = new GameObject("Shadow");
             UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(shadow, scene);
             p.bones = new[] { shadow.transform };

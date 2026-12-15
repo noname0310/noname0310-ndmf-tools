@@ -106,7 +106,7 @@ namespace Noname.AvatarTools.Editor
                 }
         }
 
-        private async ValueTask<ContactSolution> Pressure(int i, int mask, ContactPreviewWork work)
+        private async ValueTask<ContactSolution> Pressure(int i, int mask, PreviewWork work)
         {
             var patch = (surface: i, mask: mask & relevant[i]);
             var sets = contacts[i];
@@ -129,7 +129,7 @@ namespace Noname.AvatarTools.Editor
             return solution;
         }
 
-        internal async ValueTask<ContactMotions> Solve(int mask, ContactPreviewWork work)
+        internal async ValueTask<ContactMotions> Solve(int mask, PreviewWork work)
         {
             var job = jobs[mask];
             jobs.Remove(mask);

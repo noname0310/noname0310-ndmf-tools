@@ -97,6 +97,8 @@ The solver targets close, roughly aligned layers. Severe penetrations, conflicti
 4. Expand **Artist controls** for a distance curve, a blend toward garment normals, extra signed offset around hems, bone inclusion and protection lists, and masks. You can leave the main offset at zero to move only the selected edges.
 5. Inspect the result in NDMF Preview. Add a component per garment renderer.
 
+NDMF Preview shares a normal field among garments with the same target. Adjusting **Offset** reuses the sampled directions and distances while the surfaces and **Max Distance** stay the same. If the target pose changes, the preview updates all garments that use it. A hidden body can still provide the field. Builds calculate the offsets from the build pose independently of the preview.
+
 The offset samples the intact target before Modular Avatar mesh deletion. It adds a displacement to the current position. It does not enforce a minimum gap. Existing normals, tangents, skin weights, submeshes and relative BlendShape frames are preserved. Small offsets work best where the closest surface changes, for example near the armpit. With both tools on the same garment, Contact Deformation evaluates the offset result.
 
 ## Validation

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.6
+
+- **Normal Field Offset** now reuses preview meshes when only materials change. Editing one garment updates that garment and keeps the other results. Garments sharing a target also share its surface search index.
+- Changing **Offset** can reuse the previous surface samples. Editing a target mesh, pose or BlendShape updates the garments that depend on it, including garments that use a hidden body.
+- **Normal Field Offset** and **Contact Deformation** now share bone tracking, pose comparisons and background scheduling. Field searches run in batches, and canceled previews leave the previous results intact.
+
 ## 0.0.5
 
 - Reuse **Contact Deformation** preview meshes when NDMF refreshes unchanged inputs. Tiny fluctuations in constrained bones no longer trigger repeated fits. Preview updates now run in smaller steps, with pressure and layer calculations on background threads.

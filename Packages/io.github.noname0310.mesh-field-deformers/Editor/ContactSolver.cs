@@ -184,7 +184,7 @@ namespace Noname.AvatarTools.Editor
         }
 
         internal static async ValueTask<ContactSolution> Pressure(ContactSurface body,
-            IReadOnlyList<SurfaceContact> sources, ContactDeformation c, bool recoverVolume, ContactPreviewWork work)
+            IReadOnlyList<SurfaceContact> sources, ContactDeformation c, bool recoverVolume, PreviewWork work)
         {
             var solver = new ContactSolver(body, sources, c, recoverVolume, out var pass);
             await solver.Execute(pass, work);
@@ -353,7 +353,7 @@ namespace Noname.AvatarTools.Editor
         // Solver order and stopping criteria are shared with builds. Only the
         // isolated numeric sweeps can run away from the editor thread. Recovery
         // samples the artist's AnimationCurve and optional direction transform.
-        private async ValueTask Execute(Pass pass, ContactPreviewWork work)
+        private async ValueTask Execute(Pass pass, PreviewWork work)
         {
             if (pass.Sources == null)
                 return;
