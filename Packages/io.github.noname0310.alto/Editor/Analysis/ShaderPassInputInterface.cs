@@ -152,7 +152,7 @@ namespace Noname.AvatarTools.Analysis
             // and no fragment response. That sample is usable only if changing
             // the stage cannot alter any inspected interface or queried input.
             // https://docs.unity3d.com/2022.3/Documentation/Manual/SL-BuiltinMacros.html
-            return graph.CodeDependencies.Any(n => n.StartsWith("SHADER_STAGE_", StringComparison.Ordinal))
+            return graph.IndeterminateGuard || graph.CodeDependencies.Any(n => n.StartsWith("SHADER_STAGE_", StringComparison.Ordinal))
                 ? "Combined shader input interfaces depend on stage-specific preprocessing" : null;
         }
     }

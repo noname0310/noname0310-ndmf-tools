@@ -1,0 +1,151 @@
+#pragma kernel Seed
+#pragma kernel Project
+#pragma kernel Refit
+#pragma target 5.0
+#pragma only_renderers d3d11
+
+Texture2D<float4> _Source;
+SamplerState sampler_Source;
+StructuredBuffer<float> _Current;
+RWStructuredBuffer<float> _Next;
+RWStructuredBuffer<uint> _Blocks;
+int _Width, _Height;
+float _Cut;
+
+uint Index(int2 p) { return p.y * _Width + p.x; }
+
+[numthreads(8,8,1)]
+void Seed(uint3 tid : SV_DispatchThreadID)
+{
+    int2 p = int2(tid.xy);
+    if (p.x < _Width && p.y < _Height)
+        _Next[Index(p)] = _Source.Load(int3(p,1)).a;
+}
+
+// One output texel contributes to four fine texels along each axis.
+// Apply the transpose of the bilinear filter to the error at their centers
+// and at four quarter-texel shifts. The margin keeps the signal away from
+// the cut when it is rounded to a hardware palette.
+float Residual(int2 p, float2 offset, float weight, float2 factors, float2 signXY,
+    float center, float otherX, float otherY, float otherXY)
+{
+    float2 t = factors + .5 * signXY * offset;
+    float alpha = lerp(lerp(otherXY,otherY,t.x),lerp(otherX,center,t.x),t.y);
+    if (abs(alpha - _Cut) > .15) return 0;
+    float2 uv = (p + .5 + offset) / (2 * float2(_Width,_Height));
+    float reference = _Source.SampleLevel(sampler_Source,uv,0).a;
+    float side = reference >= _Cut ? 1 : -1;
+    float change = side * max(0, .065 - side * (alpha - _Cut));
+    return weight * t.x * t.y * (change + .02 * (reference - alpha));
+}
+
+[numthreads(8,8,1)]
+void Project(uint3 tid : SV_DispatchThreadID)
+{
+    int2 p = int2(tid.xy);
+    if (p.x >= _Width || p.y >= _Height) return;
+    float refAlpha = _Source.Load(int3(p,1)).a;
+    float center = _Current[Index(p)];
+    float delta = 0;
+    int2 size = int2(_Width,_Height);
+    [unroll] for (int q = 0; q < 4; q++)
+    {
+        int2 side = int2((q & 1) * 2 - 1, (q & 2) - 1);
+        int2 adjacent = int2(uint2(p + side + size) % uint2(size));
+        float x = _Current[Index(int2(adjacent.x,p.y))];
+        float y = _Current[Index(int2(p.x,adjacent.y))];
+        float xy = _Current[Index(adjacent)];
+        if (min(min(center,x),min(y,xy)) > _Cut+.15 ||
+            max(max(center,x),max(y,xy)) < _Cut-.15) continue;
+        [loop] for (int i = 0; i < 4; i++)
+        {
+            int2 near = int2(i & 1,i >> 1);
+            int2 fine = 2*p + (side+1)/2 + side*(1-near);
+            float2 factors = .25 + near*.5;
+            delta += Residual(fine,0,.5,factors,-side,center,x,y,xy);
+            [unroll] for(int phase = 0; phase < 4; phase++)
+            {
+                float2 offset = .25 * float2((phase & 1)*2-1,(phase & 2)-1);
+                delta += Residual(fine,offset,.125,factors,-side,center,x,y,xy);
+            }
+        }
+    }
+    float proposal = center + .48*delta + .002*(refAlpha-center);
+    // Clip the step to preserve the threshold decision at every retained
+    // texel, including those already within the quantization margin.
+    float lo = max(refAlpha-.105,refAlpha >= _Cut ? min(refAlpha,_Cut+.01) : 0);
+    float hi = min(refAlpha+.105,refAlpha >= _Cut ? 1 : max(refAlpha,_Cut-.01));
+    _Next[Index(p)] = clamp(proposal,lo,hi);
+}
+
+// BC3 stores a separate 64-bit alpha block. Refit that word only, choosing
+// between the six-value ramp with explicit 0/1 and the eight-value ramp.
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression#bc3
+[numthreads(8,8,1)]
+void Refit(uint3 tid : SV_DispatchThreadID)
+{
+    int2 corner = int2(tid.xy) * 4;
+    if (corner.x >= _Width || corner.y >= _Height) return;
+    float2 values[16];
+    float2 lo = 1, hi = 0;
+    float best = 0;
+    [unroll] for (int k = 0; k < 16; k++)
+    {
+        int2 p = corner + int2(k & 3,k >> 2);
+        float old = _Source.Load(int3(p,1)).a;
+        float goal = _Current[Index(p)];
+        values[k] = float2(old,goal);
+        lo = min(lo,float2(goal,goal > .06 ? goal : 1));
+        hi = max(hi,float2(goal,goal < .94 ? goal : 0));
+        best += (old-goal)*(old-goal);
+    }
+    if (best < 1e-5) return;
+    uint2 words = 0;
+    bool improved = false;
+    [loop] for (int mode = 0; mode < 2; mode++)
+    [loop] for (uint test = 0; test < 81; test++)
+    {
+        int steps = mode == 0 ? 7 : 5;
+        float2 pair = float2(lo.x,hi.x) + .025*float2(int(test%9u)-4,int(test/9u)-4);
+        if (mode == 1 && pair.x <= .01) pair.x = lo.y + .025*(int(test%9u)-4);
+        if (mode == 1 && pair.y >= .99) pair.y = hi.y + .025*(int(test/9u)-4);
+        uint2 ends = (uint2)round(saturate(pair)*255);
+        if (ends.x >= ends.y) continue;
+        pair = float2(ends)/255;
+        uint2 code = uint2(mode == 0 ? ends.y | (ends.x<<8) : ends.x | (ends.y<<8),0);
+        float loss = 0;
+        [loop] for(int j = 0; j < 16; j++)
+        {
+            float old = values[j].x, goal = values[j].y;
+            int t = (int)round(saturate((goal-pair.x)/(pair.y-pair.x))*steps);
+            float units = mode == 0 ? 64 : 16;
+            float coverage = round((float)t*units/steps)/units;
+            float value = round(lerp(pair.x,pair.y,coverage)*255)/255;
+            int r = mode == 0 ? steps-t : t;
+            uint pick = r < 1 ? 0 : r == steps ? 1 : r+1;
+            if (mode == 1 && goal < abs(value-goal)) { pick=6; value=0; }
+            if (mode == 1 && 1-goal < abs(value-goal)) { pick=7; value=1; }
+            // Keep both common interpolation precisions inside the limit.
+            float other = mode == 1 && pick > 5 ? value : lerp(pair.x,pair.y,(float)t/steps);
+            if (max(abs(old-value),abs(old-other)) > .103 ||
+                (old >= _Cut) != (value >= _Cut) || (old >= _Cut) != (other >= _Cut))
+            {
+                loss = best;
+                break;
+            }
+            loss += (goal-value)*(goal-value);
+            if (loss >= best) break;
+            int shift = 16 + 3*j;
+            if (shift < 32) code.x |= pick << shift;
+            if (shift == 31) code.y |= pick >> 1;
+            if (shift >= 32) code.y |= pick << (shift-32);
+        }
+        if (loss < best) { best = loss; words = code; improved = true; }
+    }
+    if (improved)
+    {
+        int block = 4 * (tid.y * (_Width>>2) + tid.x);
+        _Blocks[block] = words.x;
+        _Blocks[block+1] = words.y;
+    }
+}

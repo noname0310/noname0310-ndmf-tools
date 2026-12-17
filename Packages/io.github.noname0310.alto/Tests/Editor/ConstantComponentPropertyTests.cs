@@ -219,6 +219,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var first = LocalCollider("First collider", target); var second = LocalCollider("Second collider", target);
             first.radius = second.radius = .3f;
             var firstSimulation = PhysBone("First simulation"); var secondSimulation = PhysBone("Second simulation");
+            // Both simulations must have live outputs. Otherwise unused PhysBone
+            // collection removes them before the collider sharing pass runs.
+            AssemblyPart("Simulated mesh", new[] { firstSimulation.transform.GetChild(0), secondSimulation.transform.GetChild(0) },
+                Vector3.zero);
             firstSimulation.colliders.Add(first); secondSimulation.colliders.AddRange(new[] { second, null, second });
             var clip = Clip(); var binding = EditorCurveBinding.FloatCurve(first.name, typeof(VRCPhysBoneCollider), "radius");
             AnimationUtility.SetEditorCurve(clip, binding, control == "Dynamic" ? AnimationCurve.Linear(0, .3f, .3f, .5f) : AnimationCurve.Constant(0, .3f, .3f));
@@ -229,6 +233,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             PhysBoneOptimizationPass.Capture(context); PhysBoneOptimizationPass.Prepare(context);
             var built = RunConstantComponentPipeline(context, sdk);
             bool shared = control == "Enabled";
+            Assert.That(firstSimulation != null && secondSimulation != null, Is.True, "Both weighted chains must survive");
+            Assert.That(firstSimulation.colliders.Single() != null && secondSimulation.colliders[0] != null, Is.True,
+                "Neither surviving simulation may reference a destroyed collider");
             Assert.That(root.GetComponentsInChildren<VRCPhysBoneCollider>(true).Length, Is.EqualTo(shared ? 1 : 2));
             Assert.That(firstSimulation.colliders.Single() == secondSimulation.colliders[0], Is.EqualTo(shared));
             Assert.That(secondSimulation.colliders.Count, Is.EqualTo(3)); Assert.That(secondSimulation.colliders[1], Is.Null);

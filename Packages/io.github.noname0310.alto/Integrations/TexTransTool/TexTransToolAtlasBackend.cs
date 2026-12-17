@@ -21,6 +21,7 @@ namespace Noname.AvatarTools.MaterialAtlas
         internal readonly List<AtlasTexture> Atlases = new();
         internal readonly List<Material> Carriers = new();
         internal readonly List<Material> Results = new();
+        internal readonly Dictionary<int, Texture2D> Reused = new();
         internal readonly HashSet<(Material, int)> VerifiedOutputs = new();
     }
 
@@ -61,6 +62,7 @@ namespace Noname.AvatarTools.MaterialAtlas
             MaterialAtlasBackend.Finish = Finish;
             MaterialAtlasBackend.Execute = FinalAtlasExecution.Apply;
             MaterialAtlasBackend.ValidateRenderer = ValidateRenderer;
+            MaterialAtlasBackend.ValidateTexture = TexturePreparation.Unsupported;
         }
 
         private sealed class InputUsage : ITTShaderTextureUsageInformation
@@ -224,6 +226,8 @@ namespace Noname.AvatarTools.MaterialAtlas
                             var mapping = group.TextureMappings[c];
                             var texture = atlased.GetTexture(Channel(c)) as Texture2D;
                             if (texture == null) throw new InvalidOperationException("TexTransTool did not generate atlas channel " + c + " for " + group.Name);
+                            if (backend.Reused.TryGetValue(groupIndex, out var original)) texture = original;
+                            else context.GetState<Noname.AvatarTools.Materials.MaterialOptimizationState>().Processor?.RecordAtlasOutput(texture);
                             output.SetTexture(mapping.DestinationProperty, texture);
                             output.SetTextureScale(mapping.DestinationProperty, Vector2.one);
                             output.SetTextureOffset(mapping.DestinationProperty, Vector2.zero);

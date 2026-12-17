@@ -19,7 +19,13 @@ namespace Noname.AvatarTools.Analysis
         internal readonly List<List<Pass>> Subshaders = new();
         internal readonly List<(string Shader, string Pass)> Dependencies = new();
         internal readonly HashSet<string> StateIdentifiers = new(StringComparer.Ordinal);
+        private readonly ShaderPassInputs inputs = new();
         internal string DependencyIssue, StateIssue;
+
+        internal void IncludeStateInputs(HashSet<string> destination, ISet<string> selected)
+        {
+            inputs.Include(destination, StateIssue == null && DependencyIssue == null ? selected : null, StateIdentifiers);
+        }
 
         // Validate the serialization schema, rather than interpreting unknown
         // fields as unused. Program inspection remains available on other schemas.
@@ -54,7 +60,7 @@ namespace Noname.AvatarTools.Analysis
                 for (int i = 0; i < subs.arraySize; i++)
                 {
                     var sub = subs.GetArrayElementAtIndex(i);
-                    result.ReadIdentifiers(sub.FindPropertyRelative("m_Tags"));
+                    result.ReadIdentifiers(sub.FindPropertyRelative("m_Tags"), result.inputs.For(null));
                     var passes = Array(sub, "m_Passes");
                     if (passes.arraySize != data.GetSerializedSubshader(i).PassCount)
                         throw new InvalidOperationException("imported pass inventory does not match native programs");
@@ -77,8 +83,9 @@ namespace Noname.AvatarTools.Analysis
                         else if (type != 0 && type != 2) throw new InvalidOperationException("unknown imported shader pass kind");
                         try
                         {
-                            result.ReadState(state);
-                            result.ReadIdentifiers(pass.FindPropertyRelative("m_Tags"));
+                            var names = result.inputs.For(entry.Name);
+                            result.ReadState(state, names);
+                            result.ReadIdentifiers(pass.FindPropertyRelative("m_Tags"), names);
                             var conservative = Property(state, "conservative", SerializedPropertyType.Generic);
                             string input = Text(conservative, "name");
                             float value = Property(conservative, "val", SerializedPropertyType.Float).floatValue;
@@ -119,7 +126,7 @@ namespace Noname.AvatarTools.Analysis
             return null;
         }
 
-        private void ReadState(SerializedProperty state)
+        private void ReadState(SerializedProperty state, HashSet<string> names)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var iterator = state.Copy(); var end = state.GetEndProperty(); bool enter = true;
@@ -128,12 +135,12 @@ namespace Noname.AvatarTools.Analysis
                 enter = false;
                 if (!StateFields.Contains(iterator.name)) throw new InvalidOperationException("unknown imported render state: " + iterator.name);
                 seen.Add(iterator.name);
-                ReadIdentifiers(iterator);
+                ReadIdentifiers(iterator, names);
             }
             if (!seen.SetEquals(StateFields)) throw new InvalidOperationException("incomplete imported render-state schema");
         }
 
-        private void ReadIdentifiers(SerializedProperty property)
+        private void ReadIdentifiers(SerializedProperty property, HashSet<string> names)
         {
             if (property == null) throw new InvalidOperationException("missing imported render-state field");
             void Read(SerializedProperty field)
@@ -150,7 +157,8 @@ namespace Noname.AvatarTools.Analysis
                         if (!PpLexer.IdentifierStart(value[cursor])) { cursor++; continue; }
                         int start = cursor++;
                         while (cursor < value.Length && PpLexer.IdentifierPart(value[cursor])) cursor++;
-                        StateIdentifiers.Add(value.Substring(start, cursor - start));
+                        string name = value.Substring(start, cursor - start);
+                        StateIdentifiers.Add(name); names.Add(name);
                     }
                 }
                 else if (field.propertyType != SerializedPropertyType.Generic && field.propertyType != SerializedPropertyType.Integer &&

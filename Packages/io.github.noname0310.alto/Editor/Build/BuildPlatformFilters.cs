@@ -6,6 +6,23 @@ using UnityEngine;
 
 namespace Noname.AvatarTools.Build
 {
+    /// <summary>
+    /// Read-only platform selection for inspectors. No NDMF session or avatar
+    /// mutation is needed. A nonempty pending reason is not a build guarantee.
+    /// </summary>
+    public static class OptimizationSettingsPreview
+    {
+        public static bool Includes(ALTOOptimizationComponent setting, UnityEditor.BuildTarget target,
+            out string pending)
+        {
+            pending = null;
+            if (setting == null || !OptimizationBuildScope.Applies(setting, target)) return false;
+            var avatar = setting.FindDescriptor();
+            return BuildPlatformFilters.PreviewIncludesSettings(setting.transform,
+                avatar != null ? avatar.transform : null, target, out pending);
+        }
+    }
+
     internal static class BuildPlatformFilters
     {
         private static readonly Dictionary<string, Func<Transform, BuildContext, bool>> Filters = new();
@@ -28,12 +45,12 @@ namespace Noname.AvatarTools.Build
         internal static bool IncludesSettings(Transform transform, BuildContext context)
         {
             if (!Includes(transform, context)) return false;
-            var platforms = SettingsPlatforms(transform, context.AvatarRootTransform, out bool filtered);
+            var platforms = ALTOOptimizationPlatformFilter.PlatformsFor(transform, context.AvatarRootTransform, out bool filtered);
             return !filtered || (platforms & OptimizationBuildScope.Platform(context.GetState<OptimizationBuildEnvironment>().Target)) != 0;
         }
 
         internal static bool IncludesSettingsOnAnyPlatform(Transform transform, BuildContext context, OptimizationPlatforms platforms) =>
-            Includes(transform, context) && (SettingsPlatforms(transform, context.AvatarRootTransform, out _) & platforms) != 0;
+            Includes(transform, context) && (ALTOOptimizationPlatformFilter.PlatformsFor(transform, context.AvatarRootTransform) & platforms) != 0;
 
         // Inspector-only evaluation must not create BuildContext: its constructor
         // modifies the avatar and emits build events. Unpreviewable providers stay
@@ -42,24 +59,11 @@ namespace Noname.AvatarTools.Build
         {
             pending = null;
             if (transform == null || BlendShapeOptimization.ALTOPlugin.IsEditorOnly(transform)) return false;
-            if ((SettingsPlatforms(transform, avatar, out _) & OptimizationBuildScope.Platform(target)) == 0) return false;
+            if ((ALTOOptimizationPlatformFilter.PlatformsFor(transform, avatar) & OptimizationBuildScope.Platform(target)) == 0) return false;
             foreach (var filter in Filters.Keys)
                 if (Previews.TryGetValue(filter, out var preview)) { if (!preview(transform, avatar)) return false; }
                 else pending = "Additional build filters are evaluated during the build.";
             return true;
-        }
-
-        private static OptimizationPlatforms SettingsPlatforms(Transform transform, Transform avatar, out bool filtered)
-        {
-            var platforms = OptimizationPlatforms.All;
-            filtered = false;
-            for (var current = transform; current != null; current = current.parent)
-            {
-                var filter = current.GetComponent<ALTOOptimizationPlatformFilter>();
-                if (filter != null && filter.enabled) { platforms &= filter.ApplyOnPlatforms; filtered = true; }
-                if (current == avatar) break;
-            }
-            return platforms;
         }
     }
 }

@@ -20,7 +20,13 @@ namespace Noname.AvatarTools
         [Tooltip("Allow renderers driven by the same material animation to merge despite different animated starting values. The retained renderer supplies the starting values, including during partial-weight blending and default restoration. Unanimated properties and channels must remain unchanged.")]
         public bool AllowAnimatedMaterialDefaultChanges;
 
-        [Tooltip("Allow equal material slots to merge across intervening materials. Overlapping, stencil and depth effects can change. Requires Merge Identical Material Slots in Trace And Optimize Meshes.")]
+        [Tooltip("Allow compatible slots to merge across intervening materials. Also allow ForwardBase and ForwardAdd draws to be grouped by pass when combining material slots. Overlapping, stencil, lighting and depth effects can change. Requires Merge Identical Material Slots in Trace And Optimize Meshes.")]
         public bool AllowMaterialSlotReordering;
+
+        [Tooltip("When Allow Material Slot Reordering is enabled, also group repeated passes of a compatible shader across material slots. Outlines, stencil, shadows and depth on overlapping surfaces can change. Requires Merge Compatible Materials in Trace And Optimize Materials.")]
+        public bool AllowRepeatedPassReordering;
+
+        [Tooltip("Combine isolated render queues up to two positions apart. Preserve the avatar's draw order within each pass. World geometry and other avatars can now draw before or after the entire group. Requires Merge Compatible Materials and Merge Identical Material Slots.")]
+        public bool AllowExternalRenderQueueChanges;
     }
 }

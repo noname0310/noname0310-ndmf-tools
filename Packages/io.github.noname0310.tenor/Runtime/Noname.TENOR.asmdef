@@ -1,0 +1,14 @@
+{
+  "name": "Noname.TENOR",
+  "rootNamespace": "Noname.AvatarTools.Tenor",
+  "references": [
+    "Noname.ALTO",
+    "nadena.dev.ndmf.runtime"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "VRCSDK3A.dll",
+    "VRCSDKBase.dll"
+  ],
+  "autoReferenced": true
+}

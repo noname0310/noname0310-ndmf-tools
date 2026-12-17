@@ -33,8 +33,22 @@ namespace Noname.AvatarTools.Meshes
                     "Index-based masks, deformation and other effects can change, including on shaders the analyzer cannot verify. " +
                     "Animation, material defaults, sorting and coordinate-space checks keep their separate requirements.", MessageType.Warning);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("AllowMaterialSlotReordering"));
-            if (serializedObject.FindProperty("AllowMaterialSlotReordering").boolValue)
+            bool reorder = serializedObject.FindProperty("AllowMaterialSlotReordering").boolValue;
+            if (reorder)
                 EditorGUILayout.HelpBox("Equal materials can merge across intervening slots. The first material stays first, but overlapping surfaces, stencil and depth effects can change.", MessageType.Warning);
+            using (new EditorGUI.IndentLevelScope())
+            using (new EditorGUI.DisabledScope(!reorder))
+            {
+                var repeated = serializedObject.FindProperty("AllowRepeatedPassReordering");
+                EditorGUILayout.PropertyField(repeated);
+                if (reorder && repeated.boolValue)
+                    EditorGUILayout.HelpBox("Repeating passes can now run across all merged slots. Check outlines, overlapping surfaces and shadows.", MessageType.Warning);
+            }
+            var externalQueues = serializedObject.FindProperty("AllowExternalRenderQueueChanges");
+            EditorGUILayout.PropertyField(externalQueues);
+            if (externalQueues.boolValue)
+                EditorGUILayout.HelpBox("Nearby queues can share a draw when the avatar's own drawing order is preserved. " +
+                    "Check intersections with world geometry and other avatars. The maximum queue span is two.", MessageType.Warning);
             EditorGUILayout.PropertyField(serializedObject.FindProperty("AllowAnimatedMaterialDefaultChanges"));
             if (serializedObject.FindProperty("AllowAnimatedMaterialDefaultChanges").boolValue)
                 EditorGUILayout.HelpBox("Renderers with matching material animation use the retained renderer's starting values. " +

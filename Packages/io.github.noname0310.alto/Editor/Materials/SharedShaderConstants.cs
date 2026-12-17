@@ -53,7 +53,13 @@ namespace Noname.AvatarTools.Materials
                         // Assigning a shader resets the queue, including on copied materials.
                         copy.renderQueue = original.renderQueue;
                         copy.shaderKeywords = original.shaderKeywords;
-                        replacements.Add(original, copy); generated.Add(copy);
+                        generated.Add(copy);
+                        if (!VrcFallbackPropertyContract.SameSelection(original, copy))
+                        {
+                            diagnostics?.Add("Shared shader constants retained to preserve keyword and fallback selection.");
+                            return 0;
+                        }
+                        replacements.Add(original, copy);
                     }
                 }
                 if (replacements.Count == 0) return 0;
@@ -62,28 +68,7 @@ namespace Noname.AvatarTools.Materials
                 // Saving can invoke editor callbacks. Exact renderer writes below
                 // do not describe those callbacks, so end the live fact epoch
                 // before checking the resulting ownership graph.
-                references.Invalidate(AnalysisDomain.All);
-                facts?.Invalidate(externalMutation: true);
-                foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
-                {
-                    var materials = renderer.sharedMaterials; bool changed = false;
-                    for (int slot = 0; slot < materials.Length; slot++)
-                        if (materials[slot] != null && replacements.TryGetValue(materials[slot], out var replacement))
-                        { materials[slot] = replacement; changed = true; }
-                    if (changed) { renderer.sharedMaterials = materials; references.Invalidate(renderer); referenceChanged?.Invoke(renderer); }
-                }
-                // Rewrite each curve once after all shader groups are planned.
-                // A curve can swap between multiple shaders; group-by-group
-                // writes from the old snapshot could restore an earlier shader.
-                bool animationChanged = false;
-                foreach (var use in uses.Swaps)
-                {
-                    var keys = use.ObjectKeys.ToArray(); bool changed = false;
-                    for (int i = 0; i < keys.Length; i++)
-                        if (keys[i].value is Material material && replacements.TryGetValue(material, out var replacement))
-                        { keys[i].value = replacement; changed = true; }
-                    if (changed) { use.Clip.SetObjectCurve(use.Binding, keys); animationChanged = true; }
-                }
+                bool animationChanged = uses.Replace(avatar, replacements, references, facts, referenceChanged);
                 foreach (var replacement in replacements) ObjectRegistry.RegisterReplacedObject(replacement.Key, replacement.Value);
                 var final = MaterialUseAnalysis.Collect(AvatarAnimationIndex.Create(avatar, entries, paths, preservedInputs), eligible, preservedMaterial, references);
                 var after = final.Materials.Keys.Where(m => m.shader != null).Select(m => m.shader).ToHashSet();

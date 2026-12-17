@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using nadena.dev.ndmf.preview;
+using UnityEditor;
 using UnityEngine;
 using SMR = UnityEngine.SkinnedMeshRenderer;
 
@@ -114,6 +115,7 @@ namespace Noname.AvatarTools.Editor
 
             private readonly bool enabled;
             private readonly SkinWeights skinWeights = QualitySettings.skinWeights;
+            private readonly bool clampShapes = PlayerSettings.legacyClampBlendShapeWeights;
             private readonly Mesh mesh;
             private readonly bool generated;
             private readonly Hash128? fingerprint;
@@ -167,6 +169,7 @@ namespace Noname.AvatarTools.Editor
             internal bool Matches(SMR source, SMR proxy, RenderAspects changes)
             {
                 if (authoredMesh?.IsInvalidated == true || skinWeights != QualitySettings.skinWeights ||
+                    clampShapes != PlayerSettings.legacyClampBlendShapeWeights ||
                     (Mode == Sampling.EnabledVisiblePose && enabled != proxy.enabled))
                     return false;
                 if (!enabled)

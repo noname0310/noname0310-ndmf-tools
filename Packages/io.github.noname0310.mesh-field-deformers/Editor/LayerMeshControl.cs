@@ -13,6 +13,7 @@ namespace Noname.AvatarTools.Editor
         private const string OverrideKey = nameof(ContactLayerMeshSettings.OverrideAttachment);
         private const string StrengthKey = nameof(ContactLayerMeshSettings.Attachment);
         internal const string ScaleKey = nameof(ContactLayerMeshSettings.SoftnessScaleDelta);
+        internal const string PressureKey = nameof(ContactLayerMeshSettings.PressureWeightDelta);
         private static readonly GUIContent Override = new GUIContent("Override Attachment",
             "Choose how closely this mesh follows the layer below it. The minimum gap still applies at zero.");
         private static readonly GUIContent Fix = new GUIContent("Fix Initial Penetration",
@@ -25,7 +26,8 @@ namespace Noname.AvatarTools.Editor
             var entry = assigned ? Find(settings, item.objectReferenceValue) : null;
             bool active = entry != null && (outer
                 ? entry.FindPropertyRelative(nameof(OuterMeshWeight.Weight)).floatValue != 1
-                : entry.FindPropertyRelative(ScaleKey).floatValue != 0 || entry.FindPropertyRelative(FixKey).boolValue ||
+                : entry.FindPropertyRelative(ScaleKey).floatValue != 0 || entry.FindPropertyRelative(PressureKey).floatValue != 0 ||
+                  entry.FindPropertyRelative(FixKey).boolValue ||
                   entry.FindPropertyRelative(OverrideKey).boolValue);
             row.width = 24;
             // Unity draws the foldout triangle in the preceding indent.
@@ -37,21 +39,22 @@ namespace Noname.AvatarTools.Editor
         }
 
         internal static void Draw(SerializedProperty item, SerializedProperty settings, MeshResponseControl slider,
-                                  float? inherited)
+                                  float? inherited, bool pressing)
         {
             var renderer = item.objectReferenceValue as SMR;
             var entry = Find(settings, renderer);
-            if (slider.Draw(settings, renderer, false, out float scale))
+            if (slider.Draw(settings, renderer, MeshResponseControl.Kind.Softness, out float scale))
             {
-                if (entry == null)
-                {
-                    Set(settings, renderer, false, false, inherited ?? 1);
-                    entry = Find(settings, renderer);
-                }
+                entry ??= Set(settings, renderer, false, false, inherited ?? 1);
                 entry.FindPropertyRelative(ScaleKey).floatValue = scale - 1;
             }
             if (!inherited.HasValue)
                 return;
+            if (pressing && slider.Draw(settings, renderer, MeshResponseControl.Kind.Pressure, out float weight))
+            {
+                entry ??= Set(settings, renderer, false, false, inherited.Value);
+                entry.FindPropertyRelative(PressureKey).floatValue = weight - 1;
+            }
             if (entry == null)
             {
                 bool fix = EditorGUILayout.Toggle(Fix, false);
@@ -84,10 +87,10 @@ namespace Noname.AvatarTools.Editor
             return null;
         }
 
-        internal static void Set(SerializedProperty list, SMR renderer, bool fix, bool custom, float inherited)
+        internal static SerializedProperty Set(SerializedProperty list, SMR renderer, bool fix, bool custom, float inherited)
         {
             if (renderer == null)
-                return;
+                return null;
             var entry = Find(list, renderer);
             if (entry == null)
             {
@@ -95,10 +98,12 @@ namespace Noname.AvatarTools.Editor
                 entry = list.GetArrayElementAtIndex(index);
                 entry.FindPropertyRelative(RendererKey).objectReferenceValue = renderer;
                 entry.FindPropertyRelative(ScaleKey).floatValue = 0;
+                entry.FindPropertyRelative(PressureKey).floatValue = 0;
             }
             entry.FindPropertyRelative(FixKey).boolValue = fix;
             entry.FindPropertyRelative(OverrideKey).boolValue = custom;
             entry.FindPropertyRelative(StrengthKey).floatValue = inherited;
+            return entry;
         }
 
         internal static void Prune(SerializedProperty settings, SerializedProperty meshes)

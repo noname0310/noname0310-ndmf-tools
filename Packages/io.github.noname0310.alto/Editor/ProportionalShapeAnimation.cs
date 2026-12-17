@@ -15,15 +15,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     internal sealed class ProportionalShapeAnimation
     {
         internal readonly Dictionary<(VirtualClip Clip, string Path), NormalizedShapeCurve> Curves = new();
+        internal float Basis;
         internal bool ZeroOnly = true;
         internal bool FullDeltaFromZero;
         internal bool RescalesNonzeroOutput;
 
         internal static bool TryCreate(ShapeInput shape, bool allowAnimationRounding,
-            out ProportionalShapeAnimation animation, out string reason)
+            out ProportionalShapeAnimation animation, out string reason, float zeroBasis = 100)
         {
             animation = new ProportionalShapeAnimation(); reason = null;
-            float basis = shape.Weight == 0 ? 100 : shape.Weight;
+            float basis = shape.Weight == 0 ? zeroBasis : shape.Weight;
+            animation.Basis = basis;
             foreach (var use in shape.Uses)
             {
                 if (basis != 100 && use.AmplifiesRetainedValue)

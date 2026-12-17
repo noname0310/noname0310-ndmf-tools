@@ -1,7 +1,7 @@
 {
   "name": "io.github.noname0310.mesh-field-deformers",
   "displayName": "Mesh Field Deformers",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "unity": "2022.3",
   "description": "Fit layered clothing and deform soft surfaces with Normal Field Offset and Contact Deformation in NDMF builds and previews.",
   "author": {
@@ -13,7 +13,7 @@
   "licensesUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/LICENSE.md",
   "documentationUrl": "https://github.com/noname0310/noname0310-ndmf-tools/tree/main/Packages/io.github.noname0310.mesh-field-deformers",
   "changelogUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/Packages/io.github.noname0310.mesh-field-deformers/CHANGELOG.md",
-  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/mesh-field-deformers-v0.0.6/io.github.noname0310.mesh-field-deformers-0.0.6.zip",
+  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/mesh-field-deformers-v0.0.7/io.github.noname0310.mesh-field-deformers-0.0.7.zip",
   "repo": "https://noname0310.github.io/noname0310-ndmf-tools/index.json",
   "vpmDependencies": {
     "io.github.noname0310.alto": ">=0.0.37 <1.0.0-a",

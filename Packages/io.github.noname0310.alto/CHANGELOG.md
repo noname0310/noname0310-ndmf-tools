@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.40
+
+- Add opt-in **Merge Compatible Materials** for Windows avatars using Direct3D 11. Choose whether to prioritize performance or minimize material slots. ALTO checks render state, animation, shader inputs and VRChat fallback properties before combining draws.
+- Share compatible textures, samplers and shader defaults. Check texture binding limits and split groups when necessary. Imported `UsePass` entries now account for the passes actually selected and their inherited state.
+- Reduce first-build shader validation work for supported Windows SDK builds. Reuse verified stages across edits and keep generated shader identities stable so Unity can reuse compiled variants on repeat builds.
+- Improve mesh merging when a different primary material can preserve all animated properties. Keep independent material swaps on separate slots.
+- Add **Allow External Render Queue Changes** and **Allow Repeated Pass Reordering** to Mesh Optimization Policy. Both are off by default. They can change how overlapping surfaces draw.
+- Add **Optimize Cumulative BlendShapes** to reduce the number of simultaneously active shapes as deformations accumulate. It is enabled by default, requires both rounding permissions and limits the increase in sparse frame data to 10% per sequence.
+- Extend **Merge Proportional BlendShapes** to compatible multi-frame shapes. Channels with identical weight curves and frame positions can keep their original final frame below 100 with Unity's legacy clamping on or off.
+- Add integration with optional texture processors such as TENOR. They can reuse ALTO's material and animation analysis, plan atlas pages after mesh reduction and cache encoded texture blocks. The Advanced installer exposes the page limit when supported.
+- Skip empty renderers during material packing and atlas checks. Keep framebuffer captures separate when merging draws.
+
 ## 0.0.39
 
 - Fix missed visibility optimizations after freezing clothing toggles. ALTO can now prove that an intermediate FX parameter stays constant when unrelated layers change weight.

@@ -105,16 +105,24 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(controller.AllReachableNodes().OfType<VirtualBlendTree>().Any(t => t.Name == fixture.dead.name), Is.True);
         }
 
-        [TestCase(false)] [TestCase(true)]
-        public void MissingTargetsArePrunedOnlyAtFinalBoundaryWithTimingPreserved(bool final)
+        [TestCase(false, 60f)] [TestCase(true, 60f)]
+        [TestCase(false, 24f)] [TestCase(true, 24f)]
+        [TestCase(false, 120f)] [TestCase(true, 120f)]
+        public void MissingTargetsArePrunedOnlyAtFinalBoundaryWithTimingPreserved(bool final, float frameRate)
         {
             Mesh("a");
             var present = Track(new GameObject("Present")); present.transform.SetParent(root.transform, false);
             var clip = StaticCurve(Binding("a"), 20);
+            clip.name = "Missing targets";
+            clip.frameRate = frameRate;
             var absentComponent = EditorCurveBinding.FloatCurve("Present", typeof(Light), "m_Intensity");
             var absentObject = EditorCurveBinding.PPtrCurve("Absent", typeof(SkinnedMeshRenderer), "m_Materials.Array.data[0]");
             AnimationUtility.SetEditorCurve(clip, absentComponent, AnimationCurve.Constant(0, 2, 1));
             AnimationUtility.SetObjectReferenceCurve(clip, absentObject, new[] { new ObjectReferenceKeyframe { time = 3, value = null } });
+            // Unity displays the final object-reference key for a full frame.
+            // Compare against the imported duration, including that last frame.
+            float originalLength = clip.length;
+            Assert.That(originalLength, Is.EqualTo(3f + 1f / frameRate).Within(1e-6f));
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(Controller(clip));
             var entries = new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
             var outputs = new ExpressionOutputUsage(root, entries, null);
@@ -122,7 +130,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 observableBinding: outputs.IsObservable, controllerEntries: entries, finalParameterDeclarations: final);
             var result = controller.AllReachableNodes().OfType<VirtualClip>().Single();
             Assert.That(report.MissingBindings, Is.EqualTo(final ? 2 : 0));
-            Assert.That(MotionAnalysis.EndTime(result), Is.EqualTo(3));
+            Assert.That(MotionAnalysis.EndTime(result), Is.EqualTo(originalLength).Within(1e-6f));
             Assert.That(result.GetFloatCurve(Binding("a")).Evaluate(0), Is.EqualTo(20));
             if (final)
             {
@@ -132,6 +140,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                     observableBinding: outputs.IsObservable, controllerEntries: entries, finalParameterDeclarations: true);
                 Assert.That(repeat.Changes, Is.Zero, "Duration placeholders must not keep the fixed point alive.");
             }
+            else
+            {
+                Assert.That(result.GetFloatCurveBindings(), Has.Member(absentComponent));
+                Assert.That(result.GetObjectCurveBindings(), Has.Member(absentObject));
+            }
+            var committed = CommitAnimator(controller, root).animationClips.Single();
+            Assert.That(committed.length, Is.EqualTo(originalLength).Within(1e-6f));
+            Assert.That(clip.length, Is.EqualTo(originalLength));
             Assert.That(AnimationUtility.GetObjectReferenceCurveBindings(clip), Has.Member(absentObject));
         }
     }

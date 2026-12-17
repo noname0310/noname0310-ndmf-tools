@@ -23,6 +23,23 @@ namespace Noname.AvatarTools.Analysis
         internal bool IncludesWithoutKeywordPragmas { get; private set; }
         internal bool IsDeclarationProjection { get; private set; }
         internal HashSet<string> CodeDependencies { get; private set; } = new(StringComparer.Ordinal);
+        // Full interpretation is independent of the requested inputs. Keep
+        // emitted identifiers separate from the keywords controlling them:
+        // testing a macro in a directive is not a declaration in the output.
+        private HashSet<string> emitted;
+
+        internal ShaderPreprocessorGraph ForQuery(ShaderInputQuery query)
+        {
+            if (IsDeclarationProjection) throw new InvalidOperationException("A projected graph belongs to its original demand.");
+            if (Issue != null) return this;
+            bool absent = !query.MatchesTokens(emitted);
+            if (InputAbsent == absent) return this;
+            // Both sets become read-only when interpretation finishes.
+            var copy = (ShaderPreprocessorGraph)MemberwiseClone();
+            copy.InputAbsent = absent;
+            return copy;
+        }
+
         internal int Nodes { get; private set; }
         internal double DiscoveryMilliseconds { get; private set; }
         internal double EvaluationMilliseconds { get; private set; }
@@ -35,7 +52,9 @@ namespace Noname.AvatarTools.Analysis
         internal int TextProjectionHits { get; private set; }
         internal PpDialectEffects DialectEffects { get; private set; }
         private static readonly HashSet<string> PlatformDefinitions = Enum.GetNames(typeof(BuiltinShaderDefine)).ToHashSet(StringComparer.Ordinal);
-        internal bool CanIgnore(string keyword) => !IsDeclarationProjection && Issue == null && !CodeDependencies.Contains(keyword);
+        internal bool IndeterminateGuard => (DialectEffects & PpDialectEffects.IndeterminateGuard) != 0;
+        internal bool DependsOn(string keyword) => IndeterminateGuard || CodeDependencies.Contains(keyword);
+        internal bool CanIgnore(string keyword) => !IsDeclarationProjection && Issue == null && !DependsOn(keyword);
 
         internal static ShaderPreprocessorGraph AnalyzeCached(Source source, Func<string, string, Source[]> includes,
             ShaderInputQuery query, IEnumerable<string> keywordNames, IReadOnlyDictionary<string, string> definitions,
@@ -64,8 +83,9 @@ namespace Noname.AvatarTools.Analysis
                 }
                 context = ShaderAnalysisCache.Digest(data.ToArray());
             }
-            string key = cache.Key(kind, "conditional-source-locations-v3", source.Id, ContentFactCache.TextDigest(source.Text),
-                query.Signature, demand?.ContentSignature, context);
+            bool full = demand == null;
+            string key = cache.Key(kind, full ? "full-output-symbols-v1" : "conditional-source-locations-v3", source.Id,
+                ContentFactCache.TextDigest(source.Text), full ? null : query.Signature, demand?.ContentSignature, context);
             if (cache.TryRead(kind, key, reader =>
             {
                 ShaderSourceTrace.Validate(reader, includes);
@@ -73,17 +93,28 @@ namespace Noname.AvatarTools.Analysis
                     IncludesWithoutKeywordPragmas = reader.ReadBoolean(), IsDeclarationProjection = reader.ReadBoolean(),
                     Nodes = reader.ReadInt32(), ExecutedDialects = reader.ReadInt32(), DialectEffects = (PpDialectEffects)reader.ReadInt32() };
                 int count = ContentFactCache.Count(reader);
-                for (int i = 0; i < count; i++) result.CodeDependencies.Add(reader.ReadString());
-                return result;
+                if (full == result.IsDeclarationProjection) throw new InvalidDataException("Inconsistent shader graph kind.");
+                if (full) result.emitted = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < count; i++)
+                {
+                    string name = reader.ReadString();
+                    result.CodeDependencies.Add(name);
+                    if (full && reader.ReadBoolean()) result.emitted.Add(name);
+                }
+                return full ? result.ForQuery(query) : result;
             }, out ShaderPreprocessorGraph previous)) return previous;
             var trace = new ShaderSourceTrace(includes);
             var graph = AnalyzeCore(source, trace.Resolve, query, keywords, definitions, parsedDocuments, demand);
             if (graph.Issue == null) cache.Store(kind, key, writer =>
             {
-                trace.Write(writer); writer.Write(graph.InputAbsent); writer.Write(graph.IncludesWithoutKeywordPragmas);
+                trace.Write(writer); writer.Write(!full && graph.InputAbsent); writer.Write(graph.IncludesWithoutKeywordPragmas);
                 writer.Write(graph.IsDeclarationProjection); writer.Write(graph.Nodes); writer.Write(graph.ExecutedDialects);
                 writer.Write((int)graph.DialectEffects); writer.Write(graph.CodeDependencies.Count);
-                foreach (string name in graph.CodeDependencies) writer.Write(name);
+                foreach (string name in graph.CodeDependencies)
+                {
+                    writer.Write(name);
+                    if (full) writer.Write(graph.emitted.Contains(name));
+                }
             });
             return graph;
         }
@@ -174,6 +205,7 @@ namespace Noname.AvatarTools.Analysis
                     foreach (var definition in definitions)
                         state.Macros[definition.Key] = definition.Value == null ? PpBinding.Undefined :
                             new PpBinding(new[] { new PpMacro(definition.Key, PpLexer.Lex(definition.Value).ToArray()) });
+                if (demand == null) result.emitted = new HashSet<string>(StringComparer.Ordinal);
                 bool hasInput = false; BigInteger dependencies = BigInteger.Zero;
                 foreach (var dialect in new[] { PpDialect.Standard, PpDialect.UnityCaching })
                 {
@@ -190,13 +222,14 @@ namespace Noname.AvatarTools.Analysis
                         if (token.Kind == PpTokenKind.Identifier || token.Kind == PpTokenKind.Symbol)
                         {
                             result.CodeDependencies.Add(token.Text);
-                            hasInput |= query.MayDeclareToken(token.Text);
+                            if (demand == null) result.emitted.Add(token.Text);
+                            else hasInput |= query.MayDeclareToken(token.Text);
                         }
                     }
                 }
                 for (int i = 0; i < ordered.Count; i++)
                     if ((dependencies & (BigInteger.One << i)) != BigInteger.Zero) result.CodeDependencies.Add(ordered[i]);
-                result.InputAbsent = !hasInput;
+                result.InputAbsent = demand == null ? !query.MatchesTokens(result.emitted) : !hasInput;
                 double millisecondsPerTick = 1000d / System.Diagnostics.Stopwatch.Frequency;
                 result.ExpansionMilliseconds = state.Budget.ExpansionTicks * millisecondsPerTick;
                 result.TextMilliseconds = state.Budget.TextTicks * millisecondsPerTick;

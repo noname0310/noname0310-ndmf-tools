@@ -33,6 +33,17 @@ namespace Noname.AvatarTools.Analysis
         private readonly HashSet<string> identifiers;
         internal readonly bool UniformQuery;
         internal readonly string Signature;
+        private readonly byte lanes = 0xff;
+
+        // Reflection reports logical xyzw masks. Source and preprocessor
+        // proofs can still prove an entire semantic absent. The distinction
+        // matters only for a reflected input with a complete component mask.
+        internal ShaderInputQuery(byte lanes, params Semantic[] semantics) : this(semantics)
+        {
+            if (lanes == 0 || lanes > 15) throw new ArgumentOutOfRangeException(nameof(lanes));
+            this.lanes = lanes;
+            Signature += "|components:" + lanes.ToString(CultureInfo.InvariantCulture);
+        }
         internal ShaderInputQuery(params Semantic[] semantics)
         {
             if (semantics == null || semantics.Length == 0 || semantics.Any(s => string.IsNullOrEmpty(s.Name)))
@@ -71,7 +82,7 @@ namespace Noname.AvatarTools.Analysis
             // Stripped uniform metadata is unknown, not evidence of absence.
             if (inputs == null || UniformQuery && !uniformsVerified) return true;
             foreach (var input in inputs)
-                if (input.ReadMask != 0 && MatchesCompiled(input)) return true;
+                if ((input.ReadMask & lanes) != 0 && MatchesCompiled(input)) return true;
             return false;
         }
 

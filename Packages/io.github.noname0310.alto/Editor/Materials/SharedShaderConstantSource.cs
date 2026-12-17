@@ -22,38 +22,6 @@ namespace Noname.AvatarTools.Materials
         private const string RetainedCacheKind = "runtime shared shader constants retained";
         private sealed class StableNativeLimitation : Exception
         { internal StableNativeLimitation(string reason) : base(reason) { } }
-        // VRChat checks these exact names before its case-sensitive name-token
-        // fallback. A unique generated name cannot retain that exact-name
-        // contract, even when editable source happens to use a built-in name.
-        // https://creators.vrchat.com/avatars/shader-fallback-system/ (2026-11-25)
-        private static readonly HashSet<string> ExactSafetyFallbackNames = new(StringComparer.Ordinal)
-        {
-            "Standard", "Standard (Specular setup)", "Effects/Rim", "Effects/GlowAdditiveSimple",
-            "Legacy Shaders/Bumped Diffuse", "Legacy Shaders/Bumped Specular", "Legacy Shaders/Decal",
-            "Legacy Shaders/Diffuse", "Legacy Shaders/Diffuse Detail", "Legacy Shaders/Diffuse Fast",
-            "Legacy Shaders/Lightmapped/Diffuse", "Legacy Shaders/Lightmapped/Specular", "Legacy Shaders/Lightmapped/VertexLit",
-            "Legacy Shaders/Parallax Diffuse", "Legacy Shaders/Parallax Specular",
-            "Legacy Shaders/Reflective/Bumped Diffuse", "Legacy Shaders/Reflective/Bumped Specular",
-            "Legacy Shaders/Reflective/Bumped Unlit", "Legacy Shaders/Reflective/Bumped VertexLit",
-            "Legacy Shaders/Reflective/Diffuse", "Legacy Shaders/Reflective/Parallax Diffuse",
-            "Legacy Shaders/Reflective/Parallax Specular", "Legacy Shaders/Reflective/Specular", "Legacy Shaders/Reflective/VertexLit",
-            "Legacy Shaders/Self-Illum/Bumped Diffuse", "Legacy Shaders/Self-Illum/Bumped Specular",
-            "Legacy Shaders/Self-Illum/Diffuse", "Legacy Shaders/Self-Illum/Parallax Diffuse",
-            "Legacy Shaders/Self-Illum/Parallax Specular", "Legacy Shaders/Self-Illum/Specular", "Legacy Shaders/Self-Illum/VertexLit",
-            "Legacy Shaders/Specular", "Legacy Shaders/Transparent/Bumped Diffuse", "Legacy Shaders/Transparent/Bumped Specular",
-            "Legacy Shaders/Transparent/Cutout/Bumped Diffuse", "Legacy Shaders/Transparent/Cutout/Bumped Specular",
-            "Legacy Shaders/Transparent/Cutout/Diffuse", "Legacy Shaders/Transparent/Cutout/Soft Edge Unlit",
-            "Legacy Shaders/Transparent/Cutout/Specular", "Legacy Shaders/Transparent/Cutout/VertexLit",
-            "Legacy Shaders/Transparent/Diffuse", "Legacy Shaders/Transparent/Parallax Diffuse",
-            "Legacy Shaders/Transparent/Parallax Specular", "Legacy Shaders/Transparent/Specular", "Legacy Shaders/Transparent/VertexLit",
-            "Legacy Shaders/VertexLit", "MatCap/Vertex/Textured Lit", "Mobile/Bumped Diffuse", "Mobile/Bumped Specular",
-            "Mobile/Bumped Specular (1 Directional Light)", "Mobile/Diffuse", "Mobile/Unlit (Supports Lightmap)",
-            "Mobile/Particles/Additive", "Mobile/Particles/Alpha Blended", "Mobile/Particles/Multiply", "Mobile/Particles/VertexLit Blended",
-            "Particles/~Additive-Multiply", "Particles/Additive", "Particles/Additive (Soft)", "Particles/Alpha Blended",
-            "Particles/Alpha Blended Premultiply", "Particles/Anim Alpha Blended", "Particles/Multiply", "Particles/Multiply (Double)",
-            "Particles/VertexLit Blended", "Sprites/Default", "Sprites/Diffuse", "Toon/Lit", "Toon/Lit (Double)",
-            "Toon/Lit Cutout", "Toon/Lit Cutout (Double)", "Toon/Lit Outline", "UI/Default", "Unlit/FailShader", "VRChat/UI/Default"
-        };
         internal sealed class Statistics
         {
             internal string EntryUseDetail;
@@ -70,7 +38,9 @@ namespace Noname.AvatarTools.Materials
         private sealed class ValidationPlan
         {
             internal int[] PassCounts;
+            internal GraphicsTier[] Tiers = ShaderMeshInputs.Tiers;
             internal string Keywords;
+            internal string OriginalIdentity, GeneratedSource;
             internal readonly List<(int Subshader, int Pass, ShaderData.Pass Original, ShaderType Stage, string[][] Keywords)> Stages = new();
             internal int NativeCompiles;
             internal readonly BoundedAnalysisCache<(int Subshader, int Pass, ShaderType Stage, GraphicsTier Tier, string Keywords),
@@ -98,7 +68,7 @@ namespace Noname.AvatarTools.Materials
             try
             {
                 if (!SupportedTarget(target)) throw new InvalidOperationException("runtime shader generation requires a verified desktop D3D target");
-                if (ExactSafetyFallbackNames.Contains(original.name))
+                if (VrcFallbackPropertyContract.ExactName(original))
                     throw new InvalidOperationException("the shader has an exact-name VRChat Safety Fallback contract");
                 if (string.IsNullOrEmpty(original.name) || original.name.IndexOfAny(new[] { '"', '\\', '\r', '\n' }) >= 0)
                     throw new InvalidOperationException("the shader name has no verified generated-name encoding");
@@ -310,16 +280,29 @@ namespace Noname.AvatarTools.Materials
             PpLexer.Lex(ShaderConstantInputs.WithoutDiagnosticPragmas(ShaderConstantInputs.Normalize(source)))
                 .Where(t => t.Kind != PpTokenKind.Newline).Select(t => t.Text));
 
-        private static string KeywordContract(Shader shader) => string.Join(";", shader.keywordSpace.keywords
-            .OrderBy(k => k.name, StringComparer.Ordinal).Select(k => k.name + ":" + k.type + ":" + k.isOverridable + ":" + k.isDynamic));
+        private static string KeywordContract(Shader shader) => VrcFallbackPropertyContract.KeywordLayout(shader);
 
-        private static ValidationPlan Preflight(Shader original, ShaderPropertyUsage sources, Statistics statistics)
+        private static ValidationPlan Preflight(Shader original, ShaderPropertyUsage sources, Statistics statistics,
+            Shader rows = null, string rowSource = null, BuildTarget target = BuildTarget.NoTarget,
+            AvatarShaderVariants scope = default)
         {
             var before = ShaderUtil.GetShaderData(original);
             if (before.SerializedSubshaderCount > before.SubshaderCount)
                 throw new InvalidOperationException("original subshader layout is incomplete");
             var result = new ValidationPlan { PassCounts = new int[before.SerializedSubshaderCount], Keywords = KeywordContract(original) };
             NativeShaderVariants importedVariants = null;
+            var generated = rows == null ? default : ShaderUtil.GetShaderData(rows);
+            if (rows != null)
+            {
+                if (generated.SerializedSubshaderCount != before.SerializedSubshaderCount ||
+                    generated.SerializedSubshaderCount > generated.SubshaderCount)
+                    throw new InvalidOperationException("row shader subshader mismatch");
+                result.Tiers = DrawTiers(rows, original, sources, target, rowSource);
+                // A nested pragma include can introduce a user declaration
+                // even when the pass itself has only built-in shortcuts.
+                var usage = sources.Get(original);
+                if (usage.UnknownTokens || usage.MayExpandName("include_with_pragmas")) scope = default;
+            }
             // GetPassKeywords indexes snippets owned by the shader, not every
             // imported UsePass slot. Querying an imported slot can log a native
             // "Snippet not found" error. Keep the complete dependency keyword
@@ -328,20 +311,46 @@ namespace Noname.AvatarTools.Materials
             for (int s = 0; s < before.SerializedSubshaderCount; s++)
             {
                 var a = before.GetSerializedSubshader(s); result.PassCounts[s] = a.PassCount;
+                if (rows != null && generated.GetSerializedSubshader(s).PassCount != a.PassCount)
+                    throw new InvalidOperationException("row shader pass mismatch");
                 for (int p = 0; p < a.PassCount; p++)
                 {
                     var first = a.GetPass(p);
+                    ShaderData.Pass current = default;
+                    PassType? type = null;
+                    AvatarShaderVariants excluded = default;
+                    if (rows != null)
+                    {
+                        // Compare Unity's imported pass inventory before any
+                        // variant proof. One render cannot exercise every pass.
+                        current = generated.GetSerializedSubshader(s).GetPass(p);
+                        var tag = new ShaderTagId("LightMode");
+                        var mode = current.FindTagValue(tag);
+                        if (first.Name != current.Name || first.IsGrabPass != current.IsGrabPass ||
+                            !first.FindTagValue(tag).Equals(mode))
+                            throw new InvalidOperationException("generated draw pass identity changed");
+                        type = NativeShaderVariants.LightMode(mode.name);
+                        excluded = scope.ForPass(current.SourceCode, type);
+                    }
                     foreach (var stage in ShaderMeshInputs.Stages)
                     {
                         if (!first.HasShaderStage(stage)) { result.Stages.Add((s, p, first, stage, null)); continue; }
                         // No per-material keyword assumptions: the replacement is
                         // shared by every renderer and every runtime keyword state.
-                        var keywords = sources.SharedConstantPassKeywords(original, s, p, stage);
-                        var variants = ShaderKeywordPlan.Create(first.SourceCode, stage, keywords,
-                            null, false, MaximumVariants, backend: ShaderCompilerPlatform.D3D);
-                        string[][] alternatives = variants.Issue == null ? variants.Variants :
-                            (importedVariants ??= NativeShaderVariants.Read(original, MaximumVariants)).Project(keywords, MaximumVariants);
-                        programs += alternatives.Length * ShaderMeshInputs.Tiers.Length;
+                        string[][] alternatives;
+                        if (rows != null)
+                        {
+                            alternatives = DrawVariants(rows, current, s, p, stage, ref importedVariants, type, excluded);
+                        }
+                        else
+                        {
+                            var keywords = sources.SharedConstantPassKeywords(original, s, p, stage);
+                            var variants = ShaderKeywordPlan.Create(first.SourceCode, stage, keywords,
+                                null, false, MaximumVariants, backend: ShaderCompilerPlatform.D3D);
+                            alternatives = variants.Issue == null ? variants.Variants :
+                                (importedVariants ??= NativeShaderVariants.Read(original, MaximumVariants)).Project(keywords, MaximumVariants);
+                        }
+                        programs += alternatives.Length * result.Tiers.Length;
                         if (statistics != null) statistics.PlannedPrograms = programs;
                         if (programs > MaximumPrograms) throw new InvalidOperationException("shared shader variant validation budget exceeded before native compilation");
                         result.Stages.Add((s, p, first, stage, alternatives));
@@ -352,12 +361,8 @@ namespace Noname.AvatarTools.Materials
             return result;
         }
 
-        private static int Validate(ValidationPlan plan, Shader output, IReadOnlyDictionary<string, float> sourceConstants,
-            IReadOnlyDictionary<string, float> knownConstants, IReadOnlyDictionary<string, float[]> uniformDomains,
-            BuildTarget target, ShaderPropertyUsage sources, Statistics statistics, string selectedConstants,
-            out HashSet<string> unprovedConstants, out string issue)
+        private static ShaderData ValidateLayout(ValidationPlan plan, Shader output)
         {
-            unprovedConstants = new HashSet<string>(StringComparer.Ordinal); issue = null;
             var after = ShaderUtil.GetShaderData(output);
             if (after.SerializedSubshaderCount > after.SubshaderCount || plan.PassCounts.Length != after.SerializedSubshaderCount)
                 throw new InvalidOperationException("generated subshader layout is incomplete or changed");
@@ -365,10 +370,20 @@ namespace Noname.AvatarTools.Materials
                 plan.Keywords + "], generated [" + KeywordContract(output) + "]");
             for (int s = 0; s < plan.PassCounts.Length; s++)
                 if (plan.PassCounts[s] != after.GetSerializedSubshader(s).PassCount) throw new InvalidOperationException("generated pass layout changed");
-            int programs = 0, specialized = 0;
             foreach (var unit in plan.Stages)
                 if ((unit.Keywords != null) != after.GetSerializedSubshader(unit.Subshader).GetPass(unit.Pass).HasShaderStage(unit.Stage))
                     throw new InvalidOperationException("generated shader stages changed");
+            return after;
+        }
+
+        private static int Validate(ValidationPlan plan, Shader output, IReadOnlyDictionary<string, float> sourceConstants,
+            IReadOnlyDictionary<string, float> knownConstants, IReadOnlyDictionary<string, float[]> uniformDomains,
+            BuildTarget target, ShaderPropertyUsage sources, Statistics statistics, string selectedConstants,
+            out HashSet<string> unprovedConstants, out string issue)
+        {
+            unprovedConstants = new HashSet<string>(StringComparer.Ordinal); issue = null;
+            var after = ValidateLayout(plan, output);
+            int programs = 0, specialized = 0;
             // Visit one variant of every stage before expanding a large stage's
             // keyword universe. An unsupported fragment program should reject a
             // candidate before thousands of unchanged vertex programs are proved.
@@ -481,7 +496,12 @@ namespace Noname.AvatarTools.Materials
             try
             {
                 var result = pass.CompileVariant(stage, keywords, ShaderCompilerPlatform.D3D, target, tier, forExternalTool);
-                if (!result.Success) throw new InvalidOperationException("a shader variant failed native compilation");
+                if (!result.Success)
+                {
+                    var detail = result.Messages?.FirstOrDefault(m => m.severity == ShaderCompilerMessageSeverity.Error).message;
+                    throw new InvalidOperationException($"a shader variant failed native compilation ({pass.Name}, {stage}, {tier})" +
+                        (string.IsNullOrEmpty(detail) ? "" : " " + detail));
+                }
                 return result;
             }
             finally { if (statistics != null) statistics.CompileMilliseconds += timer.Elapsed.TotalMilliseconds; }

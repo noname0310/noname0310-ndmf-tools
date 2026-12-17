@@ -52,6 +52,61 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Does.Contain("GrabPass"));
         }
 
+        [TestCase(true, false)] [TestCase(false, false)]
+        [TestCase(true, true)] [TestCase(false, true)]
+        public void ShaderStateInputs_OnlyNamedImportsReachDrawContract(bool native, bool fallback)
+        {
+            string directory = ImportedSourceDirectory();
+            string name = "Hidden/ALTO/StateScopes/" + Guid.NewGuid().ToString("N");
+            try
+            {
+                Shader Asset(string key, string text)
+                {
+                    if (native) return ImportedSourceAsset(directory, key, text);
+                    string path = directory + "/" + key + ".shader";
+                    File.WriteAllText(path, text);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    return AssetDatabase.LoadAssetAtPath<Shader>(path);
+                }
+
+                const string props = " Properties { _Src(\"Source\",Float)=1 _Border(\"Border\",Float)=1 " +
+                    "_Test(\"Test\",Float)=4 _Cull(\"Cull\",Float)=0 } ";
+                Asset("Owner", "Shader \"" + name + "\"{" + props + "SubShader{ Cull [_Cull] " +
+                    ImportedSourcePass(false, "MAIN").Replace("HLSLPROGRAM", "Blend [_Src] Zero\nHLSLPROGRAM") +
+                    ImportedSourcePass(false, "SECOND").Replace("HLSLPROGRAM", "ZTest [_Test]\nHLSLPROGRAM") +
+                    ImportedSourcePass(false, "BORDER").Replace("HLSLPROGRAM", "Blend [_Border] Zero\nHLSLPROGRAM") +
+                    "} Fallback Off }");
+                var shader = Asset("Root", "Shader \"" + name + "/Root\"{" + props + "SubShader{UsePass \"" +
+                    name + "/MAIN\" UsePass \"" + name + "/SECOND\"}" +
+                    (fallback ? "Fallback \"" + name + "\"" : "Fallback Off") + "}");
+                var programs = new ShaderPropertyUsage().GetPrograms(shader);
+                Assert.That(programs.Uncertain, Is.Null);
+                Assert.That(programs.ShaderLabStatesComplete, Is.True, programs.ShaderLabStateIssue);
+                var inputs = programs.ShaderLabStateIdentifiers;
+                Assert.That(inputs, Does.Contain("_Cull"));
+                Assert.That(inputs, Does.Contain("_Src"));
+                Assert.That(inputs, Does.Contain("_Test"));
+                Assert.That(inputs.Contains("_Border"), Is.EqualTo(fallback));
+            }
+            finally { AssetDatabase.DeleteAsset(directory); }
+        }
+
+        [Test]
+        public void ShaderStateInputs_SelectionIsConservativeForMultipleSubshadersOrUnknownImports()
+        {
+            const string source = "Shader \"Test\"{ Properties{ _Prop(\"Label\",Float)=0 } SubShader{Cull [_Face] ZWrite [__Program] ZTest [__Include] " +
+                "Pass{Name \"same\" Stencil{ Ref [_A] }} Pass{Name \"EXTRA\" ZTest [_Extra]} } " +
+                "SubShader{Pass{Name \"SAME\" Blend [_B] Zero}}}";
+            var facts = ShaderPropertyUsage.LabSummary.Get(source);
+            var result = new HashSet<string>(StringComparer.Ordinal);
+            facts.Rasterization.IncludeStateInputs(result, new HashSet<string> { "Same" }, facts.StateIdentifiers);
+            Assert.That(result, Is.SupersetOf(new[] { "_A", "_B", "_Face", "__Program", "__Include" }));
+            Assert.That(result, Does.Not.Contain("_Prop"));
+            Assert.That(result, Does.Not.Contain("_Extra"));
+            facts.Rasterization.IncludeStateInputs(result, new HashSet<string> { "missing" }, facts.StateIdentifiers);
+            Assert.That(result, Does.Contain("_Extra"));
+        }
+
         [TestCase(false, false)] [TestCase(false, true)] [TestCase(true, false)]
         public void ShaderRasterizationState_NativeDependenciesIncludeFallbackAndSelectedImports(bool fallback, bool unsafePass)
         {

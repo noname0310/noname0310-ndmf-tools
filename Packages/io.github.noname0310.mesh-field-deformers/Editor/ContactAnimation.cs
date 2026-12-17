@@ -97,11 +97,46 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
+        // The mesh interpolates the correction between knots. Its animator
+        // only needs one ramp from the setup value to the end of this side.
+        internal sealed class FrameRange
+        {
+            internal readonly Pose Ramp;
+            internal readonly float[] Weights;
+
+            private FrameRange(Signal driver, float end, float[] weights)
+            {
+                Ramp = new Pose { Driver = driver, Value = end, Low = Mathf.Min(driver.Start, end),
+                                  High = Mathf.Max(driver.Start, end), Range = this };
+                Weights = weights;
+            }
+
+            internal static FrameRange Create(Signal driver, List<float> knots)
+            {
+                if (knots.Count <= 2)
+                    return null;
+                float end = knots[knots.Count - 1];
+                double start = driver.Start;
+                var weights = new float[knots.Count];
+                for (int i = 1; i < knots.Count; i++)
+                {
+                    weights[i] = (float)(100 * ((knots[i] - start) / (end - start)));
+                    // Unity requires strictly increasing frame weights. Keep
+                    // independent basis functions if normalization loses a knot.
+                    if (!(weights[i] > weights[i - 1]))
+                        return null;
+                }
+                return new FrameRange(driver, end, weights);
+            }
+        }
+
         internal sealed class Pose
         {
             internal Signal Driver;
             internal float Value, Low, High;
             internal int ForbiddenGates;
+            internal FrameRange Range;
+            internal int FrameIndex;
 
             internal void Apply()
             {
@@ -121,6 +156,7 @@ namespace Noname.AvatarTools.Editor
 
         internal readonly List<Pose> Poses = new List<Pose> { new Pose() };
         internal readonly Dictionary<SMR, int> Groups = new Dictionary<SMR, int>();
+        internal int InitialMask { get; private set; }
         private readonly List<List<Signal>> gates = new List<List<Signal>>();
         private readonly List<Signal> switches = new List<Signal>();
         private readonly int[] conflicts;
@@ -279,6 +315,8 @@ namespace Noname.AvatarTools.Editor
                     throw new InvalidOperationException(
                         "Use separate Contact Deformation components for more than 30 independent garment switches.");
                 Groups[r] = 1 << id;
+                if (controls.All(s => s.Start > .5f))
+                    InitialMask |= 1 << id;
             }
             if (controller != null && (gates.Count > 0 || c.FollowAnimatedShapes))
             {
@@ -325,19 +363,69 @@ namespace Noname.AvatarTools.Editor
                 {
                     if (Mathf.Abs(end - d.Start) < .0001f)
                         continue;
-                    float step = (end - d.Start) / samples;
-                    for (int i = 1; i <= samples; i++)
+                    var knots = SampleKnots(d, end, samples);
+                    var range = FrameRange.Create(d, knots);
+                    for (int i = 1; i < knots.Count; i++)
                     {
-                        float v = i == samples ? end : d.Start + i * step;
-                        float low = step > 0 ? v - step : (i < samples ? v + step : v);
-                        float high = step < 0 ? v - step : (i < samples ? v + step : v);
+                        float v = knots[i];
+                        float next = i + 1 < knots.Count ? knots[i + 1] : v;
+                        float low = Mathf.Min(knots[i - 1], next);
+                        float high = Mathf.Max(knots[i - 1], next);
                         // Preserve the original support of neighboring samples
                         // even when this knot returns to the setup surface.
                         if (!empty.MatchesSetup(d, v))
-                            Poses.Add(new Pose { Driver = d, Value = v, Low = low, High = high });
+                            Poses.Add(new Pose { Driver = d, Value = v, Low = low, High = high,
+                                                 Range = range, FrameIndex = i });
                     }
                 }
             conflicts = AnalyzeSwitches();
+        }
+
+        // Animation keys live in time, but each mesh also has its own piecewise
+        // linear map from channel weight to geometry. Pull all its breakpoints
+        // back into the shared driver's space, including reversed channels.
+        internal static List<float> SampleKnots(Signal driver, float end, int samples)
+        {
+            float start = driver.Start;
+            var values = new List<float>(samples + 1) { start };
+            for (int i = 1; i < samples; i++)
+                values.Add(Mathf.Lerp(start, end, (float)i / samples));
+            values.Add(end);
+            bool clamp = PlayerSettings.legacyClampBlendShapeWeights;
+            foreach (var (renderer, shape, initial, scale) in driver.Outputs)
+            {
+                var mesh = renderer.sharedMesh;
+                int count = mesh.GetBlendShapeFrameCount(shape);
+                if (count == 0 || (!clamp && count == 1) || scale == 0)
+                    continue;
+                // Clamping introduces corners at zero and the final weight,
+                // even for a shape with only one authored frame.
+                if (clamp)
+                    Include(0);
+                for (int f = 0; f < count; f++)
+                {
+                    float weight = mesh.GetBlendShapeFrameWeight(shape, f);
+                    if (!clamp || weight > 0)
+                        Include(weight);
+                }
+
+                void Include(float weight)
+                {
+                    float at = start + (weight - initial) / scale;
+                    if (at > Mathf.Min(start, end) && at < Mathf.Max(start, end))
+                        values.Add(at);
+                }
+            }
+            values.Sort();
+            if (end < start)
+                values.Reverse();
+            int n = 1;
+            for (int j = 1; j < values.Count; j++)
+                if (Mathf.Abs(values[j] - values[n - 1]) >= .0001f &&
+                    (values[j] == end || Mathf.Abs(values[j] - end) >= .0001f))
+                    values[n++] = values[j];
+            values.RemoveRange(n, values.Count - n);
+            return values;
         }
 
         private int[] AnalyzeSwitches()
@@ -508,6 +596,10 @@ namespace Noname.AvatarTools.Editor
         private bool Direct(Pose pose, SMR renderer, string shape, List<Signal> controls)
         {
             var d = pose.Driver;
+            // A raw additive or unnormalized input can exceed the sampled
+            // range and extrapolate the final segment. Retain the clamped ramp.
+            if (pose.Range != null && d.Curves.Keys.Any(nonConvex.Contains))
+                return false;
             bool linear = d != null && d.Start == 0 && d.Min == 0 && pose.Value == 100 && pose.Low == 0 &&
                           pose.High == 100 && (d.Outputs.Any(o => o.renderer == renderer && o.start == 0 && o.scale == 1) ||
                           placement != null && placement.CanRetarget(d.Curves.Keys));

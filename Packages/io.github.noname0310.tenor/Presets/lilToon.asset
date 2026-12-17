@@ -1,0 +1,227 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e1908d5a8ebe448386340021084fd7ce, type: 3}
+  m_Name: lilToon
+  m_EditorClassIdentifier:
+  RequiredProperties:
+  - _MainTex
+  - _lilToonVersion
+  Rules:
+  - Match: 0
+    Pattern: _MainTex
+    Action: 1
+  - Match: 0
+    Pattern: _BaseMap
+    Action: 1
+  - Match: 0
+    Pattern: _BaseColorMap
+    Action: 1
+  - Match: 0
+    Pattern: _Main2ndTex
+    Action: 1
+  - Match: 0
+    Pattern: _Main3rdTex
+    Action: 1
+  - Match: 0
+    Pattern: _ShadowColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _Shadow2ndColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _Shadow3rdColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _ReflectionColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _BacklightColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _MatCapTex
+    Action: 1
+  - Match: 0
+    Pattern: _MatCap2ndTex
+    Action: 1
+  - Match: 0
+    Pattern: _RimColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _GlitterColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _EmissionMap
+    Action: 1
+  - Match: 0
+    Pattern: _Emission2ndMap
+    Action: 1
+  - Match: 0
+    Pattern: _OutlineTex
+    Action: 1
+  - Match: 0
+    Pattern: _BumpMap
+    Action: 2
+    NormalScale: _BumpScale
+  - Match: 0
+    Pattern: _Bump2ndMap
+    Action: 2
+  - Match: 0
+    Pattern: _MatCapBumpMap
+    Action: 2
+  - Match: 0
+    Pattern: _MatCap2ndBumpMap
+    Action: 2
+  - Match: 0
+    Pattern: _AnisotropyTangentMap
+    Action: 2
+  - Match: 0
+    Pattern: _MainColorAdjustMask
+    Action: 3
+  - Match: 0
+    Pattern: _Main2ndBlendMask
+    Action: 3
+  - Match: 0
+    Pattern: _Main3rdBlendMask
+    Action: 3
+  - Match: 0
+    Pattern: _AlphaMask
+    Action: 3
+  - Match: 0
+    Pattern: _Bump2ndScaleMask
+    Action: 3
+  - Match: 0
+    Pattern: _AnisotropyScaleMask
+    Action: 3
+  - Match: 0
+    Pattern: _ShadowStrengthMask
+    Action: 3
+  - Match: 0
+    Pattern: _ShadowBorderMask
+    Action: 3
+  - Match: 0
+    Pattern: _ShadowBlurMask
+    Action: 3
+  - Match: 0
+    Pattern: _RimShadeMask
+    Action: 4
+  - Match: 0
+    Pattern: _SmoothnessTex
+    Action: 3
+  - Match: 0
+    Pattern: _MetallicGlossMap
+    Action: 3
+  - Match: 0
+    Pattern: _MatCapBlendMask
+    Action: 4
+  - Match: 0
+    Pattern: _MatCap2ndBlendMask
+    Action: 4
+  - Match: 0
+    Pattern: _EmissionBlendMask
+    Action: 4
+  - Match: 0
+    Pattern: _Emission2ndBlendMask
+    Action: 4
+  - Match: 0
+    Pattern: _MainGradationTex
+    Action: 0
+  - Match: 0
+    Pattern: _EmissionGradTex
+    Action: 0
+  - Match: 0
+    Pattern: _Emission2ndGradTex
+    Action: 0
+  - Match: 0
+    Pattern: _GlitterShapeTex
+    Action: 0
+  - Match: 0
+    Pattern: _AudioLinkLocalMap
+    Action: 0
+  - Match: 0
+    Pattern: _OutlineVectorTex
+    Action: 0
+  - Match: 0
+    Pattern: _OutlineWidthMask
+    Action: 0
+  - Match: 0
+    Pattern: _Ramp
+    Action: 0
+  - Match: 0
+    Pattern: _DitherTex
+    Action: 0
+  - Match: 0
+    Pattern: _ParallaxMap
+    Action: 0
+  UV0Groups:
+  - Slots:
+    - _MainTex
+    - _BumpMap
+    - _AlphaMask
+    - _MainColorAdjustMask
+    - _Main2ndBlendMask
+    - _Main3rdBlendMask
+    - _MatCapBlendMask
+    - _MatCap2ndBlendMask
+    - _EmissionBlendMask
+    - _Emission2ndBlendMask
+    - _SmoothnessTex
+    - _MetallicGlossMap
+    - _ReflectionColorTex
+    - _RimColorTex
+    - _BacklightColorTex
+    - _MatCapBumpMap
+    - _MatCap2ndBumpMap
+    - _Bump2ndScaleMask
+    - _AnisotropyTangentMap
+    - _AnisotropyScaleMask
+    - _RimShadeMask
+    - _ShadowColorTex
+    - _Shadow2ndColorTex
+    - _Shadow3rdColorTex
+    SharedTiling: _MainTex
+    RequireZero:
+    - _UseParallax
+  - Slots:
+    - _ShadowStrengthMask
+    SharedTiling: _MainTex
+    RequireZero:
+    - _UseParallax
+    - _ShadowStrengthMaskLOD
+  - Slots:
+    - _ShadowBlurMask
+    SharedTiling: _MainTex
+    RequireZero:
+    - _UseParallax
+    - _ShadowBlurMaskLOD
+  - Slots:
+    - _ShadowBorderMask
+    SharedTiling: _MainTex
+    RequireZero:
+    - _UseParallax
+    - _ShadowBorderMaskLOD
+  - Slots:
+    - _Bump2ndMap
+    SharedTiling: ""
+    RequireZero:
+    - _Bump2ndMap_UVMode
+  - Slots:
+    - _EmissionMap
+    SharedTiling: ""
+    RequireZero:
+    - _EmissionMap_UVMode
+    - _EmissionParallaxDepth
+  - Slots:
+    - _Emission2ndMap
+    SharedTiling: ""
+    RequireZero:
+    - _Emission2ndMap_UVMode
+    - _Emission2ndParallaxDepth

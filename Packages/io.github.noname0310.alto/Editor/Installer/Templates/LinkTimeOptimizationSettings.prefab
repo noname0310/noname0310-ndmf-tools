@@ -173,6 +173,8 @@ MonoBehaviour:
   AllowShaderIndexChanges: 1
   AllowAnimatedMaterialDefaultChanges: 1
   AllowMaterialSlotReordering: 1
+  AllowRepeatedPassReordering: 0
+  AllowExternalRenderQueueChanges: 0
 --- !u!1 &2097906271171728990
 GameObject:
   m_ObjectHideFlags: 0
@@ -377,6 +379,8 @@ MonoBehaviour:
   AllowShaderIndexChanges: 0
   AllowAnimatedMaterialDefaultChanges: 0
   AllowMaterialSlotReordering: 0
+  AllowRepeatedPassReordering: 0
+  AllowExternalRenderQueueChanges: 0
 --- !u!114 &7828077819503909541
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -510,6 +514,7 @@ MonoBehaviour:
   RemoveIneffectiveBlendShapes: 1
   FreezeConstantAnimatedBlendShapes: 1
   MergeProportionalBlendShapes: 1
+  OptimizeCumulativeBlendShapes: 1
   IgnoreUnreachableStates: 1
   ExcludedAnimations: []
 --- !u!114 &7083871862879581735
@@ -530,6 +535,9 @@ MonoBehaviour:
   RemoveUnusedSavedProperties: 1
   RemoveUnusedMaterialResources: 1
   ShareEquivalentMaterials: 1
+  OptimizeTextureStorage: 1
+  MergeCompatibleMaterials: 0
+  MergeStrategy: 0
   PreserveMaterials: []
 --- !u!114 &8710185334513273255
 MonoBehaviour:

@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using Noname.AvatarTools.Analysis;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEditor.Rendering;
+using UnityEngine.Rendering;
 
 namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
@@ -17,6 +19,41 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             ContentFactCache.Enabled = true;
             if (Directory.Exists(directory)) { foreach (string file in Directory.GetFiles(directory)) File.Delete(file); Directory.Delete(directory); }
+        }
+
+        [Test] public void DeclarationAccessPreservesWritesAndMacroExclusionsAcrossDraws()
+        {
+            var cache = new ContentFactCache(directory, "v1", AnalysisCacheContracts.Revision);
+            string text = new string(' ', 32769) + "\n#define _Alias x\nfloat _Value; float _Other;\n" +
+                "float f() { _Other = 2; return _Value; }";
+            var first = ShaderSourceConstants.AnalyzeDeclarations(text, new[] { "_Value", "_Other" }, cache);
+            Assert.That(first.Defined, Does.Contain("_Alias"));
+            Assert.That(first.ReadOnly, Is.EquivalentTo(new[] { "_Value" }));
+            var again = ShaderSourceConstants.AnalyzeDeclarations(text, new[] { "_Other", "_Value" }, cache);
+            Assert.That(again.Defined, Is.EquivalentTo(first.Defined));
+            Assert.That(again.ReadOnly, Is.EquivalentTo(first.ReadOnly));
+            var changed = ShaderSourceConstants.AnalyzeDeclarations(text.Replace("_Other =", "_Value ="),
+                new[] { "_Other", "_Value" }, cache);
+            Assert.That(changed.ReadOnly, Is.EquivalentTo(new[] { "_Other" }));
+            Assert.That(ShaderSourceConstants.AnalyzeDeclarations(text, new[] { "_Other" }, cache).ReadOnly, Is.Empty);
+            var counts = cache.Snapshot()[AnalysisCacheContracts.ShaderDeclarationAccess];
+            Assert.That(counts.Hits, Is.EqualTo(1));
+            Assert.That(counts.Misses, Is.EqualTo(3));
+            Assert.Throws<InvalidOperationException>(() => ShaderSourceConstants.AnalyzeDeclarations(
+                text + "\n#define half int\n", new[] { "_Value" }, cache));
+        }
+
+        [Test] public void MaterialDrawInputReuseRequiresAllNamesAndExactFloatValues()
+        {
+            var a = new Dictionary<string, float>(StringComparer.Ordinal) { ["_A"] = 0, ["_B"] = .5f };
+            var b = new Dictionary<string, float>(StringComparer.Ordinal) { ["_B"] = .5f, ["_A"] = 0 };
+            Assert.That(Materials.MaterialDrawAssets.SameInputs(a, b), Is.True);
+            b["_A"] = BitConverter.Int32BitsToSingle(int.MinValue);
+            Assert.That(Materials.MaterialDrawAssets.SameInputs(a, b), Is.False);
+            b.Remove("_A");
+            Assert.That(Materials.MaterialDrawAssets.SameInputs(a, b), Is.False);
+            b["_a"] = 0;
+            Assert.That(Materials.MaterialDrawAssets.SameInputs(a, b), Is.False);
         }
 
         [Test] public void FactCacheUsesExactContentsAndUnambiguousKeys()
@@ -66,9 +103,53 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 "native shader preprocessing", "native shader program", "native shader input evidence", "shader input slices",
                 "native shader build inputs", "complete shader input coverage", "completed shader unit coverage",
                 "shader source rewrite dependencies", "source shader constants", "runtime shared shader constants",
-                "runtime shared shader constants retained" })
+                "runtime shared shader constants retained", AnalysisCacheContracts.MaterialRowValidation,
+                AnalysisCacheContracts.NativeVariantSources, AnalysisCacheContracts.MaterialBindingLayout,
+                AnalysisCacheContracts.ShaderDeclarationAccess })
                 Assert.That(AnalysisCacheContracts.Revision(kind), Is.Not.Null.And.Not.Empty, kind);
             Assert.That(AnalysisCacheContracts.Revision("unknown producer"), Is.Null);
+        }
+
+        [Test] public void NativeVariantSourcesRequireCompletePagesAndTheExactCompilerInputs()
+        {
+            var cache = new ContentFactCache(directory, "test", AnalysisCacheContracts.Revision);
+            var keywords = Enumerable.Range(0, 11).Select(i => new[] { "FOG", "MODE_" + i }).ToArray();
+            var tiers = new[] { GraphicsTier.Tier1, GraphicsTier.Tier2 };
+            ShaderVariantSources Open(string id = "import", int subshader = 0, int pass = 1,
+                ShaderType stage = ShaderType.Vertex, BuildTarget target = BuildTarget.StandaloneWindows64) =>
+                new(cache, id, subshader, pass, stage, target, keywords, tiers);
+            string Text(int n) => "#line 5 \"texture.hlsl\"\n // α " + n;
+            using (var partial = Open())
+            {
+                Assert.That(partial.Read(0, 1), Is.Null);
+                partial.Record(0, 1, "partial");
+            }
+            using (var first = Open())
+            for (int n = 0; n < 22; n++)
+            {
+                Assert.That(first.Read(n / 2, n % 2), Is.Null);
+                first.Record(n / 2, n % 2, Text(n));
+            }
+            using (var again = Open())
+            {
+                Assert.That(again.Read(0, 0), Is.Null, "The early rejection probe stays live.");
+                for (int n = 1; n < 22; n++)
+                    Assert.That(again.Read(n / 2, n % 2), Is.EqualTo(Text(n)));
+            }
+            foreach (var other in new[] { Open(null), Open("changed"), Open(pass: 0), Open(subshader: 1),
+                Open(stage: ShaderType.Fragment), Open(target: BuildTarget.StandaloneWindows) })
+                using (other) Assert.That(other.Read(0, 1), Is.Null);
+            keywords[2] = new[] { "OTHER" };
+            using (var changed = Open())
+            {
+                Assert.That(changed.Read(0, 1), Is.Null);
+                Assert.That(changed.Read(10, 1), Is.EqualTo(Text(21)), "Only the affected page is invalidated.");
+            }
+            tiers[1] = GraphicsTier.Tier3;
+            using (var changed = Open()) Assert.That(changed.Read(10, 1), Is.Null);
+            tiers[1] = GraphicsTier.Tier2;
+            foreach (var file in Directory.GetFiles(directory)) File.WriteAllBytes(file, new byte[] { 1, 2 });
+            using (var damaged = Open()) Assert.That(damaged.Read(10, 1), Is.Null);
         }
 
         [Test] public void ShaderCachesShareByteBudgetAndRetainRecentlyUsedFacts()
@@ -137,6 +218,30 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             first.Declarations.Clear();
             var second = ShaderConstantInputs.PrepareCached(new string(source.ToCharArray())); values["_Gate"] = 1;
             Assert.That(second.Apply(values, out _), Is.EqualTo(original.Apply(values, out _)));
+        }
+
+        [Test] public void FullShaderInterpretationSeparatesEmittedNamesFromControlInputs()
+        {
+            string id = "/" + Guid.NewGuid().ToString("N") + "/shared.hlsl";
+            string[] keys = { "OPTION" };
+            var source = new ShaderPreprocessorGraph.Source(id,
+                "#if OPTION\nfloat _Visible;\n#else\nuint id : SV_VertexID;\n#endif\n");
+            ShaderPreprocessorGraph Read(ShaderInputQuery query) => ShaderPreprocessorGraph.AnalyzeCached(source,
+                (_, _) => Array.Empty<ShaderPreprocessorGraph.Source>(), query, keys, null, null, null);
+            var absent = ShaderInputQuery.Uniforms(new[] { "OPTION", "_Missing" });
+            var present = ShaderInputQuery.Uniforms(new[] { "_Visible" });
+            var first = Read(absent);
+            Assert.IsNull(first.Issue);
+            Assert.IsTrue(first.DependsOn("OPTION"));
+            Assert.IsTrue(first.InputAbsent);
+            Assert.IsFalse(first.ForQuery(present).InputAbsent);
+            Assert.IsFalse(Read(ShaderInputQuery.VertexId).InputAbsent);
+            Assert.IsFalse(Read(present).InputAbsent);
+            Assert.IsTrue(Read(absent).InputAbsent);
+            Assert.IsTrue(first.InputAbsent);
+            var projection = ShaderPreprocessorGraph.AnalyzeDeclarations(source, (_, _) =>
+                Array.Empty<ShaderPreprocessorGraph.Source>(), present, keys);
+            Assert.Throws<InvalidOperationException>(() => projection.ForQuery(absent));
         }
 
         [Test] public void CachedPreprocessingRevalidatesIncludeContentsAndResolution()

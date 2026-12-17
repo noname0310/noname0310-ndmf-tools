@@ -115,6 +115,13 @@ namespace Noname.AvatarTools.Editor
             return copy;
         }
 
+        internal ContactSurface WithDirections(Vector3[] directions)
+        {
+            var copy = (ContactSurface)MemberwiseClone();
+            copy.Direction = directions;
+            return copy;
+        }
+
         // An active layer already spent some of its travel on its own fit.
         // Solve |fit + normal * u| <= limit for the remaining inward motion.
         // A fit within the separate pull budget can always stay where it is.
@@ -128,7 +135,8 @@ namespace Noname.AvatarTools.Editor
             return Mathf.Min(0, -normal - Mathf.Sqrt(Mathf.Max(0, radius2 - fit.sqrMagnitude + normal * normal)));
         }
         internal readonly SkinnedMeshRenderer Original;
-        internal readonly Vector3[] Direction, Axis;
+        internal Vector3[] Direction { get; private set; }
+        internal readonly Vector3[] Axis;
         internal readonly float[] Softness, Pull, Pressure, Recovery, Edge, Pin;
         internal readonly float[] TrimSupport;
         internal readonly GarmentTrim.Link[] TrimLinks;

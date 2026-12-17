@@ -66,6 +66,92 @@ namespace Noname.AvatarTools.Tests
             Assert.IsNotNull(SurfaceOrientation.Limit(new SurfaceGraph(body, false), d));
         }
 
+        private SkinnedMeshRenderer ConvergingFan()
+        {
+            const int count = 40;
+            var positions = new Vector3[count + 1];
+            var normals = new Vector3[count + 1];
+            normals[0] = Vector3.forward;
+            var faces = new int[count * 3];
+            for (int i = 0; i < count; i++)
+            {
+                float angle = i * 2 * Mathf.PI / count;
+                var radial = new Vector3(Mathf.Cos(angle), Mathf.Sin(angle), 0);
+                positions[i + 1] = radial * .0006f;
+                normals[i + 1] = (Vector3.forward + radial * .15f).normalized;
+                faces[i * 3 + 1] = i + 1;
+                faces[i * 3 + 2] = (i + 1) % count + 1;
+            }
+            var body = Renderer("Fan", positions, normals);
+            body.sharedMesh.triangles = faces;
+            return body;
+        }
+
+        [Test]
+        public void ConvergingNormalsKeepCommonTravelWithoutInvertingTheFan()
+        {
+            var body = ConvergingFan();
+            var positions = body.sharedMesh.vertices;
+            var graph = new SurfaceGraph(body);
+            var c = Contact(body, Clothing(-.0045f));
+            c.PreventFoldovers = true;
+            var batch = Solve(c);
+            var moved = Bake(body);
+            var delta = new Vector3[moved.Length];
+            for (int i = 0; i < moved.Length; i++)
+            {
+                delta[i] = moved[i] - positions[i];
+                Assert.Less(delta[i].z, -.00449f);
+                Assert.Less((delta[i] - delta[0]).magnitude, .0001f);
+            }
+            Assert.Less(batch.MaxResidual, .00001f);
+            Assert.IsNull(SurfaceOrientation.Limit(graph, delta));
+        }
+
+        [Test]
+        public void OnlyVisiblePressureChangesTheBasisAndRetainsTheProjectedContacts()
+        {
+            var body = ConvergingFan();
+            var shallow = Clothing(-.0001f);
+            var deep = Clothing(-.0045f);
+            var c = Contact(body, shallow, deep);
+            var rig = new ContactRig(root.transform, c);
+            ContactSurface Surface(SkinnedMeshRenderer r) =>
+                new ContactSurface(new SurfaceGraph(r), r, rig, c, r == body, null);
+            var s = Surface(body);
+            var original = s.Direction.ToArray();
+            var surfaces = new[] { s };
+            var fits = new[] { new GarmentFit(Surface(shallow), surfaces, c, 0),
+                               new GarmentFit(Surface(deep), surfaces, c, 1) };
+            var contacts = fits.Select(fit => SurfaceContact.Find(s, fit, c, false)).ToArray();
+            var inputs = new ContactSolveInputs(c, surfaces, fits, new[] { c, c }, new[] { contacts });
+            var folds = new ContactFoldDirections(inputs);
+            Assert.AreSame(inputs, folds.ForMask(0));
+            var active = folds.ForMask(1);
+            Assert.AreNotSame(s, active.Bodies[0]);
+            Assert.AreSame(active, folds.ForMask(1));
+            for (int i = 0; i < fits.Length; i++)
+            {
+                var reference = SurfaceContact.Find(active.Bodies[0], fits[i], c, false).Planes;
+                var actual = active.Projected[0][i].Planes;
+                Assert.IsNotEmpty(reference);
+                Assert.AreEqual(reference.Length, actual.Length);
+                for (int k = 0; k < reference.Length; k++)
+                {
+                    Assert.AreEqual(reference[k].Limit, actual[k].Limit);
+                    Assert.AreEqual(reference[k].Lift, actual[k].Lift);
+                    Assert.Less((reference[k].Coeff - actual[k].Coeff).sqrMagnitude, 1e-12f);
+                }
+            }
+            Assert.AreSame(inputs, folds.ForMask(0));
+            CollectionAssert.AreEqual(original, s.Direction);
+            s.Pin[0] = 1;
+            Assert.AreSame(inputs, new ContactFoldDirections(inputs).ForMask(1));
+            s.Pin[0] = 0;
+            c.PreventFoldovers = false;
+            Assert.AreSame(inputs, new ContactFoldDirections(inputs).ForMask(1));
+        }
+
         [Test]
         public void RepairProjectionKeepsMotionThatDoesNotReduceOrientedArea()
         {

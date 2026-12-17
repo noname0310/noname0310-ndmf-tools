@@ -36,6 +36,89 @@ namespace Noname.AvatarTools.Tests
             return batch;
         }
 
+        [TestCase(40f)]
+        [TestCase(25f, 100f)]
+        [TestCase(10f, 40f, 80f)]
+        [TestCase(25f, 100f, 150f)]
+        [TestCase(-25f)]
+        [TestCase(-60f, -25f)]
+        [TestCase(-25f, 80f)]
+        [TestCase(-40f, 0f, 100f)]
+        public void ShapePoseMatchesBakeMeshInsideAndOutsideAuthoredFrames(params float[] frames)
+        {
+            var body = Clothing(0);
+            var mesh = body.sharedMesh;
+            mesh.tangents = Enumerable.Repeat(new Vector4(1, 0, 0, -1), 3).ToArray();
+            for (int i = 0; i < frames.Length; i++)
+            {
+                // Independent axes expose any contribution from an adjacent frame.
+                var delta = new Vector3[3];
+                delta[0][i] = .1f;
+                mesh.AddBlendShapeFrame("Pulse", frames[i], delta, delta, delta);
+            }
+
+            var baked = new Mesh();
+            ownedMeshes.Add(baked);
+            foreach (float weight in new[] { -75f, -40f, -10f, 0f, 12f, 25f, 40f, 75f, 80f, 100f, 130f, 180f })
+            {
+                body.SetBlendShapeWeight(0, weight);
+                body.BakeMesh(baked, true);
+                var p = mesh.vertices;
+                var n = mesh.normals;
+                var t = mesh.tangents;
+                SkinnedSurface.ApplyShapePose(mesh, new[] { weight }, ref p, ref n, ref t);
+                AssertVector(baked.vertices[0], p[0]);
+                AssertVector(baked.normals[0], n[0]);
+                AssertVector(baked.tangents[0], t[0]);
+                Assert.AreEqual(baked.tangents[0].w, t[0].w);
+            }
+        }
+
+        [Test]
+        public void ReversedShapeIncludesClampBoundariesOnlyWhenTheyBendTheCurve()
+        {
+            var shell = Clothing(0);
+            shell.sharedMesh.AddBlendShapeFrame("Fit", 40, new Vector3[3], null, null);
+            var signal = new ContactAnimation.Signal { Start = 0 };
+            signal.Outputs.Add((shell, 0, 80, -2));
+            var knots = ContactAnimation.SampleKnots(signal, 50, 1);
+            CollectionAssert.AreEqual(PlayerSettings.legacyClampBlendShapeWeights
+                ? new float[] { 0, 20, 40, 50 } : new float[] { 0, 50 }, knots);
+        }
+
+        [Test]
+        public void ContactCorrectionFollowsTheLastFrameThroughTheEndOfTheClip()
+        {
+            var body = Clothing(0);
+            body.name = "Inner";
+            var shell = Clothing(.0005f);
+            shell.name = "Outer";
+            shell.sharedMesh.AddBlendShapeFrame("Fit", 40, Enumerable.Repeat(.002f * Vector3.back, 3).ToArray(), null, null);
+            var (services, _, clip) = VirtualFX();
+            clip.SetFloatCurve("Outer", typeof(SMR), "blendShape.Fit", AnimationCurve.Linear(0, 0, 1, 100));
+            var batch = Solve(Contact(body, shell), services);
+            Assert.AreEqual(1, batch.Shapes);
+            Assert.AreEqual(PlayerSettings.legacyClampBlendShapeWeights ? 2 : 1, batch.ShapeFrames);
+            foreach (float w in new[] { 20f, 40f, 70f, 100f })
+            {
+                shell.SetBlendShapeWeight(0, w);
+                body.SetBlendShapeWeight(0, w);
+                Assert.That(Bake(shell)[0].z - Bake(body)[0].z, Is.EqualTo(.0005f).Within(.00001f), $"At {w}");
+            }
+        }
+
+        [Test]
+        public void ExtrapolatedPoseDoesNotFalselyCollapseAContactFace()
+        {
+            var body = Renderer("Surface", new[] { Vector3.zero, Vector3.right, Vector3.up });
+            var mesh = body.sharedMesh;
+            mesh.AddBlendShapeFrame("Pulse", 25, new[] { Vector3.zero, Vector3.zero, Vector3.up }, null, null);
+            mesh.AddBlendShapeFrame("Pulse", 100, new[] { Vector3.zero, Vector3.zero, Vector3.down * .5f }, null, null);
+            body.SetBlendShapeWeight(0, 130);
+            Assert.Greater(Bake(body)[2].y, .2f);
+            Assert.IsTrue(new SurfaceGraph(body, true).HasSurface);
+        }
+
         [Test]
         public void FaceInteriorContactMovesAnEnclosingFaceWithoutAnyVertexHit()
         {

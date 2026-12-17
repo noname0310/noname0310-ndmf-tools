@@ -468,6 +468,26 @@ namespace Noname.AvatarTools.Installer
             {
                 draft.CommonAllowCoordinateSpaceChanges = coordinates; draft.CommonAllowTransparentSortingChanges = transparency;
                 draft.CommonAllowAnimatedMaterialDefaultChanges = materialDefaults;
+                EditorGUILayout.Space(6);
+                draft.CommonAllowMaterialSlotReordering = EditorGUILayout.ToggleLeft(new GUIContent("Reorder materials for fewer draw calls",
+                    "Combine nonadjacent slots. Overlapping surfaces and effects that depend on draw order can change."), draft.CommonAllowMaterialSlotReordering);
+                if (draft.CommonAllowMaterialSlotReordering && draft.MergeCompatibleMaterials)
+                {
+                    using (new EditorGUI.IndentLevelScope())
+                        draft.CommonAllowRepeatedPassReordering = EditorGUILayout.ToggleLeft(new GUIContent("Group repeated passes, including outlines",
+                            "Allow repeated passes in one shader to run across merged slots. Check outlines, stencil and shadows on overlapping surfaces."), draft.CommonAllowRepeatedPassReordering);
+                    if (draft.CommonAllowRepeatedPassReordering)
+                        Text("On PC, all surfaces can draw before their outlines. Check overlapping edges and shadows.");
+                }
+                if (draft.MergeCompatibleMaterials)
+                {
+                    draft.CommonAllowExternalRenderQueueChanges = EditorGUILayout.ToggleLeft(
+                        new GUIContent("Combine nearby render queues on PC",
+                            "Keep the avatar's draw order. World surfaces and other avatars may appear in a different order at intersections."),
+                        draft.CommonAllowExternalRenderQueueChanges);
+                    if (draft.CommonAllowExternalRenderQueueChanges)
+                        Text("Check intersections with world geometry and other avatars. Only isolated queues up to two positions apart can combine.");
+                }
             }
         }
 
@@ -512,6 +532,94 @@ namespace Noname.AvatarTools.Installer
         private static List<string> BlendShapeNames(SkinnedMeshRenderer renderer) => renderer == null || renderer.sharedMesh == null ? new List<string>() :
             Enumerable.Range(0, renderer.sharedMesh.blendShapeCount).Select(renderer.sharedMesh.GetBlendShapeName).ToList();
 
+        private void DrawMaterialExtensions()
+        {
+            foreach (var item in MaterialInstallerExtension.Available)
+            {
+                if (!MaterialInstallerExtension.Eligible(draft, item)) continue;
+                string platforms = item.Platforms == OptimizationPlatforms.All ? CommonPlatforms : item.Platforms.ToString();
+                Frame("Common", item.Label, platforms, true, () =>
+                {
+                    var existing = item.Existing(draft);
+                    if (existing != null)
+                    {
+                        Text(item.Label + " is already installed. Its settings will stay unchanged.");
+                        if (GUILayout.Button("Select Existing " + item.Label)) Selection.activeGameObject = existing.gameObject;
+                        return;
+                    }
+                    bool before = draft.AdditionalMaterials.Contains(item.Key);
+                    bool enabled = EditorGUILayout.ToggleLeft("Install " + item.Label, before);
+                    if (before != enabled)
+                    {
+                        if (enabled) draft.AdditionalMaterials.Add(item.Key);
+                        else draft.AdditionalMaterials.Remove(item.Key);
+                    }
+                    Text(item.Explanation);
+                });
+            }
+        }
+
+        private string AtlasSummary()
+        {
+            var owner = MaterialInstallerExtension.SelectedLayout(draft);
+            string size = draft.AtlasSize + " x " + draft.AtlasSize;
+            if (owner == null) return size + " atlas pages";
+            int pages = Math.Max(1, draft.MaximumAtlasPages);
+            return size + " per page, up to " + pages + (pages == 1 ? " page" : " pages") + " with " + owner.Label;
+        }
+
+        private void DrawAtlasLayout()
+        {
+            if (!MaterialInstallerExtension.RequestsLayout(draft)) return;
+            var owner = MaterialInstallerExtension.SelectedLayout(draft);
+            if (owner != null)
+            {
+                EditorGUILayout.LabelField(owner.Label, EditorStyles.boldLabel);
+                draft.MaximumAtlasPages = Math.Max(1, EditorGUILayout.DelayedIntField(
+                    new GUIContent("Maximum Atlas Pages", "Allow additional pages to retain detail. Each extra page needs a material slot."),
+                    draft.MaximumAtlasPages));
+                Text("ALTO sets the material, page size and compression. " + owner.Label +
+                    " packs the final UVs and stores this limit on its mobile profile.");
+                return;
+            }
+            if (draft.Avatar == null) return;
+            // Never rewrite independent settings on an existing avatar. Show
+            // each matching profile, including separately filtered targets.
+            foreach (var item in MaterialInstallerExtension.Available)
+            {
+                if (item.ReadAtlasPages == null) continue;
+                foreach (var candidate in draft.Avatar.GetComponentsInChildren(item.ComponentType, true))
+                {
+                    if (candidate is not ALTOOptimizationComponent setting ||
+                        (setting.ScopeRoot != null ? setting.ScopeRoot : setting.transform) != draft.Avatar.transform) continue;
+                    var pages = item.ReadAtlasPages(setting);
+                    if (!pages.HasValue) continue;
+                    bool android, ios;
+                    try
+                    {
+                        android = OptimizationSettingsPreview.Includes(setting, BuildTarget.Android, out _);
+                        ios = OptimizationSettingsPreview.Includes(setting, BuildTarget.iOS, out _);
+                    }
+                    catch (InvalidOperationException e)
+                    {
+                        EditorGUILayout.HelpBox(e.Message, MessageType.Warning);
+                        continue;
+                    }
+                    if (!android && !ios) continue;
+                    string platforms = android && ios ? MobilePlatforms : android ? "Android" : "iOS";
+                    EditorGUILayout.LabelField(item.Label + "  [" + platforms + "]", EditorStyles.boldLabel);
+                    using (new EditorGUI.DisabledScope(true))
+                        EditorGUILayout.IntField("Maximum Atlas Pages", pages.Value);
+                    if (GUILayout.Button("Select Existing Profile", EditorStyles.miniButton))
+                    {
+                        Selection.activeGameObject = setting.gameObject;
+                        EditorGUIUtility.PingObject(setting);
+                        GUIUtility.ExitGUI();
+                    }
+                }
+            }
+        }
+
         private void DrawMaterials()
         {
             Frame("Common", "Simplify material and shader work", CommonPlatforms, draft.IncludeCommon, () =>
@@ -520,9 +628,24 @@ namespace Noname.AvatarTools.Installer
                     "Keep one shader shared by its materials and fold only values that every use proves constant. Animated inputs stay editable; unsupported shaders are retained."), draft.BakeConstantShaderInputs);
                 draft.RemoveUnusedMaterialResources = EditorGUILayout.Toggle(new GUIContent("Remove unused texture references",
                     "Keep textures only when a shader, animation or Safety Fallback can use them. Uncertain uses are preserved."), draft.RemoveUnusedMaterialResources);
+                draft.OptimizeTextureStorage = EditorGUILayout.Toggle(new GUIContent("Reduce texture memory",
+                    "Share identical textures and store supported masks in fewer channels without resampling or changing UVs."), draft.OptimizeTextureStorage);
+                draft.MergeCompatibleMaterials = EditorGUILayout.Toggle(new GUIContent("Combine compatible draws on PC",
+                    "Use a generated shader to draw compatible material slots together. Requires compatible render state. Compatible safety images are preserved unless a selected extension replaces them. Initial shader compilation can take longer."), draft.MergeCompatibleMaterials);
+                if (draft.MergeCompatibleMaterials)
+                {
+                    using (new EditorGUI.IndentLevelScope())
+                    {
+                        draft.MergeStrategy = (MaterialMergeStrategy)EditorGUILayout.EnumPopup("Merge strategy", draft.MergeStrategy);
+                    }
+                    Text(draft.MergeStrategy == MaterialMergeStrategy.MinimizeMaterialSlots
+                        ? "Reduce material slots for avatar ranking, even when the combined shader costs more GPU time."
+                        : "Favor inexpensive combinations. The actual frame time depends on the GPU and the visible surface area.");
+                }
                 draft.BakeLilToonMainTextures = EditorGUILayout.Toggle("Bake lilToon colors and layers", draft.BakeLilToonMainTextures);
                 Text("Combine supported static color corrections and secondary textures into the main texture. Animated or unsupported settings are left for the shader. Texture filtering, mipmaps and Safety Fallback appearance may differ.");
             });
+            DrawMaterialExtensions();
             Frame("Mobile", "Combine materials and textures", MobilePlatforms, draft.IncludeMobile, () =>
             {
                 draft.CreateMaterialAtlas = EditorGUILayout.ToggleLeft("Merge materials into a texture atlas", draft.CreateMaterialAtlas, EditorStyles.boldLabel);
@@ -532,12 +655,13 @@ namespace Noname.AvatarTools.Installer
                         "The merged material copies this material's shader and surface settings. Input materials contribute their main textures."), draft.ReferenceMaterial, typeof(Material), false);
                     if (GUILayout.Button("Use Mobile Toon Standard Preset"))
                         draft.ReferenceMaterial = AssetDatabase.LoadAssetAtPath<Material>(MobileMaterialPath);
-                    draft.AtlasSize = EditorGUILayout.IntPopup("Combined texture resolution", draft.AtlasSize, AtlasSizeLabels, AtlasSizes);
+                    draft.AtlasSize = EditorGUILayout.IntPopup("Atlas page resolution", draft.AtlasSize, AtlasSizeLabels, AtlasSizes);
                     draft.AtlasCompression = (AtlasCompression)EditorGUILayout.EnumPopup("Texture compression", draft.AtlasCompression);
                     draft.ExistingAtlases = Choice("Existing atlas setups", draft.ExistingAtlases,
                         (ExistingAtlasPolicy.Preserve, "Keep their existing settings and materials"),
                         (ExistingAtlasPolicy.ReplaceFullyCovered, "Replace setups fully covered by this atlas"),
                         (ExistingAtlasPolicy.Chain, "Repack their completed textures"));
+                    DrawAtlasLayout();
                     Text("Merge main textures across all avatar meshes. Other surface settings come from the output material preset.");
                     Text("The bundled preset uses Mobile Toon Standard with white tint and both sides visible.");
                     if (draft.ExistingAtlases == ExistingAtlasPolicy.Chain)
@@ -566,6 +690,8 @@ namespace Noname.AvatarTools.Installer
                 }
                 Text("Keep expressions used by MMD worlds: " + YesNo(draft.PreserveMmdBlendShapes));
                 Text("Allow AFK expressions to change: " + YesNo(draft.ExcludeAfkAnimations));
+                foreach (var item in MaterialInstallerExtension.Selected(draft))
+                    Text("Install " + item.Label + " (" + item.Platforms + ")");
                 Text("Bake lilToon colors and layers: " + YesNo(draft.BakeLilToonMainTextures));
             });
             Frame("Mobile", "Mobile simplification summary", MobilePlatforms, true, () =>
@@ -584,7 +710,7 @@ namespace Noname.AvatarTools.Installer
                 if (draft.PhysBoneFilterMode == PhysBoneFilterMode.KeepListed && draft.PhysBones.Count == 0 && draft.PhysBoneRoots.Count == 0)
                     EditorGUILayout.HelpBox("No PhysBones are selected. All PhysBones will be removed on mobile. Choose the parts you want to keep in " + (advancedMode ? "Features." : "Physics."), MessageType.Warning);
                 Text(draft.ContactFilterMode == ContactFilterMode.KeepListed ? "Keep Contacts only on selected objects." : "Keep Contacts except on selected objects.");
-                Text(draft.CreateMaterialAtlas ? "Combine main textures into a " + draft.AtlasSize + " x " + draft.AtlasSize + " atlas." : "Texture atlas creation: disabled.");
+                Text(draft.CreateMaterialAtlas ? "Combine main textures using " + AtlasSummary() + "." : "Atlas creation is disabled.");
                 Text(draft.RemoveOccludedMesh ? "Check " + draft.OcclusionTargets.Count + " body meshes for hidden regions." : "Keep hidden body regions.");
                 Text(draft.ReduceMeshes ? "Target " + draft.TriangleBudget.ToString("N0") + " total triangles, including meshes kept at full detail." : "Triangle reduction: disabled.");
                 Text("Combine meshes across attachment points: " + YesNo(draft.AllowCoordinateSpaceChanges));
@@ -622,6 +748,8 @@ namespace Noname.AvatarTools.Installer
                         Text("Policies / optional mesh combination changes");
                         Text("Rendering / consistent lighting across meshes");
                         Text("Optimization / general avatar optimization");
+                        foreach (var item in MaterialInstallerExtension.Selected(draft))
+                            Text("Optimization / " + item.Label);
                     }
                 }
                 if (draft.ParameterLayout || draft.ParameterCompression)
@@ -638,7 +766,7 @@ namespace Noname.AvatarTools.Installer
                         Text("Exclusions / " + draft.ExcludedObjects.Count + " objects, " + draft.ExcludedComponents.Count + " components");
                         Text("Policies / control behavior and mesh combination");
                         Text("Filters / visual effects, bone physics and touch interactions");
-                        if (draft.CreateMaterialAtlas) Text("Materials / " + draft.AtlasSize + " x " + draft.AtlasSize + " atlas");
+                        if (draft.CreateMaterialAtlas) Text("Materials / " + AtlasSummary());
                         if (draft.RemoveOccludedMesh || draft.ReduceMeshes)
                             Text("Geometry / " + (draft.RemoveOccludedMesh ? draft.OcclusionTargets.Count + " body meshes to check" : "keep hidden regions") +
                                 (draft.ReduceMeshes ? "; target " + draft.TriangleBudget.ToString("N0") + " triangles" : "; keep triangle count"));

@@ -212,14 +212,8 @@ namespace Noname.AvatarTools.Meshes
                         return "animated per-frame bounds depend on the original skinned vertex set";
                 }
                 result.UpdateWhenOffscreen = new MeshAnimationSignal { Initial = renderer.updateWhenOffscreen, Writers = offscreenWriters };
-                for (var transform = renderer.transform; transform != null; transform = transform.parent)
-                {
-                    var issue = AddVisibility(result, transform.gameObject, "m_IsActive", transform.gameObject.activeSelf, avatar, animations);
-                    if (issue != null) return issue;
-                    if (transform == avatar.transform) break;
-                }
-                var enabledIssue = AddVisibility(result, renderer, "m_Enabled", renderer.enabled, avatar, animations);
-                if (enabledIssue != null) return enabledIssue;
+                var visibilityIssue = CollectVisibility(result.Visibility, renderer, animations);
+                if (visibilityIssue != null) return visibilityIssue;
                 foreach (var group in result.Bindings.Where(u => u.Binding.propertyName.StartsWith("material.", StringComparison.Ordinal))
                     .GroupBy(u => u.Binding.propertyName))
                     result.Properties.Add(group.Key, new MeshAnimationSignal { Writers = group.ToArray() });
@@ -253,7 +247,23 @@ namespace Noname.AvatarTools.Meshes
             return null;
         }
 
-        private static string AddVisibility(MeshMergeCandidate candidate, Object obj, string property, bool initial, GameObject avatar, AvatarAnimationIndex animations)
+        // Shared with the material planner. Ancestor visibility and the renderer
+        // enabled track are the same conjunction regardless of mesh eligibility.
+        internal static string CollectVisibility(List<MeshAnimationSignal> signals, Renderer renderer,
+            AvatarAnimationIndex animations)
+        {
+            var avatar = animations.Avatar;
+            for (var t = renderer.transform; t != null; t = t.parent)
+            {
+                var issue = AddVisibility(signals, t.gameObject, "m_IsActive", t.gameObject.activeSelf, avatar, animations);
+                if (issue != null) return issue;
+                if (t == avatar.transform)
+                    return AddVisibility(signals, renderer, "m_Enabled", renderer.enabled, avatar, animations);
+            }
+            return "renderer outside avatar";
+        }
+
+        private static string AddVisibility(List<MeshAnimationSignal> signals, Object obj, string property, bool initial, GameObject avatar, AvatarAnimationIndex animations)
         {
             var writers = animations.ForObject(obj).Where(u => u.Binding.propertyName == property).ToArray();
             // A shared clip evaluated by independent Animator roots can carry the
@@ -266,7 +276,7 @@ namespace Noname.AvatarTools.Meshes
                 AnalyzeBoolean = writers.Length == 0 ? null : () => animations.BooleanSignals.For(obj, property),
                 MaskCoverage = writers.Length == 0 ? null : MaskCoverage(avatar, transform, animations,
                     obj is GameObject ? typeof(GameObject) : typeof(Renderer)) };
-            if (!candidate.Visibility.Any(s => s.SameVisibility(signal))) candidate.Visibility.Add(signal);
+            if (!signals.Any(s => s.SameVisibility(signal))) signals.Add(signal);
             return null;
         }
 
@@ -376,14 +386,16 @@ namespace Noname.AvatarTools.Meshes
                 mesh.GetBlendShapeFrameWeight(shape, count - 1));
         }
 
-        internal static bool SameVisibility(MeshMergeCandidate a, MeshMergeCandidate b, bool semantic = true)
+        internal static bool SameVisibility(MeshMergeCandidate a, MeshMergeCandidate b, bool semantic = true) =>
+            SameActivation(a.Visibility, b.Visibility, semantic);
+
+        internal static bool SameActivation(List<MeshAnimationSignal> a, List<MeshAnimationSignal> b, bool semantic = true)
         {
             bool Matches(MeshAnimationSignal s, MeshAnimationSignal t) => semantic ? s.SameVisibility(t) : s.Equals(t);
             // Activation is a conjunction of ancestor and renderer signals. Check
             // both directions: the union of two conservative proof methods need
             // not discover every transitive equality between representatives.
-            return a.Visibility.All(s => b.Visibility.Any(t => Matches(s, t))) &&
-                b.Visibility.All(t => a.Visibility.Any(s => Matches(s, t)));
+            return a.All(s => b.Any(t => Matches(s, t))) && b.All(t => a.Any(s => Matches(s, t)));
         }
 
         internal static Bounds StoredBounds(SkinnedMeshRenderer renderer)
@@ -445,6 +457,69 @@ namespace Noname.AvatarTools.Meshes
                 if (group == null) groups.Add(group = new());
                 group.Add(candidate);
             }
+            return groups;
+        }
+
+        // SameActivation cannot match an empty set of signals with a
+        // nonempty one. Track both sets conservatively. A pending static
+        // merge cannot provide a destination for a toggled renderer, or
+        // vice versa. Never use an initial on/off value as proof of this.
+        internal struct PendingVisibility
+        {
+            private bool unconditional, conditional;
+
+            internal void Record(MeshMergeCandidate member)
+            {
+                if (member.Visibility.Count == 0) unconditional = true;
+                else conditional = true;
+            }
+
+            internal bool NeedsAnotherRound(MeshMergeCandidate member) =>
+                member.Visibility.Count == 0 ? unconditional : conditional;
+        }
+
+        // A pinned destination may gain readers on the next assembly round
+        // once its inputs share the destination's coordinate frame.
+        internal static List<List<MeshMergeCandidate>> AlternativeDestinations(
+            IEnumerable<List<MeshMergeCandidate>> partitions, MeshMergePolicy policy, MeshMergePlanning planning,
+            PendingVisibility pending = default)
+        {
+            var groups = new List<List<MeshMergeCandidate>>();
+            foreach (var group in partitions)
+                if (group.Count == 1 && !pending.NeedsAnotherRound(group[0]) &&
+                    !group[0].Pinned && policy.ReordersSlots(group[0].Renderer))
+                    groups.Add(new List<MeshMergeCandidate>(group));
+            for (int i = 0; i < groups.Count - 1; i++)
+            {
+                var first = groups[i];
+                for (int j = i + 1; j < groups.Count; j++)
+                {
+                    var second = groups[j];
+                    if (!first.All(a => second.All(b =>
+                        planning.Incompatibility(a, b, materialAnimations: false) == null))) continue;
+
+                    var members = first.Concat(second).ToArray();
+                    var plan = planning.Plan(members);
+                    // Changing the primary material can change type, implicit
+                    // channels and defaults. Recheck the whole group, not
+                    // just the pair that originally failed to merge.
+                    for (int k = 1; k < members.Length && plan.DestinationDependent; k++)
+                    {
+                        var candidate = members[k];
+                        Array.Copy(members, 0, members, 1, k);
+                        members[0] = candidate;
+                        plan = planning.Plan(members);
+                        if (plan.Issue == null) break;
+                        Array.Copy(members, 1, members, 0, k);
+                        members[k] = candidate;
+                    }
+                    if (plan.Issue != null) continue;
+                    first.Clear();
+                    first.AddRange(members);
+                    groups.RemoveAt(j--);
+                }
+            }
+            groups.RemoveAll(group => group.Count == 1);
             return groups;
         }
     }

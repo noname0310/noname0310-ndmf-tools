@@ -70,7 +70,18 @@ namespace Noname.AvatarTools.MaterialAtlas
                         backend.VerifiedOutputs.Add((materials[slot], group));
                         ObjectRegistry.TryRegisterReplacedObject(ObjectRegistry.GetReference(carrier), materials[slot]);
                     }
+                }
+
+                AtlasSourceReuse.Resolve(context, state, backend);
+                foreach (var plan in state.Plans)
+                {
                     var source = sourceMeshes[plan.Renderer];
+                    if (plan.Groups.Length > 0 && backend.Reused.ContainsKey(plan.Groups[0]))
+                    {
+                        if (plan.Renderer is SkinnedMeshRenderer original) original.sharedMesh = source;
+                        else plan.Renderer.GetComponent<MeshFilter>().sharedMesh = source;
+                        continue;
+                    }
                     var output = plan.Renderer is SkinnedMeshRenderer skin ? skin.sharedMesh : plan.Renderer.GetComponent<MeshFilter>().sharedMesh;
                     if (source == output) continue;
                     ObjectRegistry.TryRegisterReplacedObject(ObjectRegistry.GetReference(source), output);

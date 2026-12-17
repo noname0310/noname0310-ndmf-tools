@@ -23,8 +23,11 @@ namespace Noname.AvatarTools
         public bool FreezeConstantAnimatedBlendShapes = true;
 
         [UnityEngine.Serialization.FormerlySerializedAs("OptimizeZeroResetAnimations")]
-        [Tooltip("Merge shapes with identical animation coverage and proportional weights relative to their current defaults. Includes zero resets, default restoration and matching curves. Independent controls, unsafe amplification, additive and nonlinear deformation are preserved.")]
+        [Tooltip("Merge shapes with identical animation coverage and proportional weights relative to their current defaults. Includes matching multi-frame deformation and proportional curves. Independent controls, unsafe amplification and additive animation are preserved.")]
         public bool MergeProportionalBlendShapes = true;
+
+        [Tooltip("Replace sequences of accumulating deformations with complete poses to reduce the number of simultaneously active BlendShapes. Requires BlendShape and animation output rounding permissions. May increase sparse frame data by up to 10% per sequence.")]
+        public bool OptimizeCumulativeBlendShapes = true;
 
         [Tooltip("Ignore states proven unreachable by transition and parameter analysis. Runtime inputs and uncertain paths are preserved. This does not remove states from the controller.")]
         public bool IgnoreUnreachableStates = true;

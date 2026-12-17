@@ -83,6 +83,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(source);
             var candidates = MergeCandidates(parts, controller);
             Assert.That(MeshMergeAnalysis.SameVisibility(candidates[0], candidates[1], semantic: false), Is.False);
+            var activation = new RendererActivationGroups(candidates[0].Animations);
+            Assert.That(activation.Group(parts[0]), Is.GreaterThan(0));
+            Assert.That(activation.Group(parts[1]), Is.EqualTo(activation.Group(parts[0])));
+            Assert.That(activation.Group(null), Is.Zero);
+            var staticPart = new GameObject("Independent").AddComponent<MeshRenderer>();
+            staticPart.transform.SetParent(root.transform, false);
+            Assert.That(activation.Group(staticPart), Is.Not.EqualTo(activation.Group(parts[0])));
+            Object.DestroyImmediate(staticPart.gameObject);
             var group = MeshMergeAnalysis.Group(candidates, true).Single();
             var weights = new[] { 0f, .25f, .5f, .75f, 1f, 1.5f, -.5f };
             void Inputs(AnimatorControllerPlayable p, int frame)

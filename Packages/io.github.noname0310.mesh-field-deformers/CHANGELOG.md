@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.7
+
+- Set **Pressure Weight** independently for each outer mesh and for each renderer in an intermediate layer with **Apply Pressure** enabled. A weight of zero skips that renderer's fit and corrective animation.
+- Add **Adjust bone weights**, enabled by default, to reduce sliding between close-fitting surfaces. It respects pins and each renderer's existing bone palette. Turn it off to retain the original skin weights.
+- Improve **Prevent foldovers** to reduce spikes where a tight bend limits inward movement.
+- Include authored intermediate frames when sampling animated BlendShapes. Compatible corrections now share a multi-frame shape, including frames that return to the setup pose.
+- Preserve NaN visibility switches during fitting and identify the renderer, bone and vertex when an invalid transform affects the surface. Refresh cached previews when skinning or BlendShape clamping settings change.
+
 ## 0.0.6
 
 - **Normal Field Offset** now reuses preview meshes when only materials change. Editing one garment updates that garment and keeps the other results. Garments sharing a target also share its surface search index.

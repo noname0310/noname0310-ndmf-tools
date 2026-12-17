@@ -73,7 +73,7 @@ namespace Noname.AvatarTools.Analysis
                 if (graph.Issue != null) return result.Incomplete(graph.Issue, graph.HitLimit);
                 string dependencyIssue = validateDependencies?.Invoke(graph);
                 if (dependencyIssue != null) return result.Incomplete(dependencyIssue);
-                choices = plan(graph, keyword => !graph.CodeDependencies.Contains(keyword));
+                choices = plan(graph, keyword => !graph.DependsOn(keyword));
                 if (choices.Issue != null) return result.Incomplete(choices.Issue, choices.HitLimit);
                 if (choices.Variants.All(v => visited.Contains(string.Join(";", v))))
                 { result.Names.UnionWith(demand.Names); result.Complete = true; return result; }

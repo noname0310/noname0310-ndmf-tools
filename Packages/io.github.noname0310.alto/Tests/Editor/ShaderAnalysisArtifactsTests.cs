@@ -222,25 +222,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var pass = ShaderUtil.GetShaderData(shader).GetSubshader(0).GetPass(0);
             var inputs = new ShaderPropertyUsage().MeshInputs;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var preprocess = typeof(ShaderMeshInputs).GetMethod("Preprocess", flags);
             const int initial = 128;
             typeof(ShaderMeshInputs).GetProperty("CompileCalls", flags).SetValue(inputs, initial);
             var constants = new Dictionary<string, float> { ["_IndexEffect"] = 0 };
             foreach (var tier in ShaderMeshInputs.Tiers)
             {
-                object[] args = { pass, UnityEditor.Rendering.ShaderType.Vertex, Array.Empty<string>(),
-                    UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, tier,
-                    ShaderInputQuery.VertexId, constants, null, null };
-                Assert.That(preprocess.Invoke(inputs, args), Is.Null,
+                Assert.That(ImportedNativePreprocess(inputs, pass, tier, constants), Is.Null,
                     "Earlier shaders must not prevent complete coverage; compile one actual program per tier.");
             }
             Assert.That(inputs.CompileCalls, Is.EqualTo(initial + ShaderMeshInputs.Tiers.Length));
             Assert.That(inputs.NativeProgramCompileCalls, Is.EqualTo(ShaderMeshInputs.Tiers.Length));
             constants["_IndexEffect"] = 1;
-            object[] changed = { pass, UnityEditor.Rendering.ShaderType.Vertex, Array.Empty<string>(),
-                UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, ShaderMeshInputs.Tiers[0],
-                ShaderInputQuery.VertexId, constants, null, null };
-            Assert.That(preprocess.Invoke(inputs, changed), Is.EqualTo(ShaderProgramInspection.InputIssue),
+            Assert.That(ImportedNativePreprocess(inputs, pass, ShaderMeshInputs.Tiers[0], constants),
+                Is.EqualTo(ShaderProgramInspection.InputIssue),
                 "Reusing the same native program must re-evaluate a changed scalar assumption after earlier shader requests.");
             Assert.That(inputs.CompileCalls, Is.EqualTo(initial + ShaderMeshInputs.Tiers.Length));
             Assert.That(inputs.NativeProgramCompileCalls, Is.EqualTo(ShaderMeshInputs.Tiers.Length));

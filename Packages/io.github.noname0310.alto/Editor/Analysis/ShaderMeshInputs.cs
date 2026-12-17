@@ -280,6 +280,11 @@ namespace Noname.AvatarTools.Analysis
                     return new InspectionUnit(p.Shader, p.Pass, stage, backend, tier, keywords);
                 }))));
             bool inspected = false;
+            // A named resource often fails at the first inspected stage
+            // (e.g. Unity omitted the standalone sampler's binding). Wait for
+            // evidence that this query reaches a second stage before spending
+            // compiler jobs on the next window. The serial proof is unchanged.
+            bool lookAhead = !query.UniformQuery;
             string keywordSignature = material == null ? "dynamic" : "stable:" + ShaderKeywordPlan.MaterialSignature(material);
             using var iterator = units.GetEnumerator();
             var pending = new Queue<InspectionUnit>();
@@ -287,7 +292,7 @@ namespace Noname.AvatarTools.Analysis
             Exception pendingFailure = null;
             void PrepareNext()
             {
-                if (SemanticOnly(query) || !PrepareUnitsAhead || pending.Count != 0 || exhausted || pendingFailure != null ||
+                if (!lookAhead || SemanticOnly(query) || !PrepareUnitsAhead || pending.Count != 0 || exhausted || pendingFailure != null ||
                     Environment.ProcessorCount < 4) return;
                 // Metadata and Unity preprocessing stay on the editor thread.
                 // Repeated tiers often share a program. Bound both the metadata
@@ -416,6 +421,7 @@ namespace Noname.AvatarTools.Analysis
                         if (proof.InputLive) return IndexIssue;
                         if (proof.Complete)
                         {
+                            lookAhead = true;
                             // Slicing records source assumptions; native evaluation
                             // records every constant it reads, including branch
                             // conditions eliminated from its final expressions.
@@ -516,7 +522,7 @@ namespace Noname.AvatarTools.Analysis
             return (code, count);
         }
 
-        private string PreprocessWithEvidence(ShaderData.Pass pass, ShaderType stage, string[] keywords,
+        internal string PreprocessWithEvidence(ShaderData.Pass pass, ShaderType stage, string[] keywords,
             ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier, ShaderInputQuery query, IReadOnlyDictionary<string, float> constants, out string raw,
             out bool hitLimit, ShaderInputPreparation preparation, ISet<string> observedConstants)
         {

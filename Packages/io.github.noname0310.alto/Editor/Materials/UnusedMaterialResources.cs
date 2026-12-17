@@ -58,9 +58,9 @@ namespace Noname.AvatarTools.Materials
             var result = new HashSet<string>(StringComparer.Ordinal)
             { property, "sampler" + property, "sampler_" + property, property + "_TexelSize", property + "_HDR",
               property + "_MipInfo", property + "_StreamingMipmaps" };
-            string stem = property.TrimStart('_');
+            string stem = property.TrimStart('_'), prefix = property + "_", transform = property + "_ST";
             foreach (string token in source.Tokens)
-                if (token.StartsWith(property + "_", StringComparison.Ordinal) && token != property + "_ST" ||
+                if (token.StartsWith(prefix, StringComparison.Ordinal) && token != transform ||
                     stem.Length != 0 && token.IndexOf("sampler", StringComparison.OrdinalIgnoreCase) >= 0 &&
                     token.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0) result.Add(token);
             return result;
@@ -68,7 +68,7 @@ namespace Noname.AvatarTools.Materials
 
         internal static string RetentionReason(Material material, TextureReference resource, IEnumerable<Renderer> renderers,
             AvatarAnimationIndex index, ShaderPropertyUsage sources, VrcFallbackPropertyContract fallbacks, BuildTarget target,
-            ISet<string> changingInputs)
+            ISet<string> changingInputs, HashSet<string> inputFamily = null)
         {
             if (!ValidName(resource.Property)) return "unsupported shader property name";
             // RenderTexture/CustomRenderTexture can keep producer systems alive;
@@ -83,7 +83,7 @@ namespace Noname.AvatarTools.Materials
             // below can still certify that branch's absence in this build.
             if (programs.Uncertain != null ||
                 !programs.ShaderLabStatesComplete || programs.Passes.Count == 0) return "incomplete shader program or render-state coverage";
-            var family = InputFamily(resource.Property, source);
+            var family = inputFamily ?? InputFamily(resource.Property, source);
             if (programs.ShaderLabStateIdentifiers.Overlaps(family)) return "ShaderLab render-state input";
             var query = ShaderInputQuery.Uniforms(family);
             // MPBs take precedence over material values. Unknown per-renderer
@@ -119,6 +119,13 @@ namespace Noname.AvatarTools.Materials
             if (uses.Issue != null) { diagnostics?.Add("Material resources retained: " + uses.Issue); return 0; }
             var sources = shaders ?? new ShaderPropertyUsage();
             var fallbacks = new VrcFallbackPropertyContract();
+            var families = new Dictionary<(Shader, string), HashSet<string>>();
+            HashSet<string> Family(Shader shader, string name)
+            {
+                if (!families.TryGetValue((shader, name), out var result))
+                    families.Add((shader, name), result = InputFamily(name, sources.Get(shader)));
+                return result;
+            }
             var replacements = new Dictionary<Material, Material>();
             bool saved = false; int removed = 0;
             try
@@ -133,10 +140,11 @@ namespace Noname.AvatarTools.Materials
                     // Prove every removal without assuming any other candidate's
                     // derived values. Independent certificates then compose.
                     var changing = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var resource in resources) changing.UnionWith(InputFamily(resource.Property, sources.Get(material.shader)));
+                    foreach (var resource in resources) changing.UnionWith(Family(material.shader, resource.Property));
                     var dead = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var resource in resources)
-                        if (RetentionReason(material, resource, pair.Value, index, sources, fallbacks, target, changing) == null)
+                        if (RetentionReason(material, resource, pair.Value, index, sources, fallbacks, target, changing,
+                                Family(material.shader, resource.Property)) == null)
                             dead.Add(resource.Property);
                     if (dead.Count == 0) continue;
                     var copy = Object.Instantiate(material); copy.name = material.name + " (unused resources removed)";
@@ -158,24 +166,7 @@ namespace Noname.AvatarTools.Materials
                 if (replacements.Count == 0) return 0;
                 foreach (var copy in replacements.Values) save(copy);
                 saved = true;
-                references.Invalidate(AnalysisDomain.All); facts?.Invalidate(externalMutation: true);
-                foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
-                {
-                    var materials = renderer.sharedMaterials; bool changed = false;
-                    for (int slot = 0; slot < materials.Length; slot++)
-                        if (materials[slot] != null && replacements.TryGetValue(materials[slot], out var replacement))
-                        { materials[slot] = replacement; changed = true; }
-                    if (changed) { renderer.sharedMaterials = materials; references.Invalidate(renderer); referenceChanged?.Invoke(renderer); }
-                }
-                bool animationChanged = false;
-                foreach (var use in uses.Swaps)
-                {
-                    var keys = use.ObjectKeys.ToArray(); bool changed = false;
-                    for (int i = 0; i < keys.Length; i++)
-                        if (keys[i].value is Material material && replacements.TryGetValue(material, out var replacement))
-                        { keys[i].value = replacement; changed = true; }
-                    if (changed) { use.Clip.SetObjectCurve(use.Binding, keys); animationChanged = true; }
-                }
+                bool animationChanged = uses.Replace(avatar, replacements, references, facts, referenceChanged);
                 foreach (var pair in replacements) ObjectRegistry.RegisterReplacedObject(pair.Key, pair.Value);
                 mutated?.Invoke(AnalysisDomain.Materials | (animationChanged ? AnalysisDomain.Animation : AnalysisDomain.None));
                 diagnostics?.Add("Removed " + removed + " unused resource references from " + replacements.Count + " materials.");

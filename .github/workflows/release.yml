@@ -11,6 +11,7 @@ on:
           - mesh-field-deformers
           - blendshape-pose-override
           - alto
+          - tenor
 
 permissions:
   contents: read

@@ -1,0 +1,33 @@
+{
+  "name": "io.github.noname0310.tenor",
+  "displayName": "TENOR — Texture Encoding N Optimization for avataR",
+  "version": "0.0.1",
+  "unity": "2022.3",
+  "description": "Texture encoding, sampling and material packing for VRChat avatars using ALTO analysis.",
+  "author": {
+    "name": "noname0310",
+    "email": "hjnam2014@gmail.com",
+    "url": "https://github.com/noname0310"
+  },
+  "license": "MIT OR Apache-2.0",
+  "licensesUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/LICENSE.md",
+  "documentationUrl": "https://github.com/noname0310/noname0310-ndmf-tools/tree/main/Packages/io.github.noname0310.tenor",
+  "changelogUrl": "https://github.com/noname0310/noname0310-ndmf-tools/blob/main/Packages/io.github.noname0310.tenor/CHANGELOG.md",
+  "url": "https://github.com/noname0310/noname0310-ndmf-tools/releases/download/tenor-v0.0.1/io.github.noname0310.tenor-0.0.1.zip",
+  "repo": "https://noname0310.github.io/noname0310-ndmf-tools/index.json",
+  "vpmDependencies": {
+    "nadena.dev.ndmf": ">=1.14.8 <2.0.0-a",
+    "com.vrchat.avatars": ">=3.10.6 <3.11.0",
+    "io.github.noname0310.alto": ">=0.0.40 <0.1.0",
+    "net.rs64.tex-trans-tool": ">=1.0.2 <2.0.0-a"
+  },
+  "keywords": [
+    "vrchat",
+    "ndmf",
+    "avatar",
+    "texture",
+    "material",
+    "compression",
+    "atlas"
+  ]
+}

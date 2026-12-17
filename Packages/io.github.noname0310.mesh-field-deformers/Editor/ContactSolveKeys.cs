@@ -60,6 +60,10 @@ namespace Noname.AvatarTools.Editor
                     Stream(ref hash, g.N);
                     Stream(ref hash, g.Rep);
                     Stream(ref hash, g.ContactTriangles);
+                    // Filtered faces still count at non-manifold joins when
+                    // choosing a shared direction for a fold.
+                    if (g.ContactTriangles != g.Faces)
+                        Stream(ref hash, g.Faces);
                     Stream(ref hash, g.Area);
                     Stream(ref hash, s.Direction);
                     Stream(ref hash, s.Axis);

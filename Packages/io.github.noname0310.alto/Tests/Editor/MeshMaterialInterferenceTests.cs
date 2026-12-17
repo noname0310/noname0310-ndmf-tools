@@ -28,6 +28,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             pair.Second.sharedMaterial = Track(new Material(Shader.Find("Hidden/Noname/Independent Material B")));
             if (commonFirst)
             {
+                // Both slots draw the same triangle. Draw the neutral slot
+                // first so opaque sorting cannot hide the property under test.
+                neutral.renderQueue = (int)RenderQueue.Geometry - 1;
                 RepeatMaterialSlots(pair.First, new[] { neutral, pair.First.sharedMaterial });
                 RepeatMaterialSlots(pair.Second, new[] { neutral, pair.Second.sharedMaterial });
             }
@@ -85,6 +88,74 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(source.animationClips.SelectMany(AnimationUtility.GetCurveBindings).Count(), Is.EqualTo(4));
         }
 
+        [TestCase(true, false, true)]
+        [TestCase(true, true, false)]
+        [TestCase(false, false, false)]
+        public void MaterialInterferenceChoosesAnObservablePrimaryOnlyWhenMovable(bool reorder, bool pinned, bool combine)
+        {
+            var pair = IndependentMaterialPair();
+            var clip = Clip();
+            AnimationUtility.SetEditorCurve(clip, UniformBinding("First", "_TintA.g"), AnimationCurve.Linear(0, 0, 1, 1));
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(Controller(clip));
+            var policy = new MeshMergePolicy { AllowMaterialSlotReordering = reorder };
+            var parts = MergeCandidates(new[] { pair.Second, pair.First }, controller, policy: policy);
+            if (pinned) parts[0].Pin("external animation target");
+            var planning = new MeshMergePlanning(policy);
+            Assert.That(planning.Incompatibility(parts[0], parts[1]), Does.Contain("_TintA"));
+            Assert.That(planning.Incompatibility(parts[1], parts[0]), Is.Null);
+            var initial = MeshMergeAnalysis.Group(parts, true, policy, planning);
+            Assert.That(initial.Count, Is.EqualTo(2));
+            var groups = MeshMergeAnalysis.AlternativeDestinations(initial, policy, planning);
+            Assert.That(groups.Count, Is.EqualTo(combine ? 1 : 0));
+            Assert.That(initial.All(g => g.Count == 1), Is.True, "Fallback must not mutate primary partitions.");
+            Assert.That(MeshMergeAnalysis.Group(parts, false, policy, planning).Count, Is.EqualTo(2));
+            if (!combine) return;
+            var group = groups.Single();
+            Assert.That(group[0].Renderer, Is.SameAs(pair.First));
+            Assert.That(planning.Plan(parts).Issue, Does.Contain("_TintA"), "Cached input order must remain distinct.");
+            var plan = planning.Plan(group);
+            MeshOptimizationPass.Merge(group, "First", true, mesh => Track(mesh),
+                reorderMaterialSlots: true, materialAnimations: plan);
+            var retained = controller.AllReachableNodes().OfType<VirtualClip>()
+                .SelectMany(c => c.GetFloatCurveBindings()).Single();
+            Assert.That(retained.path, Is.EqualTo("First"));
+            Assert.That(retained.propertyName, Is.EqualTo("material._TintA.g"));
+            Assert.That(pair.First.sharedMaterial.HasProperty("_TintA"), Is.True);
+            Assert.That(pair.First.sharedMaterials.Length, Is.EqualTo(2));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void MaterialInterferenceRetriesOnlyAnIndependentVisibilitySet(bool changedIsConditional,
+            bool pairIsConditional)
+        {
+            var pair = IndependentMaterialPair();
+            var clip = Clip();
+            AnimationUtility.SetEditorCurve(clip, UniformBinding("First", "_TintA.g"), AnimationCurve.Linear(0, 0, 1, 1));
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(Controller(clip));
+            var policy = new MeshMergePolicy { AllowMaterialSlotReordering = true };
+            var parts = MergeCandidates(new[] { pair.Second, pair.First }, controller, policy: policy);
+            var signal = new MeshAnimationSignal { Initial = true, Writers = Array.Empty<AvatarAnimationIndex.BindingUse>() };
+            if (pairIsConditional)
+                foreach (var member in parts) member.Visibility.Add(signal);
+            var planning = new MeshMergePlanning(policy);
+            var partitions = MeshMergeAnalysis.Group(parts, true, policy, planning);
+            Assert.That(partitions.Count, Is.EqualTo(2));
+            var changed = new MeshMergeCandidate();
+            if (changedIsConditional) changed.Visibility.Add(signal);
+            var pending = new MeshMergeAnalysis.PendingVisibility();
+            pending.Record(changed);
+            bool independent = changedIsConditional != pairIsConditional;
+            Assert.That(MeshMergeAnalysis.SameVisibility(parts[0], changed), Is.EqualTo(!independent));
+            var retry = MeshMergeAnalysis.AlternativeDestinations(partitions, policy, planning, pending);
+            Assert.That(retry.Count, Is.EqualTo(independent ? 1 : 0));
+            pending.Record(parts[0]);
+            Assert.That(MeshMergeAnalysis.AlternativeDestinations(partitions, policy, planning, pending), Is.Empty);
+            Assert.That(MeshMergeAnalysis.AlternativeDestinations(partitions, policy, planning).Count, Is.EqualTo(1));
+        }
+
         [TestCase("UnanimatedReader")] [TestCase("SwapReader")] [TestCase("DifferentSignal")] [TestCase("ColorChannels")]
         public void MaterialInterferenceRetainsObservableConflicts(string boundary)
         {
@@ -97,7 +168,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 AnimationUtility.SetEditorCurve(clip, UniformBinding("Second", boundary == "ColorChannels" ? "_TintA.g" : "_OnlyA"), AnimationCurve.Constant(0, 2, 0.5f));
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(Controller(clip));
             var candidates = MergeCandidates(new[] { pair.First, pair.Second }, controller);
-            Assert.That(MeshMergeAnalysis.Group(candidates, true, new MeshMergePolicy { AllowAnimatedMaterialDefaultChanges = true }).Count, Is.EqualTo(2));
+            var policy = new MeshMergePolicy { AllowAnimatedMaterialDefaultChanges = true, AllowMaterialSlotReordering = true };
+            var primary = MeshMergeAnalysis.Group(candidates, true, policy);
+            Assert.That(primary.Count, Is.EqualTo(2));
+            Assert.That(MeshMergeAnalysis.AlternativeDestinations(primary, policy, new MeshMergePlanning(policy)), Is.Empty);
             Assert.That(MeshMergeAnalysis.Incompatibility(candidates[0], candidates[1]), Does.Contain("interfering"));
         }
 

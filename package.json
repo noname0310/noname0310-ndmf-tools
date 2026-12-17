@@ -11,7 +11,7 @@
   "scripts": {
     "test": "node --test scripts/*.test.js",
     "build:package": "node scripts/build-package.js",
-    "build": "node scripts/build-package.js mesh-field-deformers && node scripts/build-package.js blendshape-pose-override && node scripts/build-package.js alto"
+    "build": "node scripts/build-package.js mesh-field-deformers && node scripts/build-package.js blendshape-pose-override && node scripts/build-package.js alto && node scripts/build-package.js tenor"
   },
   "devDependencies": {
     "adm-zip": "0.6.1"

@@ -36,6 +36,42 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test, Category("Installer")]
+        public void InstallerMaterialRowOptionsKeepOptInAndApplySelectedStrategy()
+        {
+            var draft = InstallerChoices();
+            Assert.That(draft.MergeCompatibleMaterials, Is.False);
+            draft.MergeCompatibleMaterials = true;
+            draft.MergeStrategy = MaterialMergeStrategy.MinimizeMaterialSlots;
+            var component = InstallerSettings(draft).GetComponentInChildren<ALTOTraceAndOptimizeMaterials>(true);
+            Assert.That(component.MergeCompatibleMaterials, Is.True);
+            Assert.That(component.MergeStrategy, Is.EqualTo(draft.MergeStrategy));
+        }
+
+        [TestCase(false, false, false)]
+        [TestCase(false, true, true)]
+        [TestCase(true, false, true)]
+        [TestCase(true, true, false)]
+        [TestCase(true, true, true)]
+        public void InstallerMaterialRowOptionsRequireExplicitPassAndSlotPermissions(bool slots, bool repeated, bool merge)
+        {
+            var draft = InstallerChoices();
+            Assert.That(draft.CommonAllowMaterialSlotReordering || draft.CommonAllowRepeatedPassReordering ||
+                draft.CommonAllowExternalRenderQueueChanges, Is.False);
+            draft.CommonAllowMaterialSlotReordering = slots;
+            draft.CommonAllowRepeatedPassReordering = repeated;
+            draft.CommonAllowExternalRenderQueueChanges = repeated;
+            draft.MergeCompatibleMaterials = merge;
+            var settings = InstallerSettings(draft);
+            var policy = settings.transform.Find("Common/Policies").GetComponent<ALTOMeshOptimizationPolicy>();
+            Assert.That(policy.AllowMaterialSlotReordering, Is.EqualTo(slots));
+            Assert.That(policy.AllowRepeatedPassReordering, Is.EqualTo(slots && repeated && merge));
+            Assert.That(policy.AllowExternalRenderQueueChanges, Is.EqualTo(repeated && merge));
+            if (slots || repeated && merge) Assert.That(policy.enabled, Is.True);
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(AvatarInstaller.TemplatePath)
+                .GetComponentsInChildren<ALTOMeshOptimizationPolicy>(true).All(p => !p.AllowRepeatedPassReordering && !p.AllowExternalRenderQueueChanges), Is.True);
+        }
+
+        [Test, Category("Installer")]
         public void InstallerTemplateContainsOnlyReusableSettingsAndBundledMaterial()
         {
             var template = AssetDatabase.LoadAssetAtPath<GameObject>(AvatarInstaller.TemplatePath);
@@ -49,6 +85,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeObjects>().BakeConstantComponentProperties, Is.True);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMeshes>().RemovePermanentlyHiddenGeometry, Is.True);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().BakeConstantShaderInputs, Is.False);
+            Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().OptimizeTextureStorage, Is.True);
+            var materials = template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>();
+            Assert.That(materials.MergeCompatibleMaterials, Is.False);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().RemoveUnusedMaterialResources, Is.True);
             var initialization = template.GetComponentInChildren<ALTOOptimizationPolicy>();
             Assert.That(initialization.transform, Is.EqualTo(template.transform.Find("Common/Policies")));

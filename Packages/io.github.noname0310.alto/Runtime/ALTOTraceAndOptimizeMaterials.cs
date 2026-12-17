@@ -4,6 +4,12 @@ using UnityEngine;
 
 namespace Noname.AvatarTools
 {
+    public enum MaterialMergeStrategy
+    {
+        PrioritizePerformance,
+        MinimizeMaterialSlots
+    }
+
     [AddComponentMenu("Noname/ALTO Trace And Optimize Materials")]
     [DisallowMultipleComponent]
     [UnityEngine.Scripting.APIUpdating.MovedFrom(true, "Noname.AvatarTools", "Noname.AdvancedAvatarOptimizer", "AdvancedTraceAndOptimizeMaterials")]
@@ -23,6 +29,15 @@ namespace Noname.AvatarTools
 
         [Tooltip("Share materials only when their serialized rendering settings, shader, keywords, tags, properties and textures match exactly. Editor labels may differ.")]
         public bool ShareEquivalentMaterials = true;
+
+        [Tooltip("Share byte-identical texture data with matching sampling settings. Compact supported masks only when the exact sampled channels and every mip can be preserved. Does not resample images or change UVs.")]
+        public bool OptimizeTextureStorage = true;
+
+        [Tooltip("On supported PC targets, combine compatible mesh slots into one draw using a per-vertex material index. Pass state, keywords and the original VRChat Safety Fallback must match. Combining nonadjacent slots or regrouping additional lighting passes requires Allow Material Slot Reordering. First-time shader validation can be expensive.")]
+        public bool MergeCompatibleMaterials;
+
+        [Tooltip("Prioritize Performance favors small value tables and compatible texture layouts. Minimize Material Slots also accepts more costly lookups and independent texture samples. Both strategies require the same rendering and animation safety checks.")]
+        public MaterialMergeStrategy MergeStrategy = MaterialMergeStrategy.PrioritizePerformance;
 
         [Tooltip("Keep these materials unchanged by this component.")]
         public List<Material> PreserveMaterials = new();

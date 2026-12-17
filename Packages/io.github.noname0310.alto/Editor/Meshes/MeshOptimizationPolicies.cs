@@ -18,7 +18,9 @@ namespace Noname.AvatarTools.Meshes
         TransparentSortingChanges = 8,
         ShaderIndexChanges = 16,
         AnimatedMaterialDefaultChanges = 32,
-        All = CoordinateSpaceChanges | RigidConversion | MaterialSlotReordering | TransparentSortingChanges | ShaderIndexChanges | AnimatedMaterialDefaultChanges
+        RepeatedPassReordering = 64,
+        ExternalRenderQueueChanges = 128,
+        All = CoordinateSpaceChanges | RigidConversion | MaterialSlotReordering | TransparentSortingChanges | ShaderIndexChanges | AnimatedMaterialDefaultChanges | RepeatedPassReordering | ExternalRenderQueueChanges
     }
 
     internal sealed class MeshOptimizationPolicies
@@ -33,10 +35,13 @@ namespace Noname.AvatarTools.Meshes
         private readonly List<Rule> rules = new();
         internal bool MayConvertRigid => rules.Any(r => (r.Permissions & MeshOptimizationPermissions.RigidConversion) != 0);
 
-        internal static MeshOptimizationPermissions Permissions(bool coordinates, bool rigid, bool reorder, bool transparentSorting = false, bool shaderIndices = false, bool animatedMaterialDefaults = false) =>
+        internal static MeshOptimizationPermissions Permissions(bool coordinates, bool rigid, bool reorder, bool transparentSorting = false, bool shaderIndices = false, bool animatedMaterialDefaults = false,
+            bool repeatedPasses = false, bool externalQueueChanges = false) =>
             (coordinates ? MeshOptimizationPermissions.CoordinateSpaceChanges : 0) |
             (coordinates && rigid ? MeshOptimizationPermissions.RigidConversion : 0) |
             (reorder ? MeshOptimizationPermissions.MaterialSlotReordering : 0) |
+            (reorder && repeatedPasses ? MeshOptimizationPermissions.RepeatedPassReordering : 0) |
+            (externalQueueChanges ? MeshOptimizationPermissions.ExternalRenderQueueChanges : 0) |
             (transparentSorting ? MeshOptimizationPermissions.TransparentSortingChanges : 0) |
             (shaderIndices ? MeshOptimizationPermissions.ShaderIndexChanges : 0) |
             (animatedMaterialDefaults ? MeshOptimizationPermissions.AnimatedMaterialDefaultChanges : 0);
@@ -51,7 +56,8 @@ namespace Noname.AvatarTools.Meshes
                 for (var current = scope.Root; current != context.AvatarRootTransform; current = current.parent) depth++;
                 var permissions = Permissions(component.AllowCoordinateSpaceChanges, component.ConvertRigidMeshes,
                     component.AllowMaterialSlotReordering, component.AllowTransparentSortingChanges, component.AllowShaderIndexChanges,
-                    component.AllowAnimatedMaterialDefaultChanges);
+                    component.AllowAnimatedMaterialDefaultChanges, component.AllowRepeatedPassReordering,
+                    component.AllowExternalRenderQueueChanges);
                 if (rules.Any(r => r.Scope.Root == scope.Root && r.Permissions != permissions))
                     throw new InvalidOperationException("Mesh Optimization Policies with the same scope and platform must use matching options.");
                 rules.Add(new Rule { Scope = scope, Depth = depth, Permissions = permissions });

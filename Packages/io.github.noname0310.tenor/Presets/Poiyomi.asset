@@ -1,0 +1,471 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e1908d5a8ebe448386340021084fd7ce, type: 3}
+  m_Name: Poiyomi
+  m_EditorClassIdentifier:
+  RequiredProperties:
+  - _MainTex
+  - _PoiGSAAThreshold
+  - _LightingAOMaps
+  Rules:
+  - Match: 0
+    Pattern: _MainTex
+    Action: 1
+  - Match: 0
+    Pattern: _MainTintTexture
+    Action: 1
+  - Match: 0
+    Pattern: _DetailTex
+    Action: 1
+  - Match: 0
+    Pattern: _BackFaceTexture
+    Action: 1
+  - Match: 0
+    Pattern: _RedTexture
+    Action: 1
+  - Match: 0
+    Pattern: _GreenTexture
+    Action: 1
+  - Match: 0
+    Pattern: _BlueTexture
+    Action: 1
+  - Match: 0
+    Pattern: _AlphaTexture
+    Action: 1
+  - Match: 0
+    Pattern: _DecalTexture
+    Action: 1
+  - Match: 0
+    Pattern: _DecalTexture1
+    Action: 1
+  - Match: 0
+    Pattern: _DecalTexture2
+    Action: 1
+  - Match: 0
+    Pattern: _DecalTexture3
+    Action: 1
+  - Match: 0
+    Pattern: _ShadowColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _Shadow2ndColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _Shadow3rdColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _AnisoColorMap
+    Action: 1
+  - Match: 0
+    Pattern: _Matcap
+    Action: 1
+  - Match: 0
+    Pattern: _Matcap2
+    Action: 1
+  - Match: 0
+    Pattern: _Matcap3
+    Action: 1
+  - Match: 0
+    Pattern: _Matcap4
+    Action: 1
+  - Match: 0
+    Pattern: _RimTex
+    Action: 1
+  - Match: 0
+    Pattern: _Rim2Tex
+    Action: 1
+  - Match: 0
+    Pattern: _RimColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _Rim2ColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _ReflectionColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _BacklightColorTex
+    Action: 1
+  - Match: 0
+    Pattern: _EmissionMap
+    Action: 1
+  - Match: 0
+    Pattern: _EmissionMap1
+    Action: 1
+  - Match: 0
+    Pattern: _EmissionMap2
+    Action: 1
+  - Match: 0
+    Pattern: _EmissionMap3
+    Action: 1
+  - Match: 0
+    Pattern: _OutlineTexture
+    Action: 1
+  - Match: 0
+    Pattern: _GlitterColorMap
+    Action: 1
+  - Match: 0
+    Pattern: _BumpMap
+    Action: 2
+    NormalScale: _BumpScale
+  - Match: 0
+    Pattern: _Bump2ndMap
+    Action: 2
+  - Match: 0
+    Pattern: _DetailNormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _BentNormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _RgbNormalR
+    Action: 2
+  - Match: 0
+    Pattern: _RgbNormalG
+    Action: 2
+  - Match: 0
+    Pattern: _RgbNormalB
+    Action: 2
+  - Match: 0
+    Pattern: _RgbNormalA
+    Action: 2
+  - Match: 0
+    Pattern: _Matcap0NormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _Matcap1NormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _Matcap2NormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _Matcap3NormalMap
+    Action: 2
+  - Match: 0
+    Pattern: _AlphaMask
+    Action: 3
+  - Match: 0
+    Pattern: _MainColorAdjustTexture
+    Action: 3
+  - Match: 0
+    Pattern: _Bump2ndScaleMask
+    Action: 3
+  - Match: 0
+    Pattern: _DetailMask
+    Action: 3
+  - Match: 0
+    Pattern: _BackFaceMask
+    Action: 3
+  - Match: 0
+    Pattern: _RGBMask
+    Action: 3
+  - Match: 0
+    Pattern: _RGBAMetallicMaps
+    Action: 3
+  - Match: 0
+    Pattern: _RGBASmoothnessMaps
+    Action: 3
+  - Match: 0
+    Pattern: _DecalMask
+    Action: 3
+  - Match: 0
+    Pattern: _LightingAOMaps
+    Action: 3
+  - Match: 0
+    Pattern: _LightingShadowMasks
+    Action: 3
+  - Match: 0
+    Pattern: _ShadowStrengthMask
+    Action: 3
+  - Match: 0
+    Pattern: _ShadowBorderMask
+    Action: 3
+  - Match: 0
+    Pattern: _MatcapMask
+    Action: 3
+  - Match: 0
+    Pattern: _Matcap2Mask
+    Action: 3
+  - Match: 0
+    Pattern: _Matcap3Mask
+    Action: 3
+  - Match: 0
+    Pattern: _Matcap4Mask
+    Action: 3
+  - Match: 0
+    Pattern: _CubeMapMask
+    Action: 3
+  - Match: 0
+    Pattern: _Set_RimLightMask
+    Action: 3
+  - Match: 0
+    Pattern: _RimMask
+    Action: 3
+  - Match: 0
+    Pattern: _Set_Rim2LightMask
+    Action: 3
+  - Match: 0
+    Pattern: _Rim2Mask
+    Action: 3
+  - Match: 0
+    Pattern: _SmoothnessTex
+    Action: 3
+  - Match: 0
+    Pattern: _MetallicGlossMap
+    Action: 3
+  - Match: 0
+    Pattern: _OutlineMask
+    Action: 3
+  - Match: 0
+    Pattern: _EmissionMask
+    Action: 3
+  - Match: 0
+    Pattern: _EmissionMask1
+    Action: 3
+  - Match: 0
+    Pattern: _EmissionMask2
+    Action: 3
+  - Match: 0
+    Pattern: _EmissionMask3
+    Action: 3
+  - Match: 0
+    Pattern: _GlitterMask
+    Action: 3
+  - Match: 0
+    Pattern: _MainGradationTex
+    Action: 0
+  - Match: 0
+    Pattern: _ToonRamp
+    Action: 0
+  - Match: 0
+    Pattern: _ClothDFG
+    Action: 0
+  - Match: 0
+    Pattern: _SDFShadingTexture
+    Action: 0
+  - Match: 0
+    Pattern: _EmissionScrollingCurve
+    Action: 0
+  - Match: 0
+    Pattern: _EmissionScrollingCurve1
+    Action: 0
+  - Match: 0
+    Pattern: _EmissionScrollingCurve2
+    Action: 0
+  - Match: 0
+    Pattern: _EmissionScrollingCurve3
+    Action: 0
+  - Match: 0
+    Pattern: _TextGlyphs
+    Action: 0
+  - Match: 0
+    Pattern: _PathingMap
+    Action: 0
+  - Match: 0
+    Pattern: _VideoPixelTexture
+    Action: 0
+  - Match: 0
+    Pattern: _VideoGameboyRamp
+    Action: 0
+  - Match: 0
+    Pattern: _DistortionFlowTexture
+    Action: 0
+  - Match: 0
+    Pattern: _DistortionFlowTexture1
+    Action: 0
+  - Match: 0
+    Pattern: _HeightMap
+    Action: 0
+  UV0Groups:
+  - Slots:
+    - _MainTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _MainTexUV
+    - _PoiParallax
+    - _MainPixelMode
+    - _MainTexStochastic
+  - Slots:
+    - _BumpMap
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _BumpMapUV
+    - _PoiParallax
+    - _BumpMapStochastic
+  - Slots:
+    - _Bump2ndMap
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Bump2ndMapUV
+    - _PoiParallax
+    - _Bump2ndMapStochastic
+  - Slots:
+    - _DetailTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _DetailTexUV
+    - _PoiParallax
+    - _DetailTexStochastic
+  - Slots:
+    - _DetailMask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _DetailMaskUV
+    - _PoiParallax
+    - _DetailMaskStochastic
+  - Slots:
+    - _DetailNormalMap
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _DetailNormalMapUV
+    - _PoiParallax
+    - _DetailNormalMapStochastic
+  - Slots:
+    - _RGBAMetallicMaps
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _RGBAMetallicMapsUV
+    - _PoiParallax
+    - _RGBAMetallicMapsStochastic
+  - Slots:
+    - _RGBASmoothnessMaps
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _RGBASmoothnessMapsUV
+    - _PoiParallax
+    - _RGBASmoothnessMapsStochastic
+  - Slots:
+    - _MainColorAdjustTexture
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _MainColorAdjustTextureUV
+    - _PoiParallax
+  - Slots:
+    - _MainTintTexture
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _MainTintTextureUV
+    - _PoiParallax
+  - Slots:
+    - _AlphaMask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _AlphaMaskUV
+    - _PoiParallax
+  - Slots:
+    - _LightingAOMaps
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _LightingAOMapsUV
+    - _PoiParallax
+  - Slots:
+    - _LightingShadowMasks
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _LightingShadowMasksUV
+    - _PoiParallax
+  - Slots:
+    - _MetallicGlossMap
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _MetallicGlossMapUV
+    - _PoiParallax
+  - Slots:
+    - _SmoothnessTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _SmoothnessTexUV
+    - _PoiParallax
+  - Slots:
+    - _BackFaceTexture
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _BackFaceTextureUV
+    - _PoiParallax
+  - Slots:
+    - _BackFaceMask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _BackFaceMaskUV
+    - _PoiParallax
+  - Slots:
+    - _Bump2ndScaleMask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Bump2ndScaleMaskUV
+    - _PoiParallax
+  - Slots:
+    - _RimColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _RimColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _Rim2ColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Rim2ColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _ReflectionColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _ReflectionColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _BacklightColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _BacklightColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _ShadowColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _ShadowColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _Shadow2ndColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Shadow2ndColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _Shadow3rdColorTex
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Shadow3rdColorTexUV
+    - _PoiParallax
+  - Slots:
+    - _MatcapMask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _MatcapMaskUV
+    - _PoiParallax
+  - Slots:
+    - _Matcap2Mask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Matcap2MaskUV
+    - _PoiParallax
+  - Slots:
+    - _Matcap3Mask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Matcap3MaskUV
+    - _PoiParallax
+  - Slots:
+    - _Matcap4Mask
+    SharedTiling: _UVSettingsTiling0
+    RequireZero:
+    - _Matcap4MaskUV
+    - _PoiParallax

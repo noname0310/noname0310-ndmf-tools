@@ -21,13 +21,20 @@ namespace Noname.AvatarTools.Materials
         internal readonly Dictionary<Material, HashSet<Renderer>> Materials = new();
         internal readonly Dictionary<Shader, string> Blocked = new();
         internal readonly Dictionary<Material, string> BlockedMaterials = new();
+        // A dedicated mip reduction can tolerate unrelated property blocks
+        // and ordinary particle draws. This never grants general permission
+        // to rewrite a material, redirect a sampler or share its storage.
+        // An independent ownership failure always revokes the exception.
+        internal readonly HashSet<Material> SurfaceResizeOnly = new();
         internal readonly HashSet<Shader> DirectShaderReferences = new();
+        internal readonly HashSet<Texture> ExternalTextures = new();
         internal readonly HashSet<Shader> ReferencedShaders = new();
         internal readonly List<AvatarAnimationIndex.BindingUse> Swaps = new();
         internal string Issue;
         internal void Block(Material material, string reason)
         {
             if (material == null) return;
+            SurfaceResizeOnly.Remove(material);
             BlockedMaterials.TryAdd(material, reason);
             BlockShader(material.shader, reason);
         }
@@ -75,8 +82,16 @@ namespace Noname.AvatarTools.Materials
                 if (preservedMaterial?.Invoke(pair.Key) == true || pair.Key.parent != null)
                     result.Block(pair.Key, "preserved material or Material Variant");
                 foreach (var renderer in pair.Value)
-                    if (!(renderer is MeshRenderer || renderer is SkinnedMeshRenderer) || eligible?.Invoke(renderer) == false || renderer.HasPropertyBlock())
+                {
+                    bool mesh = renderer is MeshRenderer || renderer is SkinnedMeshRenderer;
+                    if (eligible?.Invoke(renderer) == false || !mesh && !ParticleSurface(index, renderer))
                         result.Block(pair.Key, "preserved/unsupported renderer or MaterialPropertyBlock");
+                    else if ((!mesh || renderer.HasPropertyBlock()) && !result.BlockedMaterials.ContainsKey(pair.Key))
+                    {
+                        result.Block(pair.Key, "preserved/unsupported renderer or MaterialPropertyBlock");
+                        result.SurfaceResizeOnly.Add(pair.Key);
+                    }
+                }
             }
             snapshot ??= new SerializedReferenceSnapshot(); var visited = new HashSet<Object>();
             void Inspect(Object owner)
@@ -87,6 +102,9 @@ namespace Noname.AvatarTools.Materials
                 {
                     if (owner is Renderer renderer && renderers.Contains(renderer) && ConstantMaterialSlots.TrySlot(entry.Path, out _)) continue;
                     if (owner is Material owned && result.Materials.ContainsKey(owned) && entry.Path == "m_Shader") continue;
+                    if (entry.Value is Texture texture && (!(owner is Material container) || !result.Materials.ContainsKey(container) ||
+                        !entry.Path.StartsWith("m_SavedProperties.m_TexEnvs.", StringComparison.Ordinal)))
+                        result.ExternalTextures.Add(texture);
                     if (entry.Value is Material material)
                     {
                         result.Block(material, "material reference outside a remappable renderer slot");
@@ -108,7 +126,10 @@ namespace Noname.AvatarTools.Materials
                 foreach (var material in result.Materials.Keys) Inspect(material);
                 foreach (var use in index.Bindings.Where(u => u.Binding.isPPtrCurve))
                 foreach (var key in use.ObjectKeys ?? Array.Empty<ObjectReferenceKeyframe>())
+                {
+                    if (key.value is Texture texture) result.ExternalTextures.Add(texture);
                     if (!(key.value is Material || key.value is Shader)) Inspect(key.value);
+                }
                 foreach (var component in index.Avatar.GetComponentsInChildren<Component>(true)) Inspect(component);
                 foreach (var controller in index.Controllers)
                 foreach (var node in controller.AllReachableNodes())
@@ -119,6 +140,50 @@ namespace Noname.AvatarTools.Materials
             }
             catch (Exception exception) { result.Issue = "serialized shader/material references are incomplete: " + exception.Message; }
             return result;
+        }
+
+        // Plan all replacements before changing any object curve. The same
+        // clip can switch between several shaders, so rewriting by shader
+        // would restore an earlier key from a stale snapshot.
+        internal bool Replace(GameObject avatar, IReadOnlyDictionary<Material, Material> replacements,
+            SerializedReferenceSnapshot references, AvatarAnalysisSnapshot facts, Action<Object> referenceChanged)
+        {
+            references.Invalidate(AnalysisDomain.All);
+            facts?.Invalidate(externalMutation: true);
+            foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
+            {
+                var materials = renderer.sharedMaterials; bool changed = false;
+                for (int slot = 0; slot < materials.Length; slot++)
+                    if (materials[slot] != null && replacements.TryGetValue(materials[slot], out var replacement))
+                    { materials[slot] = replacement; changed = true; }
+                if (changed) { renderer.sharedMaterials = materials; references.Invalidate(renderer); referenceChanged?.Invoke(renderer); }
+            }
+            bool animationChanged = false;
+            foreach (var use in Swaps)
+            {
+                var keys = use.ObjectKeys.ToArray(); bool changed = false;
+                for (int i = 0; i < keys.Length; i++)
+                    if (keys[i].value is Material material && replacements.TryGetValue(material, out var replacement))
+                    { keys[i].value = replacement; changed = true; }
+                if (changed) { use.Clip.SetObjectCurve(use.Binding, keys); animationChanged = true; }
+            }
+            return animationChanged;
+        }
+
+        // A sprite sheet can select sprites backed by another object and
+        // a grid is sensitive to bleeding across frame boundaries. The
+        // narrow surface path accepts neither, including animated modules.
+        // https://docs.unity3d.com/2022.3/Documentation/Manual/PartSysTexSheetAnimModule.html
+        private static bool ParticleSurface(AvatarAnimationIndex index, Renderer renderer)
+        {
+            if (!(renderer is ParticleSystemRenderer) || !renderer.TryGetComponent<ParticleSystem>(out var system) ||
+                system.textureSheetAnimation.enabled) return false;
+            foreach (var use in index.ForObject(system))
+            {
+                if (!use.Complete || use.Binding.isPPtrCurve ||
+                    use.Binding.propertyName.StartsWith("UVModule.", StringComparison.Ordinal)) return false;
+            }
+            return true;
         }
 
         private static bool OwnedControllerReference(AvatarAnimationIndex index, Object owner, string path)

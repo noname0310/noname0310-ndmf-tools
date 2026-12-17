@@ -68,7 +68,7 @@ namespace Noname.AvatarTools.Editor
                             SurfaceNormalField previous, List<ContactEdge> selected, ContactDragPreview drag,
                             SurfaceOutput o)
         {
-            if (c.Visualization != ContactPreview.Deformed)
+            if (c.Visualization != ContactPreview.Deformed || c.AdaptSkinWeights)
                 PreviewSurface = s;
             Layer = c.LayerOf(s.Original);
             if (Layer > 0)
@@ -76,7 +76,7 @@ namespace Noname.AvatarTools.Editor
             Faces = Layer == 0 ? s.G.Faces : s.G.ContactTriangles;
             Direction = s.Direction;
             Group = group;
-            Weight = Layer == 0 ? c.GetOuterWeight(s.Original) : 1;
+            Weight = c.GetPressureWeight(s.Original);
             var g = s.G;
             int n = g.Count;
             Delta = new Vector3[n];
@@ -169,11 +169,13 @@ namespace Noname.AvatarTools.Editor
                 if (c.PreventFoldovers)
                     SurfaceOrientation.Limit(g, Delta);
             }
-            float fitScale = Layer == 0 ? Weight : Mathf.Min(1, c.GetSoftnessScale(s.Original));
+            // Apply the same weight to fit travel and the contact bounds. LayerCoupling
+            // still enforces the authored gap and the mesh's response to higher layers.
+            float fitScale = Layer == 0 ? Weight : Weight * Mathf.Min(1, c.GetSoftnessScale(s.Original));
             if (fitScale < 1)
                 for (int i = 0; i < n; i++)
                     Delta[i] *= fitScale;
-            drag?.Garment(c, o, s, gap, valid, influence, offsetTarget, fit, load);
+            drag?.Garment(c, o, s, gap, valid, influence, offsetTarget, fit, load, Delta);
             g.Scatter(Delta);
             for (int i = 0; i < n; i++)
                 Fitted[i] = g.P[i] + Delta[i];

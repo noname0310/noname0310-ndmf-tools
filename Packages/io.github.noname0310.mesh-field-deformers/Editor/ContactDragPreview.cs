@@ -63,7 +63,7 @@ namespace Noname.AvatarTools.Editor
 
         internal static void ShowWeight(ContactDeformation owner, SkinnedMeshRenderer renderer, float weight)
         {
-            if (owner.GetOuterWeight(renderer) == weight)
+            if (owner.GetPressureWeight(renderer) == weight)
                 End(owner);
             else
                 Show(owner, new Values(owner) { Garment = renderer, Weight = weight });
@@ -93,7 +93,7 @@ namespace Noname.AvatarTools.Editor
             foreach (var patch in preview.inner)
             {
                 patch.Press(owner, rest, value);
-                if (value.Garment == null && patch.OwnFit?.Profile == owner)
+                if (patch.OwnFit?.Profile == owner && (value.Garment == null || patch.Renderer == value.Garment))
                     patch.IncludeFit();
             }
             if (preview.Stack != null)
@@ -176,6 +176,7 @@ namespace Noname.AvatarTools.Editor
         // in the fitted shell. Keep a response at zero pressure as well.
         private struct Pull
         {
+            internal float Travel;
             internal float Gap, Offset, Freedom, Fit, Limit, Hem, Tension, Pressure, MaxIndent, StraightenRatio, Follow;
 
             internal float At(Values v, LayerPressure load, int i)
@@ -214,7 +215,7 @@ namespace Noname.AvatarTools.Editor
         }
 
         internal void Garment(ContactDeformation owner, SurfaceOutput o, ContactSurface s, float[] gap, float[] valid, float[] influence,
-                              float[] target, GarmentArap fit, LayerPressure load)
+                              float[] target, GarmentArap fit, LayerPressure load, Vector3[] motion)
         {
             var g = s.G;
             var rest = defaults[owner];
@@ -253,6 +254,11 @@ namespace Noname.AvatarTools.Editor
                     Tension = .04f * curvature / Mathf.Max(1, g.Neighbors[i].Count)
                 };
             }
+            // The final layer output also contains pressure from above and attachment.
+            // Keep just this fit's travel for the weight drag, before the joint solve.
+            if (owner.LayerOf(s.Original) > 0)
+                for (int i = 0; i < pulls.Length; i++)
+                    pulls[i].Travel = Vector3.Dot(motion[i], s.Direction[i]);
             outer.Add(new Patch(o, s, pulls, null, null, owner, load));
         }
 
@@ -363,7 +369,7 @@ namespace Noname.AvatarTools.Editor
             private readonly float[] displacement;
             internal readonly ContactDeformation Profile;
             internal SkinnedMeshRenderer Renderer => output.Original;
-            internal readonly float Weight;
+            internal readonly float Weight, InputWeight;
             private readonly int layer;
             private readonly float layerGap;
             internal Patch OwnFit;
@@ -391,8 +397,8 @@ namespace Noname.AvatarTools.Editor
                 Profile = c;
                 layer = c == null ? 0 : c.LayerOf(o.Original);
                 layerGap = layer == 0 ? 0 : c.GetFitGapMm(o.Original);
-                Weight = layer > 0 ? Mathf.Min(1, c.GetSoftnessScale(o.Original)) :
-                         c != null ? c.GetOuterWeight(o.Original) : 1;
+                InputWeight = c != null ? c.GetPressureWeight(o.Original) : 1;
+                Weight = layer > 0 ? InputWeight * Mathf.Min(1, c.GetSoftnessScale(o.Original)) : InputWeight;
                 var g = s.G;
                 int size = g.Count;
                 rep = g.Rep;
@@ -433,6 +439,13 @@ namespace Noname.AvatarTools.Editor
             {
                 if (value.Garment != null)
                 {
+                    if (layer > 0)
+                    {
+                        float scale = InputWeight > 0 ? value.Weight / InputWeight - 1 : 0;
+                        for (int i = 0; i < Shift.Length; i++)
+                            Shift[i] = pulls[rep[i]].Travel * scale;
+                        return;
+                    }
                     // The solved outer mesh already contains the ARAP deformation.
                     // Blend it directly, including tangential movement and folds.
                     if (output.Result == null || Weight <= 0)
@@ -492,8 +505,8 @@ namespace Noname.AvatarTools.Editor
                     {
                         // The nearest supporting garment estimates ownership during
                         // a drag. Mouse-up recomputes all overlapping constraints.
-                        Shift[i] = hit.Garment != null && hit.Garment.Renderer == value.Garment && hit.Garment.Weight > 0
-                                       ? displacement[i] * (value.Weight / hit.Garment.Weight - 1) : 0;
+                        Shift[i] = hit.Garment != null && hit.Garment.Renderer == value.Garment && hit.Garment.InputWeight > 0
+                                       ? displacement[i] * (value.Weight / hit.Garment.InputWeight - 1) : 0;
                         continue;
                     }
                     float change = hit.Recovery * volume;

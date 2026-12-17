@@ -38,7 +38,7 @@ namespace Noname.AvatarTools.Editor
                 var r = pick?.Renderer;
                 var surface = ContactGroup.ResolveSurface(r, root, proxies);
                 int layer = c.LayerOf(r);
-                bool active = layer > 0 ? c.AdditionalLayers[layer - 1].ApplyPressure :
+                bool active = layer > 0 ? c.AdditionalLayers[layer - 1].PressureWeightFor(r) > 0 :
                                          c.OuterMeshes.Contains(r) && c.GetOuterWeight(r) > 0;
                 if (surface == null || !active || !seen.Add(r) ||
                     r.sharedMesh == null || r.sharedMesh.vertexCount == 0)

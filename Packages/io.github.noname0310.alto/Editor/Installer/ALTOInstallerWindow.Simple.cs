@@ -176,6 +176,7 @@ namespace Noname.AvatarTools.Installer
 
         private void DrawSimpleMeshes()
         {
+            DrawMaterialExtensions();
             Frame("Mobile", "Body and face meshes", MobilePlatforms, draft.IncludeMobile, () =>
             {
                 Section("Hidden body regions", "Review the suggested body mesh and add other body meshes if needed. Every BlendShape is a candidate by default; only regions hidden in all tested views and poses are removed.");

@@ -39,6 +39,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             => mesh.GetBlendShapeFrameVertices(shape, frame, Vertices, Normals, Tangents);
         internal bool Affects(int i) => Nonzero(Vertices[i]) || Nonzero(Normals[i]) || Nonzero(Tangents[i]);
         private static bool Nonzero(Vector3 v) => v.x != 0 || v.y != 0 || v.z != 0;
+        internal void Clear()
+        {
+            Array.Clear(Vertices, 0, Vertices.Length);
+            Array.Clear(Normals, 0, Normals.Length);
+            Array.Clear(Tangents, 0, Tangents.Length);
+        }
+
         internal void Add(ShapeDelta other, float weight)
         {
             if (weight == 0) return;
@@ -62,12 +69,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal static DeformationRecipe CreateRecipe(OptimizationPlan plan, Func<ShapeGroup, bool> removeIneffectiveGroup = null)
         {
             var result = new DeformationRecipe { Frozen = new ShapeDelta(plan.Source.vertexCount),
-                Groups = plan.Groups.Select(g => g.ExactCopy ? null : new ShapeDelta(plan.Source.vertexCount)).ToArray() };
+                Groups = plan.Groups.Select(g => g.ExactCopy || g.Piecewise != null ? null : new ShapeDelta(plan.Source.vertexCount)).ToArray() };
             var buffer = new ShapeDelta(plan.Source.vertexCount);
-            foreach (var shape in plan.Frozen) AddAtWeight(plan.Source, shape.Index, shape.Weight, result.Frozen, buffer);
+            // The activity cutoff applies to an actual renderer weight. Keep
+            // continuous samples for assembly knots, which can themselves be
+            // below the cutoff and still influence interpolation above it.
+            foreach (var shape in plan.Frozen)
+                if (Math.Abs(shape.Weight) > SparseShapeFrame.InactiveWeight)
+                    AddAtWeight(plan.Source, shape.Index, shape.Weight, result.Frozen, buffer);
             for (int i = 0; i < plan.Groups.Count; i++)
             {
-                if (plan.Groups[i].ExactCopy) continue;
+                if (plan.Groups[i].ExactCopy || plan.Groups[i].Piecewise != null) continue;
                 foreach (var shape in plan.Groups[i].Inputs)
                     AddAtWeight(plan.Source, shape.Index, plan.Groups[i].Animation.FullDeltaFromZero ? 100 : shape.Weight,
                         result.Groups[i], buffer);
@@ -82,7 +94,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 foreach (var group in plan.Groups.ToArray())
                 {
                     var delta = result.Groups[index++];
-                    if (group.ExactCopy || removeIneffectiveGroup?.Invoke(group) == false || plan.Effects.HasEffect(delta)) retained.Add(delta);
+                    if (group.ExactCopy || removeIneffectiveGroup?.Invoke(group) == false ||
+                        (group.Piecewise != null ? group.Piecewise.Any(frame => frame.HasEffect(plan.Effects, buffer))
+                            : plan.Effects.HasEffect(delta))) retained.Add(delta);
                     else
                     {
                         plan.Ineffective.AddRange(group.Inputs);
@@ -108,7 +122,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             }
             frames.Sort((a, b) => a.weight.CompareTo(b.weight));
             if (frames.Count < 2) throw new InvalidOperationException("A blendshape has no usable frame range.");
-            // Unity drops the preceding frame's contribution above the last frame,
+            // Legacy clamping uses the channel's own extrema, including its
+            // implicit zero. Match the player both in static baking and when
+            // interpolating a missing frame during mesh assembly.
+            // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/PlayerSettings-legacyClampBlendShapeWeights.html
+            float min = frames[0].weight, max = frames[frames.Count - 1].weight;
+            if ((weight < min || weight > max) && UnityEditor.PlayerSettings.legacyClampBlendShapeWeights)
+            {
+                weight = Mathf.Clamp(weight, min, max);
+                if (weight == 0) return;
+            }
+            // Without clamping, Unity drops the preceding frame above the last frame,
             // but still uses its weight as the lower end of the extrapolation range.
             // This differs from extrapolating the final interpolation segment.
             if (weight > frames[frames.Count - 1].weight)
@@ -157,6 +181,23 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 mesh.ClearBlendShapes();
                 var removed = new HashSet<int>(plan.Removed.Select(s => s.Index));
                 var buffer = new ShapeDelta(mesh.vertexCount);
+                var poses = plan.Poses.Where(p => p.Frame != null).ToDictionary(p => p.Name, p => p.Frame);
+                void WriteGroup(int index)
+                {
+                    var group = plan.Groups[index];
+                    if (poses.TryGetValue(group.Name, out var pose))
+                    {
+                        pose.WriteTo(mesh, group.Name, buffer);
+                        return;
+                    }
+                    if (group.Piecewise != null)
+                    {
+                        foreach (var frame in group.Piecewise) frame.WriteTo(mesh, group.Name, buffer);
+                        return;
+                    }
+                    var delta = recipe.Groups[index];
+                    mesh.AddBlendShapeFrame(group.Name, 100, delta.Vertices, delta.Normals, delta.Tangents);
+                }
                 var replacements = new Dictionary<int, int>();
                 for (int i = 0; i < plan.Groups.Count; i++)
                     if (plan.Groups[i].SourceSlot >= 0) replacements.Add(plan.Groups[i].SourceSlot, i);
@@ -169,8 +210,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         var group = plan.Groups[index];
                         if (!group.ExactCopy)
                         {
-                            var delta = recipe.Groups[index];
-                            mesh.AddBlendShapeFrame(group.Name, 100, delta.Vertices, delta.Normals, delta.Tangents);
+                            WriteGroup(index);
                             continue;
                         }
                         union.Read(plan.Source, shape, 0);
@@ -189,6 +229,11 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         mesh.AddBlendShapeFrame(group.Name, 100, union.Vertices, union.Normals, union.Tangents);
                     }
                     if (removed.Contains(shape)) continue;
+                    if (poses.TryGetValue(plan.Source.GetBlendShapeName(shape), out var replacement))
+                    {
+                        replacement.WriteTo(mesh, plan.Source.GetBlendShapeName(shape), buffer);
+                        continue;
+                    }
                     for (int frame = 0; frame < plan.Source.GetBlendShapeFrameCount(shape); frame++)
                     {
                         buffer.Read(plan.Source, shape, frame);
@@ -199,8 +244,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 for (int i = 0; i < plan.Groups.Count; i++)
                 {
                     if (plan.Groups[i].SourceSlot >= 0) continue;
-                    var delta = recipe.Groups[i];
-                    mesh.AddBlendShapeFrame(plan.Groups[i].Name, 100, delta.Vertices, delta.Normals, delta.Tangents);
+                    WriteGroup(i);
                 }
                 if (vertices != null)
                 {
@@ -219,6 +263,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             for (int i = 0; i < plan.Source.blendShapeCount; i++)
                 defaults[plan.Source.GetBlendShapeName(i)] = plan.Renderer.GetBlendShapeWeight(i);
             foreach (var group in plan.Groups) defaults[group.Name] = group.DefaultWeight;
+            foreach (var pose in plan.Poses) defaults[pose.Name] = pose.DefaultWeight;
             var bounds = plan.Renderer.localBounds;
             plan.Renderer.sharedMesh = output;
             // Assigning a rewritten mesh must not change the fixed AABB used by

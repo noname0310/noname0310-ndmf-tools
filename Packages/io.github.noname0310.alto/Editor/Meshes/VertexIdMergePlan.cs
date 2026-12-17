@@ -107,6 +107,11 @@ namespace Noname.AvatarTools.Meshes
                             // Shader adaptation must not reset the source material's draw order.
                             material.renderQueue = original.renderQueue;
                             material.shaderKeywords = original.shaderKeywords;
+                            if (!VrcFallbackPropertyContract.SameSelection(original, material))
+                            {
+                                Object.DestroyImmediate(material);
+                                throw new InvalidOperationException("Vertex-ID adapter would change material keyword or fallback selection");
+                            }
                             if (uniform) material.SetInteger(ShaderVertexIdRewriter.OffsetProperty, offset);
                             materials.Add(materialKey, material); plan.generated.Add(material);
                         }

@@ -8,7 +8,7 @@ namespace Noname.AvatarTools.Editor
     {
         // Project onto the original normal. The signed area is quadratic in the
         // blend weight, so testing just the final pose can miss an inversion.
-        private static bool Safe(Vector3 a, Vector3 b, Vector3 da, Vector3 db)
+        internal static bool Safe(Vector3 a, Vector3 b, Vector3 da, Vector3 db)
             => Margin(a, b, da, db, out _, out _, out _) >= 0;
 
         private static float Margin(Vector3 a, Vector3 b, Vector3 da, Vector3 db,

@@ -17,7 +17,12 @@ namespace Noname.AvatarTools.Materials
     {
         internal ALTOTraceAndOptimizeMaterials Component;
         internal OptimizationBuildScope Scope;
-        internal bool Clean, Share, BakeLilToon, BakeShaderInputs, RemoveResources;
+        internal bool Clean, Share, BakeLilToon, BakeShaderInputs, RemoveResources, OptimizeTextures, MergeSlots;
+        internal MaterialMergeStrategy Strategy;
+        internal MaterialOutputProcessor Processor;
+        internal OptimizationBuildScope ProcessorScope;
+        internal bool Encoded, PackedTextures;
+        internal bool HasFinalWork => BakeShaderInputs || RemoveResources || OptimizeTextures || MergeSlots || Processor != null;
         internal readonly HashSet<ObjectReference> Preserved = new();
         internal readonly List<(Renderer Original, bool Protected)> Inputs = new();
     }
@@ -37,6 +42,9 @@ namespace Noname.AvatarTools.Materials
                 state.BakeLilToon = component.BakeLilToonMainTextures;
                 state.BakeShaderInputs = component.BakeConstantShaderInputs;
                 state.RemoveResources = component.RemoveUnusedMaterialResources;
+                state.OptimizeTextures = component.OptimizeTextureStorage;
+                state.MergeSlots = component.MergeCompatibleMaterials;
+                state.Strategy = component.MergeStrategy;
                 foreach (var material in (component.PreserveMaterials ?? new()).Where(m => m != null)) state.Preserved.Add(ObjectRegistry.GetReference(material));
             }
             foreach (var component in all.Except(enabled)) Object.DestroyImmediate(component);
@@ -101,12 +109,102 @@ namespace Noname.AvatarTools.Materials
             var services = lease.Services;
             var entries = services.ControllerContext.Controllers.Where(e => !(e.Key is Object owner) || owner != null)
                 .ToDictionary(e => e.Key, e => e.Value);
-            int changes = SpecializeFinal(context, entries, ParameterPolicyPass.Resolve(context, entries),
-                services.ObjectPathRemapper.GetVirtualToRealPathMap(), context.AssetSaver.SaveAsset);
+            var policy = ParameterPolicyPass.Resolve(context, entries);
+            IReadOnlyDictionary<string, string> Paths() => services.ObjectPathRemapper.GetVirtualToRealPathMap();
+            int changes = SpecializeFinal(context, entries, policy, Paths(), context.AssetSaver.SaveAsset);
             // Manual NDMF builds have no later SDK finalizer. New immutable
             // shader inputs can expose more mesh/consumer simplifications here
             // too, using the same controllers and current path remapper.
             if (changes != 0) OptimizationFixedPoint.Apply(context, includeMeshes: true);
+            PackFinal(context, entries, policy, Paths, context.AssetSaver.SaveAsset, () =>
+            {
+                OptimizationFixedPoint.Apply(context, includeMeshes: true);
+                if (SpecializeFinal(context, entries, policy, Paths(), context.AssetSaver.SaveAsset) != 0)
+                    OptimizationFixedPoint.Apply(context, includeMeshes: true);
+            });
+        }
+
+        // Run only after the one-shot generators (atlas and reduction) have
+        // consumed their inputs. Always converge the cheaper rewrites and the
+        // ordinary mesh pass before assigning irreversible material rows.
+        internal static void PackFinal(BuildContext context, IDictionary<object, VirtualAnimatorController> entries,
+            ResolvedParameterPolicy policy, Func<IReadOnlyDictionary<string, string>> paths, Action<Object> save, Action settle,
+            bool sdkAvatarBundle = false)
+        {
+            var state = context.GetState<MaterialOptimizationState>();
+            if (state.Scope == null || policy.Uncertain || !state.OptimizeTextures && !state.MergeSlots && state.Processor == null) return;
+            var analysis = context.GetState<OptimizationAnalysis>();
+            var objects = context.GetState<ObjectOptimizationState>();
+            var report = context.GetState<OptimizationBuildReport>();
+            var target = context.GetState<OptimizationBuildEnvironment>().Target;
+            var avatar = context.AvatarRootObject;
+            var meshes = context.GetState<Meshes.MeshOptimizationState>();
+            bool Eligible(Renderer r) => state.Scope.Contains(r.transform) && !objects.Protected(r) && !ProtectedInput(state, r);
+            bool Preserved(Material m) => state.Preserved.Contains(ObjectRegistry.GetReference(m));
+            var programs = new MaterialOutputInputs.Programs
+            {
+                BundleVariants = sdkAvatarBundle ? AvatarShaderVariants.Capture(target) : default
+            };
+            bool dirty = false;
+            OptimizationChanges Pack()
+            {
+                if (dirty) { settle(); dirty = false; }
+                if (state.PackedTextures) return default;
+                var inputs = new MaterialOutputInputs(avatar, analysis.Avatar(avatar, entries, paths?.Invoke(), policy.Preserved),
+                    analysis.Shaders, Eligible, Preserved, target, programs);
+                if (inputs.Issue != null)
+                {
+                    report.Messages.Add("Material packing retained inputs: " + inputs.Issue);
+                    return default;
+                }
+                if (state.OptimizeTextures)
+                {
+                    using var interval = OptimizationMeasurement.Begin(report, "Step", "texture storage and sharing");
+                    var compacted = TextureStorageOptimization.Apply(inputs, state.Share, save, report.Messages, state.Processor);
+                    interval?.Complete();
+                    if (compacted.Count != 0) { dirty = true; return compacted; }
+                }
+                bool Encode(Renderer r) => Eligible(r) && state.ProcessorScope.Contains(r.transform);
+                if (state.Processor != null && !state.Encoded)
+                {
+                    var scoped = new MaterialOutputInputs(avatar, inputs.Facts, analysis.Shaders, Encode, Preserved, target, programs);
+                    if (scoped.Issue != null) { report.Messages.Add("Material encoder retained inputs: " + scoped.Issue); return default; }
+                    state.Encoded = true;
+                    using var interval = OptimizationMeasurement.Begin(report, "Step", "texture encoding");
+                    var encoded = MaterialTextureReplacements.Apply(state.Processor, scoped, save, report.Messages);
+                    interval?.Complete();
+                    if (encoded.Count != 0) { dirty = true; return encoded; }
+                }
+                if (state.MergeSlots)
+                {
+                    if (state.BakeShaderInputs)
+                    {
+                        var policyForDraw = context.GetState<OptimizationPolicy>();
+                        inputs.DrawConstants = new SharedShaderConstants.DrawInputs(inputs.Index,
+                            r => policyForDraw.AllowsShaderConstantFolding(r.transform));
+                    }
+                    using var merge = OptimizationMeasurement.Begin(report, "Step", "compatible material draws");
+                    var draws = MaterialDrawOptimization.Apply(inputs, state.Strategy, meshes,
+                        context.GetState<BlendShapeOptimization.OptimizationState>().Provenance, save, report.Messages,
+                        state.Processor, state.ProcessorScope);
+                    merge?.Complete();
+                    if (draws.Count != 0) { dirty = true; return draws; }
+                }
+                // Run only once the physical material layout is stable. A
+                // generated view must not split an otherwise mergeable draw.
+                if (state.Processor?.UsesTextureViews != true ||
+                    !SharedShaderConstantSource.SupportedTarget(target)) return default;
+                state.PackedTextures = true;
+                using var pack = OptimizationMeasurement.Begin(report, "Step", "shared texture views");
+                var final = new MaterialOutputInputs(avatar, inputs.Facts, analysis.Shaders, Encode, Preserved, target, programs);
+                if (final.Issue != null) { report.Messages.Add("Texture packing retained inputs: " + final.Issue); return default; }
+                var changes = MaterialTexturePacking.Apply(state.Processor, final, save, report.Messages);
+                dirty = changes.Count != 0;
+                pack?.Complete();
+                return changes;
+            }
+            OptimizationWorklist.Run(new[] { OptimizationWorklist.Stage.WithChanges("final material packing",
+                AnalysisDomain.All, AnalysisDomain.All, Pack) }, report: report, invalidateChanges: analysis.Invalidate);
         }
 
         internal static int SpecializeFinal(BuildContext context, IDictionary<object, VirtualAnimatorController> entries,

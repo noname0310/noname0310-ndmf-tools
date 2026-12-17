@@ -28,6 +28,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             private bool capturedInitialPermission;
             private bool capturedNumericalPermission;
             internal bool MergeProportional => Scopes.All(s => s.MergeProportional);
+            internal bool OptimizeCumulative => Scopes.All(s => s.OptimizeCumulative);
             internal bool IgnoreUnreachable => Scopes.All(s => s.IgnoreUnreachableStates);
             internal bool RemoveIneffective => Scopes.All(s => s.RemoveIneffective);
             internal bool FreezeConstants => Scopes.All(s => s.FreezeConstants);

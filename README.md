@@ -7,13 +7,15 @@ NDMF tools for various avatar modifications.
 | [Mesh Field Deformers](Packages/io.github.noname0310.mesh-field-deformers/README.md) | Adjust clothing offsets, fit garments and deform soft surfaces with contact corrections. | ALTO, NDMF, Unity Collections, Unity Burst |
 | [BlendShape Pose Override](Packages/io.github.noname0310.blendshape-pose-override/README.md) | Replace blendshapes with poses authored in animation clips. | NDMF, Modular Avatar, VRChat Avatars SDK |
 | [ALTO](Packages/io.github.noname0310.alto/README.md) | Static analysis-based optimization of avatar logic, parameters, meshes, materials and physics. | NDMF, VRChat Avatars SDK |
+| [TENOR](Packages/io.github.noname0310.tenor/README.md) | Reduce texture memory and encode texture samples for shared material slots. | ALTO, NDMF, VRChat Avatars SDK, TexTransTool |
 
 ## Development
 
 Install the dependencies in a Unity 2022.3 avatar project using VCC. NDMF and
 Modular Avatar are available from <https://vpm.nadena.dev/vpm.json>. Local UPM
 references do not install `vpmDependencies`; install those dependencies with VCC
-before connecting the local packages.
+before connecting the local packages. TENOR also uses
+[TexTransTool](https://vpm.rs64.net/vpm.json).
 
 Clone this repository and reference its package folders from the host Unity
 project's `Packages/manifest.json`. For the following sibling checkout layout:
@@ -29,7 +31,8 @@ Add these entries to the existing `dependencies` object:
 ```json
 "io.github.noname0310.mesh-field-deformers": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.mesh-field-deformers",
 "io.github.noname0310.blendshape-pose-override": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.blendshape-pose-override",
-"io.github.noname0310.alto": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.alto"
+"io.github.noname0310.alto": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.alto",
+"io.github.noname0310.tenor": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.tenor"
 ```
 
 Paths are relative to the directory containing `manifest.json`. For a different
@@ -45,12 +48,13 @@ To expose the package tests, merge these names into the host manifest's top-leve
 "testables": [
   "io.github.noname0310.mesh-field-deformers",
   "io.github.noname0310.blendshape-pose-override",
-  "io.github.noname0310.alto"
+  "io.github.noname0310.alto",
+  "io.github.noname0310.tenor"
 ]
 ```
 
-Run `Noname.MeshFieldDeformers.Tests`, `Noname.BlendShapePoseOverride.Tests`, and
-`Noname.ALTO.Tests` in Unity Test Runner's EditMode.
+Run `Noname.MeshFieldDeformers.Tests`, `Noname.BlendShapePoseOverride.Tests`,
+`Noname.ALTO.Tests` and `Noname.TENOR.Tests` in Unity Test Runner's EditMode.
 The test assemblies require a VRChat Avatars SDK project.
 With Modular Avatar installed, also run `Noname.ALTO.ModularAvatar.Tests`
 to verify platform-filter integration.

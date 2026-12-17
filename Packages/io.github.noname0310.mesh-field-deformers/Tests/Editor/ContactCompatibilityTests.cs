@@ -130,6 +130,7 @@ namespace Noname.AvatarTools.Tests
                 boneIndex0 = 0, weight0 = i == 0 ? 1 : .75f, boneIndex1 = 1, weight1 = i == 0 ? 0 : .25f
             }).ToArray();
             var before = body.bones;
+            var weights = mesh.boneWeights;
             var c = Contact(body, shell);
             c.InnerMeshes.Add(control);
             SampleScale(proxy, Vector3.one * float.NaN);
@@ -137,6 +138,7 @@ namespace Noname.AvatarTools.Tests
             Solve(c);
             Assert.AreEqual(before, body.bones);
             Assert.IsTrue(float.IsNaN(proxy.localScale.x));
+            CollectionAssert.AreEqual(weights, body.sharedMesh.boneWeights);
             // Deliberately bake the restored NaN switch. Unity reports the
             // invalid bounds before returning the hidden vertices.
             LogAssert.Expect(LogType.Assert, "Invalid AABB result");
@@ -154,6 +156,7 @@ namespace Noname.AvatarTools.Tests
         {
             var body = Clothing(0);
             var shell = Clothing(-.001f);
+            shell.name = "Outer";
             var switchBone = new GameObject("Visibility").transform;
             switchBone.SetParent(body.rootBone, false);
             body.bones = new[] { switchBone };
@@ -162,11 +165,53 @@ namespace Noname.AvatarTools.Tests
             invalid.SetParent(shell.rootBone, false);
             shell.bones = new[] { invalid };
             SampleScale(invalid, new Vector3(float.NaN, 1, 1));
-            LogAssert.Expect(LogType.Assert, "Invalid AABB result");
+            // The palette check must reject this before BakeMesh computes bounds.
             var error = Assert.Throws<InvalidOperationException>(() => Solve(Contact(body, shell)));
             StringAssert.Contains("non-finite", error.Message);
+            StringAssert.Contains(invalid.name, error.Message);
+            StringAssert.Contains(shell.name, error.Message);
             Assert.AreSame(switchBone, body.bones[0]);
             Assert.IsTrue(float.IsNaN(switchBone.localScale.x));
+        }
+
+        [Test]
+        public void AnEmptyContactSetupDoesNotSampleTheInnerSkin()
+        {
+            var body = Clothing(0);
+            var bone = new GameObject("Invalid").transform;
+            bone.SetParent(body.rootBone, false);
+            body.bones = new[] { bone };
+            SampleScale(bone, new Vector3(float.NaN, 1, 1));
+            var source = body.sharedMesh;
+            Solve(Contact(body));
+            Assert.AreSame(source, body.sharedMesh);
+            Assert.AreSame(bone, body.bones[0]);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnusedNonFiniteBonesDoNotBlockContact(bool outsideInfluenceLimit)
+        {
+            var body = Clothing(0);
+            var shell = Clothing(-.001f);
+            var unused = new GameObject("Unused").transform;
+            unused.SetParent(body.rootBone, false);
+            body.bones = new[] { body.rootBone, unused };
+            body.sharedMesh.bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity };
+            if (outsideInfluenceLimit)
+            {
+                body.quality = SkinQuality.Bone1;
+                body.sharedMesh.boneWeights = Enumerable.Repeat(new BoneWeight
+                {
+                    boneIndex0 = 0, weight0 = .75f, boneIndex1 = 1, weight1 = .25f
+                }, 3).ToArray();
+            }
+            SampleScale(unused, new Vector3(float.NaN, 1, 1));
+            Solve(Contact(body, shell));
+            Assert.AreSame(unused, body.bones[1]);
+            Assert.IsTrue(float.IsNaN(unused.localScale.x));
+            unused.localScale = Vector3.one;
+            Assert.That(Bake(body)[0].z, Is.EqualTo(-.0015f).Within(1e-5));
         }
 
         private void SampleScale(Transform bone, Vector3 value)

@@ -16,8 +16,13 @@ namespace Noname.AvatarTools.Analysis
     {
         private readonly string[][] variants;
         private readonly HashSet<string> represented;
-        private NativeShaderVariants(string[][] variants)
-        { this.variants = variants; represented = variants.SelectMany(v => v).ToHashSet(StringComparer.Ordinal); }
+        private readonly int[] types;
+        internal NativeShaderVariants(string[][] variants, int[] types)
+        {
+            this.variants = variants;
+            this.types = types;
+            represented = variants.SelectMany(v => v).ToHashSet(StringComparer.Ordinal);
+        }
 
         internal static NativeShaderVariants Read(Shader shader, int maximum)
         {
@@ -38,13 +43,46 @@ namespace Noname.AvatarTools.Analysis
                     throw new InvalidOperationException("native shader variant enumeration is incomplete");
                 if (entries.Length > maximum) throw new InvalidOperationException("native shader variant enumeration exceeded its bound");
                 return new NativeShaderVariants(entries.Select(e => e.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray()).ToArray());
+                    .Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray()).ToArray(), types);
             }
             finally { UnityEngine.Object.DestroyImmediate(exclusions); }
         }
 
         internal string[][] Project(LocalKeyword[] stageKeywords, int maximum)
             => Project(variants, represented, stageKeywords.Select(k => k.name), maximum);
+
+        internal static PassType? LightMode(string tag) => tag?.ToUpperInvariant() switch
+        {
+            "FORWARDBASE" => PassType.ForwardBase,
+            "FORWARDADD" => PassType.ForwardAdd,
+            "SHADOWCASTER" => PassType.ShadowCaster,
+            "DEFERRED" => PassType.Deferred,
+            "META" => PassType.Meta,
+            _ => null
+        };
+
+        // The native collection identifies a light mode, not a pass index.
+        // Keep all alternatives for repeated passes and recover any keyword
+        // that this projection cannot account for as an independent choice.
+        internal string[][] Project(PassType? type, IEnumerable<string> stageKeywords, int maximum)
+        {
+            var scope = stageKeywords.ToArray();
+            if (type.HasValue && types != null && variants.Length == types.Length)
+            {
+                var matches = new List<string[]>();
+                for (int i = 0; i < variants.Length; i++)
+                    if (types[i] == (int)type.Value) matches.Add(variants[i]);
+                if (matches.Count != 0)
+                {
+                    var names = matches.SelectMany(v => v).ToHashSet(StringComparer.Ordinal);
+                    // A keyword present only on another pass type can also mean
+                    // an ambiguous native inventory. Preserve the wider union.
+                    if (!scope.Any(k => represented.Contains(k) && !names.Contains(k)))
+                        return Project(matches, names, scope, maximum);
+                }
+            }
+            return Project(variants, represented, scope, maximum);
+        }
 
         internal static string[][] Project(IEnumerable<string[]> variants, ISet<string> represented,
             IEnumerable<string> stageKeywords, int maximum)
@@ -70,8 +108,6 @@ namespace Noname.AvatarTools.Analysis
             }
             if (projected.Count == 0 || projected.Count > maximum)
                 throw new InvalidOperationException("native shader stage alternatives exceed the validation bound");
-            // Union across all pass types is deliberately conservative. Native
-            // pass types are not unique identifiers for repeated ShaderLab passes.
             return projected.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value).ToArray();
         }
     }

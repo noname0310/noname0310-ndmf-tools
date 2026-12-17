@@ -106,7 +106,7 @@ namespace Noname.AvatarTools.Build
                 session.Context.GetState<AnimatorOptimizationState>().Settings?.Enabled != true &&
                 !session.Context.GetState<MeshOptimizationState>().Enabled &&
                 session.Context.GetState<OptimizationState>().Scopes.Count == 0 &&
-                !session.Context.GetState<Materials.MaterialOptimizationState>().BakeShaderInputs &&
+                !session.Context.GetState<Materials.MaterialOptimizationState>().HasFinalWork &&
                 !session.Context.GetState<PhysBoneOptimizationState>().Enabled &&
                 !session.Context.GetState<MaterialAtlas.MaterialAtlasState>().Pending &&
                 !MeshRendererSettingsOverridePass.HasPendingOutputs(session.Context) &&
@@ -159,6 +159,8 @@ namespace Noname.AvatarTools.Build
             current.OnActivate(session.Context);
             var analysis = session.Context.GetState<OptimizationAnalysis>();
             analysis.Invalidate(AnalysisDomain.All);
+            using var shaderAssets = new GeneratedShaderAssets();
+            Action<Object> saveMaterial = saveForTests ?? shaderAssets.Wrap(session.AssetContainer, analysis, saver.SaveAsset);
             try
             {
                 var finalEntries = current.Controllers.Where(e => !(e.Key is Object owner) || owner != null)
@@ -195,19 +197,14 @@ namespace Noname.AvatarTools.Build
                     session.Context.GetState<MeshOptimizationState>(),
                     prepareTransport ? null : () => ALTOPlugin.ApplyFinal(session.Context, finalEntries, policy, saveForTests ?? saver.SaveAsset),
                     prepareTransport ? null : () => Materials.MaterialOptimizationPass.SpecializeFinalChanges(session.Context, finalEntries, policy,
-                        null, saveForTests ?? saver.SaveAsset), analysis, runtimeDependenciesOnly: !prepareTransport);
+                        null, saveMaterial), analysis, runtimeDependenciesOnly: !prepareTransport);
                 SettleOutputs();
-                if (!prepareTransport && MaterialAtlas.MaterialAtlasPass.ApplyFinal(session.Context, finalEntries, null,
-                    saveForTests ?? saver.SaveAsset)) SettleOutputs();
-                if (!prepareTransport && session.Context.GetState<MeshReduction.MeshReductionState>().Pending)
-                {
-                    using var reduction = OptimizationMeasurement.Begin(session.Report, "SDK finalizer", "mesh reduction");
-                    MeshReduction.MeshReductionPass.ApplyFinal(session.Context, finalEntries, null, saveForTests ?? saver.SaveAsset);
-                    reduction?.Complete();
-                    // Reduction changes topology once. Downstream assembly and dead
-                    // output removal can now converge without reducing that result again.
-                    SettleOutputs();
-                }
+                if (!prepareTransport)
+                    MaterialAtlas.MaterialAtlasPass.FinishGeometry(session.Context, finalEntries, null,
+                        saveForTests ?? saver.SaveAsset, SettleOutputs);
+                if (!prepareTransport)
+                    Materials.MaterialOptimizationPass.PackFinal(session.Context, finalEntries, policy, null,
+                        saveMaterial, SettleOutputs, sdkAvatarBundle: saveForTests == null);
                 MaterialAtlas.MaterialAtlasPass.ValidateOmittedInputs(session.Context, finalEntries, null, policy.Preserved);
             }
             finally

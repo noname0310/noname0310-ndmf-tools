@@ -8,7 +8,24 @@ namespace Noname.AvatarTools.Materials
     {
         public override void OnInspectorGUI()
         {
-            serializedObject.Update(); DrawPropertiesExcluding(serializedObject, "m_Script");
+            serializedObject.Update();
+            var iterator = serializedObject.GetIterator();
+            if (iterator.NextVisible(true))
+            {
+                do
+                {
+                    if (iterator.propertyPath == "m_Script") continue;
+                    if (iterator.propertyPath == nameof(ALTOTraceAndOptimizeMaterials.MergeStrategy))
+                    {
+                        if (!serializedObject.FindProperty(nameof(ALTOTraceAndOptimizeMaterials.MergeCompatibleMaterials)).boolValue) continue;
+                        using (new EditorGUI.IndentLevelScope()) EditorGUILayout.PropertyField(iterator);
+                        if (iterator.enumValueIndex == (int)MaterialMergeStrategy.MinimizeMaterialSlots)
+                            EditorGUILayout.HelpBox("Fewer material slots can improve avatar ranking but increase GPU time. The original VRChat Safety Fallback must still match.", MessageType.Info);
+                        continue;
+                    }
+                    EditorGUILayout.PropertyField(iterator, true);
+                } while (iterator.NextVisible(false));
+            }
             var settings = (ALTOTraceAndOptimizeMaterials)target;
             var scope = settings.ScopeRoot != null ? settings.ScopeRoot : settings.transform;
             EditorGUILayout.HelpBox("Mesh and skinned renderers in '" + scope.name + "', including generated renderers and safe material-swap clips, are considered. " +

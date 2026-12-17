@@ -204,6 +204,44 @@ namespace Noname.AvatarTools.Analysis
                 yield return (start, cursor - start, cursor < tokens.Length ? tokens[cursor] : null);
             }
         }
+        private PpValue Predicate(PpToken[] tokens, string file, PpState state)
+        {
+            PpToken[][] expansions;
+            try { expansions = Expand(tokens, state, true); }
+            catch (PpException exception) when (abstractLocations && exception.SymbolicPaste)
+            {
+                // A paste can name any macro, including a function or a counter.
+                // Explore both arms with the entire predicate unknown and forbid
+                // variant pruning. Unresolved pastes in emitted code still fail.
+                state.Budget.DialectEffects |= PpDialectEffects.IndeterminateGuard;
+                state.Counter = new PpValue(null);
+                NonlocalCounterObserved = true;
+                return new PpValue(null);
+            }
+            bool allTrue = true, allFalse = true;
+            BigInteger dependencies = BigInteger.Zero;
+            foreach (var expanded in expansions)
+            {
+                foreach (var token in expanded)
+                {
+                    if (token.Text != "?") continue;
+                    state.Budget.DialectEffects |= PpDialectEffects.Conditional;
+                    if (dialect == PpDialect.UnityCaching) throw new PpException("Unity conditional operators require compiler preprocessing");
+                    break;
+                }
+                PpValue value;
+                try { value = PpExpression.Evaluate(expanded); }
+                catch (PpException exception)
+                { throw new PpException(exception.Message + " in " + file + ": " + PpLexer.Spell(expanded), exception.HitLimit); }
+                allTrue &= value.Truth == true; allFalse &= value.Truth == false;
+                dependencies |= value.Dependencies;
+            }
+            if (expansions.Length == 0) throw new PpException("Empty conditional expansion");
+            bool? truth = allTrue ? true : allFalse ? false : null;
+            return new PpValue(truth.HasValue ? truth.Value ? 1UL : 0UL : null,
+                dependencies);
+        }
+
         private void Conditional(PpInstruction instruction, int index, string file, PpState state, BigInteger guard, int depth)
         {
             if (index == instruction.Branches.Count) return;
@@ -214,32 +252,7 @@ namespace Noname.AvatarTools.Analysis
                 IdentifierOperand(arm.Condition, arm.Directive); condition = Defined(state, arm.Condition[0].Text);
                 if (arm.Directive == "ifndef" && condition.Bits.HasValue) condition = new PpValue(condition.Truth.Value ? 0UL : 1UL, condition.Dependencies);
             }
-            else
-            {
-                var expansions = Expand(arm.Condition, state, true);
-                bool allTrue = true, allFalse = true;
-                BigInteger dependencies = BigInteger.Zero;
-                foreach (var expanded in expansions)
-                {
-                    foreach (var token in expanded)
-                    {
-                        if (token.Text != "?") continue;
-                        state.Budget.DialectEffects |= PpDialectEffects.Conditional;
-                        if (dialect == PpDialect.UnityCaching) throw new PpException("Unity conditional operators require compiler preprocessing");
-                        break;
-                    }
-                    PpValue value;
-                    try { value = PpExpression.Evaluate(expanded); }
-                    catch (PpException exception)
-                    { throw new PpException(exception.Message + " in " + file + ": " + PpLexer.Spell(expanded), exception.HitLimit); }
-                    allTrue &= value.Truth == true; allFalse &= value.Truth == false;
-                    dependencies |= value.Dependencies;
-                }
-                if (expansions.Length == 0) throw new PpException("Empty conditional expansion");
-                bool? truth = allTrue ? true : allFalse ? false : null;
-                condition = new PpValue(truth.HasValue ? truth.Value ? 1UL : 0UL : null,
-                    dependencies);
-            }
+            else condition = Predicate(arm.Condition, file, state);
             if (condition.Truth == true) Execute(arm.Body, file, state, guard | condition.Dependencies, depth);
             else if (condition.Truth == false) Conditional(instruction, index + 1, file, state, guard | condition.Dependencies, depth);
             else

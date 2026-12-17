@@ -30,9 +30,10 @@ namespace Noname.AvatarTools.Build
             _ => OptimizationPlatforms.None
         };
 
-        internal static bool Applies(ALTOPlatformOptimizationComponent component, BuildTarget target) =>
+        internal static bool Applies(ALTOOptimizationComponent component, BuildTarget target) =>
             component.enabled && !ALTOPlugin.IsEditorOnly(component.transform) &&
-            (component.ApplyOnPlatforms & Platform(target)) != 0;
+            ((component is ALTOPlatformOptimizationComponent policy
+                ? policy.ApplyOnPlatforms : OptimizationPlatforms.All) & Platform(target)) != 0;
 
         internal static OptimizationBuildScope Capture(ALTOOptimizationComponent component, GameObject avatar)
         {
@@ -54,7 +55,7 @@ namespace Noname.AvatarTools.Build
             return result;
         }
 
-        internal static bool Applies(ALTOPlatformOptimizationComponent component, BuildContext context) =>
+        internal static bool Applies(ALTOOptimizationComponent component, BuildContext context) =>
             Applies(component, context.GetState<OptimizationBuildEnvironment>().Target) &&
             BuildPlatformFilters.IncludesSettings(component.transform, context);
     }

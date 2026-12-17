@@ -14,6 +14,7 @@ const PACKAGES = {
   'mesh-field-deformers': 'io.github.noname0310.mesh-field-deformers',
   'blendshape-pose-override': 'io.github.noname0310.blendshape-pose-override',
   'alto': 'io.github.noname0310.alto',
+  'tenor': 'io.github.noname0310.tenor',
 };
 
 const readJson = (filename) => JSON.parse(readFileSync(filename, 'utf8'));

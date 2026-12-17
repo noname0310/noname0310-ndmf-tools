@@ -103,6 +103,9 @@ namespace Noname.AvatarTools.Analysis
             result = null; reason = null;
             try
             {
+                if (VrcFallbackPropertyContract.ExactName(shader) || string.IsNullOrEmpty(shader.name) ||
+                    shader.name.IndexOfAny(new[] { '"', '\\', '\r', '\n' }) >= 0)
+                    throw new InvalidOperationException("the shader must keep its original fallback identity");
                 if (!ShaderBuildSource.TryRead(shader, out string text, out string path))
                     throw new InvalidOperationException("editable ShaderLab source is unavailable");
                 var layout = Layout.Parse(text);
@@ -146,7 +149,7 @@ namespace Noname.AvatarTools.Analysis
             }
             using var sha = SHA256.Create();
             string key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").Substring(0, 24);
-            return text.Remove(layout.Name.Offset, layout.Name.Length).Insert(layout.Name.Offset, "\"Hidden/ALTO/VertexID/" + key + "\"");
+            return text.Remove(layout.Name.Offset, layout.Name.Length).Insert(layout.Name.Offset, "\"Hidden/ALTO/VertexID/" + key + "/" + Original.name + "\"");
         }
 
         internal Shader CreateShader(int offset, bool uniform, int attributeChannel = -1)
@@ -158,6 +161,12 @@ namespace Noname.AvatarTools.Analysis
                 string message = shader == null ? "no shader" : string.Join("; ", ShaderUtil.GetShaderMessages(shader).Select(m => m.message));
                 if (shader != null) UnityEngine.Object.DestroyImmediate(shader);
                 throw new InvalidOperationException("Vertex-ID adapter failed to compile: " + message);
+            }
+            if (!VrcFallbackPropertyContract.SameNameContract(Original, shader) ||
+                VrcFallbackPropertyContract.KeywordLayout(Original) != VrcFallbackPropertyContract.KeywordLayout(shader))
+            {
+                UnityEngine.Object.DestroyImmediate(shader);
+                throw new InvalidOperationException("Vertex-ID adapter would change the shader fallback or keyword interface");
             }
             ShaderBuildSource.Register(shader, generatedSource, ShaderBuildSource.PhysicalPath(Original));
             return shader;

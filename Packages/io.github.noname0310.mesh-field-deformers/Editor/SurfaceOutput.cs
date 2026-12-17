@@ -44,6 +44,8 @@ namespace Noname.AvatarTools.Editor
     {
         internal readonly SMR Original, Renderer;
         internal readonly Mesh Source;
+        internal Transform[] HiddenPalette;
+        internal ContactSkin Skin;
         private Mesh retained;
         internal Mesh PreviewSource => retained != null ? retained : Source;
         internal Mesh Result, Draft;
@@ -177,13 +179,72 @@ namespace Noname.AvatarTools.Editor
                 }
             }
 
+            private bool Changed(int i) => !Positions[i].Equals(Vector3.zero) ||
+                                           !Normals[i].Equals(Vector3.zero) || !Tangents[i].Equals(Vector3.zero);
+
             internal bool Empty()
             {
                 for (int i = 0; i < Positions.Length; i++)
-                    if (!Positions[i].Equals(Vector3.zero) || !Normals[i].Equals(Vector3.zero) ||
-                        !Tangents[i].Equals(Vector3.zero))
+                    if (Changed(i))
                         return false;
                 return true;
+            }
+
+            // Unity requires all frames of one shape to be appended consecutively.
+            // Keep only affected vertices while the other masks are being solved.
+            internal readonly struct Sample
+            {
+                private readonly Frame data;
+                private readonly int[] indices;
+                internal bool IsEmpty => data == null;
+
+                internal Sample(Frame source)
+                {
+                    int n = 0;
+                    for (int i = 0; i < source.Positions.Length; i++)
+                        if (source.Changed(i))
+                            n++;
+                    indices = null;
+                    data = n == 0 ? null : source;
+                    if (n == 0 || n >= source.Positions.Length * .85f)
+                        return;
+                    data = Blank(n);
+                    indices = new int[n];
+                    for (int i = 0, j = 0; i < source.Positions.Length; i++)
+                    {
+                        if (!source.Changed(i))
+                            continue;
+                        indices[j] = i;
+                        data.Positions[j] = source.Positions[i];
+                        data.Normals[j] = source.Normals[i];
+                        data.Tangents[j++] = source.Tangents[i];
+                    }
+                }
+
+                internal Frame Expand(ref Frame scratch, int count)
+                {
+                    if (indices == null && data != null)
+                        return data;
+                    if (scratch == null || scratch.Positions.Length != count)
+                        scratch = Blank(count);
+                    else
+                    {
+                        Array.Clear(scratch.Positions, 0, count);
+                        Array.Clear(scratch.Normals, 0, count);
+                        Array.Clear(scratch.Tangents, 0, count);
+                    }
+                    if (indices != null)
+                        for (int j = 0; j < indices.Length; j++)
+                        {
+                            int i = indices[j];
+                            scratch.Positions[i] = data.Positions[j];
+                            scratch.Normals[i] = data.Normals[j];
+                            scratch.Tangents[i] = data.Tangents[j];
+                        }
+                    return scratch;
+                }
+
+                private static Frame Blank(int n) => new Frame(new Vector3[n], new Vector3[n], new Vector3[n]);
             }
         }
 
@@ -251,7 +312,7 @@ namespace Noname.AvatarTools.Editor
             return new Frame(delta, dn, dt);
         }
 
-        internal void CommitFrame(Frame frame, string key)
+        internal void CommitFrame(Frame frame, string key, float weight = 100)
         {
             var delta = frame.Positions;
             var dn = frame.Normals;
@@ -277,7 +338,7 @@ namespace Noname.AvatarTools.Editor
                     Result.tangents = tangents;
             }
             else
-                Result.AddBlendShapeFrame(key, 100, delta, dn, dt);
+                Result.AddBlendShapeFrame(key, weight, delta, dn, dt);
         }
 
         internal void Finish()

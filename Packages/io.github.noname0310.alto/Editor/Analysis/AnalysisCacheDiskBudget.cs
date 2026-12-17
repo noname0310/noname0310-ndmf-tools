@@ -5,7 +5,7 @@ using System.Linq;
 
 namespace Noname.AvatarTools.Analysis
 {
-    // One capacity for all persistent shader-analysis artifacts. The estimate is
+    // One capacity for persistent analysis and encoding artifacts. The estimate is
     // conservative: overwrites may overcount, but a filesystem scan resolves
     // that before eviction. Reads never enumerate directories. There is no file
     // count limit that could evict tiny facts while most of the byte budget is free.

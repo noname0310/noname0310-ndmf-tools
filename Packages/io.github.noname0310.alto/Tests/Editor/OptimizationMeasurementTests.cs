@@ -32,10 +32,21 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             OptimizationSession.Step(context, "configuration fixture", AnalysisDomain.None, _ => { });
             var report = context.GetState<OptimizationBuildReport>();
             Assert.That(report.Input != null, Is.EqualTo(measured));
-            Assert.That(report.Measurements.Count, Is.EqualTo(measured ? 1 : 0));
             Assert.That(report.Timeline != null, Is.EqualTo(measured));
-            if (measured)
-                Assert.That(report.Measurements.Single().Completed && report.Measurements.Single().Succeeded, Is.True);
+            if (!measured)
+            {
+                Assert.That(report.Measurements, Is.Empty);
+                return;
+            }
+
+            // Capture may publish measurements of its own before the first step.
+            var samples = report.Measurements;
+            Assert.That(samples.Count(m => m.Kind == "Step" && m.Name == "configuration fixture"), Is.EqualTo(1));
+            Assert.That(samples.Count(m => m.Kind == "capture" && m.Name == "BlendShape provenance"),
+                Is.EqualTo(component == "BlendShapes" ? 1 : 0));
+            Assert.That(samples.All(m => m.Completed && m.Succeeded), Is.True);
+            Assert.That(samples.Single(m => m.Name == "configuration fixture").ParentIndex, Is.EqualTo(-1));
+            Assert.That(report.Timeline.Current, Is.EqualTo(-1));
         }
 
         [Test]

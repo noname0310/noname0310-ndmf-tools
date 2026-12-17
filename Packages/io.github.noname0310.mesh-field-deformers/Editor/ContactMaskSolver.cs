@@ -50,6 +50,8 @@ namespace Noname.AvatarTools.Editor
         private readonly ContactPressureCache pressure;
         private readonly ContactSolveCache cache;
         private readonly ContactSolveKeys keys;
+        private ContactFoldDirections folds;
+        internal ContactSolveInputs Active { get; private set; }
         private readonly Dictionary<int, (Hash128 key, ContactMotions hit)> jobs = new();
         private readonly Dictionary<(int surface, int mask), int> uses = new();
         private readonly Dictionary<(int surface, int mask), ContactSolution> saved = new();
@@ -112,7 +114,7 @@ namespace Noname.AvatarTools.Editor
             var sets = contacts[i];
             if (!saved.TryGetValue(patch, out var solution))
             {
-                var body = sets.Count == 0 ? inputs.Bodies[i] : sets[0].Body;
+                var body = sets.Count == 0 ? Active.Bodies[i] : sets[0].Body;
                 var profile = sets.Count == 0 ? inputs.Settings : sets[0].Profile;
                 bool recover = !inputs.Layered || inputs.Levels[i] == 0;
                 solution = pressure == null
@@ -135,6 +137,15 @@ namespace Noname.AvatarTools.Editor
             jobs.Remove(mask);
             if (job.hit != null)
                 return job.hit;
+            // A hidden garment must not change how an active one moves the
+            // surface. Adapt the basis only after selecting the visible loads.
+            folds ??= new ContactFoldDirections(inputs);
+            var next = folds.ForMask(mask);
+            if (next != Active)
+            {
+                Active = next;
+                coupling = null;
+            }
             for (int i = 0; i < inputs.Bodies.Length; i++)
             {
                 var sets = contacts[i];
@@ -144,7 +155,7 @@ namespace Noname.AvatarTools.Editor
                     continue;
                 for (int j = 0; j < inputs.Shells.Length; j++)
                     if (inputs.HasShell(j, mask) && inputs.HasPressure(i, j))
-                        sets.Add(inputs.Projected[i][j]);
+                        sets.Add(Active.Projected[i][j]);
                 if (inputs.Layered || sets.Count != 0)
                     Solutions[i] = await Pressure(i, mask, work);
                 await work.Checkpoint();
@@ -153,7 +164,7 @@ namespace Noname.AvatarTools.Editor
             float gap = 0;
             if (inputs.Layered)
             {
-                coupling ??= new LayerCoupling(inputs.Settings, inputs.Bodies, inputs.Levels, inputs.Gates);
+                coupling ??= new LayerCoupling(inputs.Settings, Active.Bodies, inputs.Levels, inputs.Gates);
                 limits ??= Array.ConvertAll(inputs.Profiles, p => new GarmentClearance.Limits(p));
                 if (work.Enabled)
                 {
@@ -167,7 +178,7 @@ namespace Noname.AvatarTools.Editor
                     for (int j = 0; j < releases.Length; j++)
                         if (releases[j] != null)
                             GarmentClearance.UpdateWarnings(inputs.Shells[j], releases[j], j, Solutions, contacts,
-                                                            inputs.Projected);
+                                                            Active.Projected);
             }
             var result = new ContactMotions(Solutions, releases, gap);
             cache?.Store(job.key, result);

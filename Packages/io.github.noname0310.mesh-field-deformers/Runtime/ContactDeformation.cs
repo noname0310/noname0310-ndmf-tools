@@ -120,6 +120,12 @@ namespace Noname.AvatarTools
             get => 1 + SoftnessScaleDelta;
             set => SoftnessScaleDelta = value - 1;
         }
+        [HideInInspector] public float PressureWeightDelta;
+        public float PressureWeight
+        {
+            get => float.IsFinite(PressureWeightDelta) ? Mathf.Clamp01(1 + PressureWeightDelta) : 1;
+            set => PressureWeightDelta = float.IsFinite(value) ? Mathf.Clamp01(value) - 1 : 0;
+        }
         public bool FixInitialPenetration;
         public bool OverrideAttachment;
         [Range(0, 1)] public float Attachment = 1;
@@ -146,6 +152,10 @@ namespace Noname.AvatarTools
 
         public bool FixesInitialPenetration(SkinnedMeshRenderer renderer) =>
             SettingsFor(renderer)?.FixInitialPenetration == true;
+
+        // Only the outgoing load is optional. A passive mesh still receives contact from above.
+        public float PressureWeightFor(SkinnedMeshRenderer renderer) =>
+            ApplyPressure ? (SettingsFor(renderer)?.PressureWeight ?? 1) : 0;
 
         public float AttachmentFor(SkinnedMeshRenderer renderer)
         {
@@ -210,6 +220,12 @@ namespace Noname.AvatarTools
                 if (item != null && item.Renderer == renderer)
                     return float.IsFinite(item.Weight) ? Mathf.Clamp01(item.Weight) : 1;
             return 1;
+        }
+
+        public float GetPressureWeight(SkinnedMeshRenderer renderer)
+        {
+            int layer = LayerOf(renderer);
+            return layer > 0 ? AdditionalLayers[layer - 1].PressureWeightFor(renderer) : GetOuterWeight(renderer);
         }
 
         public bool PullOuterMeshIn = true;
@@ -297,6 +313,7 @@ namespace Noname.AvatarTools
         public float TargetEdgeMm = 5;
         [Min(0)]
         public int AdditionalTriangles = 8000;
+        public bool AdaptSkinWeights = true;
         public bool SyncVisibility = true;
         public bool FollowAnimatedShapes = true;
         [Range(1, 4)]

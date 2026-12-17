@@ -54,6 +54,7 @@ namespace Noname.AvatarTools.MaterialAtlas
                     var texture = Compose(groupInputs.Select(i => i.Textures[channel]).ToArray(), regions, group, mapping.Linear,
                         context.GetState<OptimizationBuildEnvironment>().Target);
                     (state.SaveAsset ?? context.AssetSaver.SaveAsset)(texture);
+                    context.GetState<Noname.AvatarTools.Materials.MaterialOptimizationState>().Processor?.RecordAtlasOutput(texture);
                     output.SetTexture(mapping.DestinationProperty, texture);
                     output.SetTextureScale(mapping.DestinationProperty, Vector2.one);
                     output.SetTextureOffset(mapping.DestinationProperty, Vector2.zero);

@@ -41,6 +41,8 @@ namespace Noname.AvatarTools.Editor
     [BurstCompile]
     internal sealed class SurfaceContact
     {
+        internal const float MinAlignment = .05f;
+        internal const float FoldThreshold = .8f;
         internal ContactDeformation Profile;
         internal ContactSurface Body;
         internal ContactPlane[] Planes = Array.Empty<ContactPlane>();
@@ -160,7 +162,7 @@ namespace Noname.AvatarTools.Editor
                                                     delta = dv,      pressure = weight,     pin = anchor,
                                                     softness = soft, innerPressure = inner, depths = peak };
                         ranges[i].fitDirection = fitDirection;
-                        ranges[i].foldThreshold = body.IsIntermediate ? .8f : 0;
+                        ranges[i].foldThreshold = body.IsIntermediate ? FoldThreshold : 0;
                         if (record)
                             ranges[i].counts = offsets;
                         if (baseLayer)
@@ -355,7 +357,7 @@ namespace Noname.AvatarTools.Editor
                     cosines = new Vector3(Vector3.Dot(normal, direction[a]), Vector3.Dot(normal, direction[b]),
                                           Vector3.Dot(normal, direction[k]));
                     float alignment = Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z));
-                    if (alignment < .05f)
+                    if (alignment < MinAlignment)
                         continue;
                     // A folded lining can already be steep before settling.
                     // As the triangle turns away from its connected support,
@@ -374,12 +376,12 @@ namespace Noname.AvatarTools.Editor
                         // Reciprocal basis of (x, y, normal) for oblique rays.
                         axis = normal;
                         divisor = Vector3.Dot(normal, cross);
-                        if (Mathf.Abs(divisor) < .05f * Mathf.Sqrt(size))
+                        if (Mathf.Abs(divisor) < MinAlignment * Mathf.Sqrt(size))
                             continue;
                         heightAxis = cross / divisor;
                         cosines = new Vector3(Vector3.Dot(normal, direction[a]), Vector3.Dot(normal, direction[b]),
                                               Vector3.Dot(normal, direction[k]));
-                        if (Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z)) < .05f)
+                        if (Mathf.Min(cosines.x, Mathf.Min(cosines.y, cosines.z)) < MinAlignment)
                             continue;
                     }
                     // A return facing into the underlying support sees cloth

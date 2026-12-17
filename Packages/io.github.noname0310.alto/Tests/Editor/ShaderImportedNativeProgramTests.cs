@@ -128,12 +128,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         private static string ImportedNativePreprocess(ShaderMeshInputs inputs, ShaderData.Pass pass, GraphicsTier tier,
-            IReadOnlyDictionary<string, float> constants)
-        {
-            object[] args = { pass, ShaderType.Vertex, Array.Empty<string>(), ShaderCompilerPlatform.D3D,
-                BuildTarget.StandaloneWindows64, tier, ShaderInputQuery.VertexId, constants, null, null };
-            return (string)typeof(ShaderMeshInputs).GetMethod("Preprocess", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(inputs, args);
-        }
+            IReadOnlyDictionary<string, float> constants, string[] keywords = null) =>
+            inputs.PreprocessWithEvidence(pass, ShaderType.Vertex, keywords ?? Array.Empty<string>(), ShaderCompilerPlatform.D3D,
+                BuildTarget.StandaloneWindows64, tier, ShaderInputQuery.VertexId, constants, out _, out _, null, null);
 
         [Test]
         public void NativeSemanticInventoryCachesAbsenceWithoutDependingOnArithmeticSupportOrMaterialValues()
@@ -171,10 +168,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Assert.That(warm.MeshInputs.NativeProgramCompileCalls, Is.Zero);
                 Assert.That(warm.MeshInputs.CompileCalls, Is.EqualTo(first.MeshInputs.CompileCalls));
                 Assert.That(ShaderAnalysisCache.Shared.Hits, Is.GreaterThan(hits));
-                object[] otherVariant = { warmPass, ShaderType.Vertex, new[] { "ALTO_READ_INDEX" }, ShaderCompilerPlatform.D3D,
-                    BuildTarget.StandaloneWindows64, GraphicsTier.Tier1, ShaderInputQuery.VertexId, new Dictionary<string, float>(), null, null };
-                Assert.That(typeof(ShaderMeshInputs).GetMethod("Preprocess", BindingFlags.Instance | BindingFlags.NonPublic)
-                    .Invoke(warm.MeshInputs, otherVariant), Is.EqualTo(ShaderProgramInspection.InputIssue));
+                Assert.That(ImportedNativePreprocess(warm.MeshInputs, warmPass, GraphicsTier.Tier1,
+                    new Dictionary<string, float>(), new[] { "ALTO_READ_INDEX" }), Is.EqualTo(ShaderProgramInspection.InputIssue));
                 Assert.That(warm.MeshInputs.NativeProgramCompileCalls, Is.EqualTo(1));
                 File.WriteAllText(path, text.Replace("return p;", "return p + id;"));
                 AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);

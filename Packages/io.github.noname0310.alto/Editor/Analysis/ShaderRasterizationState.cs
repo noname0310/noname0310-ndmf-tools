@@ -18,8 +18,15 @@ namespace Noname.AvatarTools.Analysis
 
         private readonly List<Pass> passes = new();
         private string issue;
+        private readonly ShaderPassInputs inputs = new();
+        private bool ambiguousNames;
         private bool unsafeImport;
         private bool grabPass;
+
+        internal void IncludeStateInputs(HashSet<string> destination, ISet<string> selected, IEnumerable<string> all)
+        {
+            inputs.Include(destination, issue == null && !ambiguousNames ? selected : null, all);
+        }
 
         internal string Issue(ISet<string> selectedPasses = null)
         {
@@ -48,6 +55,7 @@ namespace Noname.AvatarTools.Analysis
 
         internal void Write(BinaryWriter writer)
         {
+            writer.Write(ambiguousNames); inputs.Write(writer);
             writer.Write(issue ?? ""); writer.Write(unsafeImport); writer.Write(grabPass); writer.Write(passes.Count);
             foreach (var pass in passes)
             { writer.Write(pass.Name != null); if (pass.Name != null) writer.Write(pass.Name); writer.Write(pass.Conservative.HasValue); if (pass.Conservative.HasValue) writer.Write(pass.Conservative.Value); }
@@ -55,7 +63,9 @@ namespace Noname.AvatarTools.Analysis
 
         internal static ShaderRasterizationState Read(BinaryReader reader)
         {
-            var result = new ShaderRasterizationState { issue = reader.ReadString(), unsafeImport = reader.ReadBoolean(), grabPass = reader.ReadBoolean() };
+            var result = new ShaderRasterizationState { ambiguousNames = reader.ReadBoolean() };
+            result.inputs.Read(reader);
+            result.issue = reader.ReadString(); result.unsafeImport = reader.ReadBoolean(); result.grabPass = reader.ReadBoolean();
             if (result.issue.Length == 0) result.issue = null;
             int count = ContentFactCache.Count(reader);
             for (int i = 0; i < count; i++) result.passes.Add(new Pass { Name = reader.ReadBoolean() ? reader.ReadString() : null,
@@ -75,7 +85,7 @@ namespace Noname.AvatarTools.Analysis
                 {
                     string end = token.Text.StartsWith("CG", StringComparison.Ordinal) ? "ENDCG" : "ENDHLSL";
                     // A subshader-level surface program inherits subshader state.
-                    tokens.Add(new PpToken(token.Text.EndsWith("PROGRAM", StringComparison.Ordinal) ? "__Program" : "__Include", PpTokenKind.Identifier));
+                    tokens.Add(new PpToken(token.Text.EndsWith("PROGRAM", StringComparison.Ordinal) ? "__Program" : "__Include", PpTokenKind.Symbol));
                     while (++i < raw.Count && (raw[i].Kind != PpTokenKind.Identifier || raw[i].Text != end)) { }
                     if (i == raw.Count) throw new InvalidOperationException("unterminated shader program");
                 }
@@ -94,6 +104,7 @@ namespace Noname.AvatarTools.Analysis
             }
             if (stack.Count != 0) throw new InvalidOperationException("unbalanced ShaderLab block");
             bool foundShader = false, foundSubshader = false;
+            var scopes = new Dictionary<int, (int End, string Pass)>();
             for (int i = 0; i < tokens.Count; i++)
             {
                 if (tokens[i].Text != "Shader" || tokens[i].Kind != PpTokenKind.Identifier) continue;
@@ -113,6 +124,24 @@ namespace Noname.AvatarTools.Analysis
                 i = shaderEnd;
             }
             if (!foundShader || !foundSubshader) throw new InvalidOperationException("no shader/subshader source");
+
+            // Keep all top-level and subshader state. Only narrow identifiers
+            // inside a complete, explicitly named Pass block. Program bodies
+            // were removed above and properties declare inputs, not state use.
+            var shared = inputs.For(null);
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                if (scopes.TryGetValue(i, out var scope))
+                {
+                    var pass = inputs.For(scope.Pass);
+                    for (; i < scope.End; i++)
+                        if (tokens[i].Kind == PpTokenKind.Identifier) pass.Add(tokens[i].Text);
+                }
+                else if (tokens[i].Text == "Properties" && i + 1 < tokens.Count && tokens[i + 1].Text == "{")
+                    i = partner[i + 1];
+                else if (tokens[i].Kind == PpTokenKind.Identifier)
+                    shared.Add(tokens[i].Text);
+            }
 
             bool? State(int begin, int end, bool? inherited)
             {
@@ -142,11 +171,16 @@ namespace Noname.AvatarTools.Analysis
                         {
                             if (tokens[j].Text == "{") { j = partner[j]; continue; }
                             if (tokens[j].Text == "Name" && tokens[j].Kind == PpTokenKind.Identifier && j + 1 < stop && tokens[j + 1].Kind == PpTokenKind.String)
+                            {
+                                if (name != null) ambiguousNames = true;
                                 name = tokens[++j].Text.Trim('"');
+                                if (name.Contains("\\")) ambiguousNames = true;
+                            }
                         }
+                        if (!string.IsNullOrEmpty(name)) scopes.Add(i + 1, (stop, name));
                         passes.Add(new Pass { Name = name, Conservative = State(i + 2, stop, inherited) }); i = stop;
                     }
-                    else if (token.Kind == PpTokenKind.Identifier && token.Text == "__Program") passes.Add(new Pass { Conservative = inherited });
+                    else if (token.Kind == PpTokenKind.Symbol && token.Text == "__Program") passes.Add(new Pass { Conservative = inherited });
                     else if (token.Kind == PpTokenKind.Identifier && token.Text == "GrabPass") grabPass = true;
                     else if (token.Kind == PpTokenKind.Identifier && token.Text == "UsePass" && inherited != false) unsafeImport = true;
                     else if (token.Text == "{") i = partner[i];

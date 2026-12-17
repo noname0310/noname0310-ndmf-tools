@@ -39,7 +39,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     {
         internal Transform Root;
         internal HashSet<SkinnedMeshRenderer> OriginalRenderers;
-        internal bool Mmd, MergeProportional, IgnoreUnreachableStates, RemoveIneffective, FreezeConstants;
+        internal bool Mmd, MergeProportional, OptimizeCumulative, IgnoreUnreachableStates, RemoveIneffective, FreezeConstants;
         internal HashSet<AnimationClip> ExcludedAnimations;
         internal int Depth;
     }
@@ -160,12 +160,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     OriginalRenderers = new HashSet<SkinnedMeshRenderer>(root.GetComponentsInChildren<SkinnedMeshRenderer>(true)),
                     ExcludedAnimations = new HashSet<AnimationClip>((component.ExcludedAnimations ?? new List<AnimationClip>()).Where(c => c != null)),
                     Mmd = component.PreserveMmdBlendShapes, MergeProportional = component.MergeProportionalBlendShapes,
+                    OptimizeCumulative = component.OptimizeCumulativeBlendShapes,
                     IgnoreUnreachableStates = component.IgnoreUnreachableStates, RemoveIneffective = component.RemoveIneffectiveBlendShapes,
                     FreezeConstants = component.FreezeConstantAnimatedBlendShapes });
             }
             // An equally specific overlap has no meaningful priority. Require matching settings instead of build-order dependence.
             foreach (var group in state.Scopes.GroupBy(s => s.Root))
-                if (group.Select(s => (s.Mmd, s.MergeProportional, s.IgnoreUnreachableStates, s.RemoveIneffective, s.FreezeConstants)).Distinct().Count() > 1 ||
+                if (group.Select(s => (s.Mmd, s.MergeProportional, s.OptimizeCumulative, s.IgnoreUnreachableStates, s.RemoveIneffective, s.FreezeConstants)).Distinct().Count() > 1 ||
                     group.Any(s => !s.ExcludedAnimations.SetEquals(group.First().ExcludedAnimations)))
                     throw new InvalidOperationException("BlendShape optimization components with the same scope must use matching settings.");
             if (state.Scopes.Count > 0)
@@ -306,11 +307,12 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         rule.AllowsNumericalDifferences(NumericalOptimization.AnimationOutputs) &&
                         initialization?.AllowsSmallNumericalDifferences(renderer.transform, NumericalOptimization.AnimationOutputs) == true &&
                         !observeAll && poseReaders?.DeformedCullingBounds.Contains(renderer) != true,
-                        regroupOnly: rule.RegroupOnly);
+                        regroupOnly: rule.RegroupOnly, optimizeCumulative: rule.OptimizeCumulative);
                     // A singleton rename does not simplify the graph and would
                     // produce a different generated name on every late iteration.
                     if (late) part.Groups.RemoveAll(g => g.Inputs.Count < 2);
                     combined.Frozen.AddRange(part.Frozen); combined.Ineffective.AddRange(part.Ineffective);
+                    combined.Poses.AddRange(part.Poses);
                     combined.Skipped.AddRange(part.Skipped); combined.Effects ??= part.Effects;
                     foreach (var shapeGroup in part.Groups)
                     {
@@ -351,6 +353,15 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 foreach (var shape in plan.Removed)
                     appliedProofs.Record(shape.ConsumedNumericalPermission, shape.ChangedInitialValue);
                 changes += plan.Removed.Count() - plan.Groups.Count;
+                if (plan.Poses.Count != 0)
+                {
+                    // Rewritten curves and geometry invalidate both analyses,
+                    // even when the number of shape channels is unchanged.
+                    changes++;
+                    appliedProofs.Record(NumericalOptimization.BlendShapes | NumericalOptimization.AnimationOutputs);
+                    report.Messages.Add("Converted " + plan.Poses.Count + " cumulative BlendShapes into complete poses on " +
+                        plan.Renderer.name + ".");
+                }
                 if (plan.Frozen.Any(s => s.Uses.Count != 0))
                     report.Messages.Add("Baked " + plan.Frozen.Count(s => s.Uses.Count != 0) +
                         " constant animated BlendShapes on " + plan.Renderer.name + " (" +

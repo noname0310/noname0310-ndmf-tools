@@ -6,6 +6,7 @@ using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.Analysis;
 using Noname.AvatarTools.Build;
+using Noname.AvatarTools.Materials;
 using Noname.AvatarTools.ObjectOptimization;
 using Noname.AvatarTools.ParameterPolicy;
 using UnityEditor;
@@ -30,11 +31,24 @@ namespace Noname.AvatarTools.MaterialAtlas
         internal bool Prepared;
         internal EarlyMaterialConversion Early;
         internal bool Deferred;
+        internal MaterialOutputProcessor DefaultOwner;
+        internal MaterialOutputProcessor DelegatedOwner;
+        internal MaterialOutputProcessor LayoutOwner => DefaultOwner ?? DelegatedOwner;
+        internal MaterialAtlasRaster[] Rasters;
+        internal bool Rasterized;
+        internal bool ProtectedInput(Material material)
+        {
+            if (DefaultOwner == null || material == null || material.shader == null) return false;
+            foreach (int id in material.GetTexturePropertyNameIDs())
+                if (material.GetTexture(id) is Texture2D image && DefaultOwner.PreserveTexture(image))
+                    return true;
+            return false;
+        }
         internal readonly HashSet<ObjectReference> PreservedMaterials = new(), RequiredRenderers = new();
         internal readonly HashSet<Renderer> UnconvertedRenderers = new();
         internal readonly Dictionary<ObjectReference, int> ChainedMaterialGroups = new();
         internal bool Preserved(Material material) => material != null && PreservedMaterials.Contains(ObjectRegistry.GetReference(material));
-        internal int Group(Material material) => Preserved(material) ? -1 : Early?.Find(material)?.Group ??
+        internal int Group(Material material) => Preserved(material) || ProtectedInput(material) ? -1 : Early?.Find(material)?.Group ??
             (material != null && ChainedMaterialGroups.TryGetValue(ObjectRegistry.GetReference(material), out int group) ? group : MaterialAtlasPass.SelectGroup(material, Recipe.MergeGroups));
         internal Material Original(Material material) => Early?.Find(material)?.Source ?? material;
         internal bool Converted(Renderer renderer) => renderer.sharedMaterials.Any(m => Early?.Find(m) != null);
@@ -58,7 +72,10 @@ namespace Noname.AvatarTools.MaterialAtlas
         {
             MaterialConversion = source.MaterialConversion; ExistingAtlases = source.ExistingAtlases;
             TargetSelection = source.TargetSelection; UnsupportedInputs = source.UnsupportedInputs;
-            MergeGroups = source.MergeGroups.Select(g => new MaterialAtlasGroup
+            MergeGroups = source.MergeGroups.Select(CopyGroup).ToList();
+        }
+
+        internal static MaterialAtlasGroup CopyGroup(MaterialAtlasGroup g) => new MaterialAtlasGroup
             {
                 Name = g.Name, MaterialSelection = g.MaterialSelection, Materials = new(g.Materials ?? new()),
                 ReferenceMaterial = g.ReferenceMaterial, AtlasSize = g.AtlasSize, PaddingPixels = g.PaddingPixels,
@@ -68,8 +85,7 @@ namespace Noname.AvatarTools.MaterialAtlas
                     MissingTextureColor = m.MissingTextureColor, Linear = m.Linear }).ToList(),
                 ResolutionPriorities = (g.ResolutionPriorities ?? new()).Select(p => new AtlasResolutionPriority
                 { Material = p.Material, ResolutionScale = p.ResolutionScale }).ToList()
-            }).ToList();
-        }
+            };
     }
 
     internal sealed class AtlasRendererPlan
@@ -86,6 +102,7 @@ namespace Noname.AvatarTools.MaterialAtlas
         internal static Action<BuildContext, MaterialAtlasState> ResolveExisting, Capture, Prepare, Finish;
         internal static Action<BuildContext, MaterialAtlasState> Execute;
         internal static Func<BuildContext, Renderer, string> ValidateRenderer;
+        internal static Func<Material, AtlasTextureMapping, string> ValidateTexture;
         internal static Action<BuildContext, SkinnedMeshRenderer> PreserveOriginalUv;
     }
 
@@ -101,7 +118,7 @@ namespace Noname.AvatarTools.MaterialAtlas
             foreach (var renderer in state.UnconvertedRenderers)
             {
                 if (renderer == null || renderer.sharedMaterials.Any(m => m != null)) continue;
-                var mesh = renderer is SkinnedMeshRenderer skin ? skin.sharedMesh : renderer.GetComponent<MeshFilter>()?.sharedMesh;
+                var mesh = MeshReduction.MeshReductionPass.MeshOf(renderer);
                 if (mesh == null || !Enumerable.Range(0, mesh.subMeshCount).Any(s => mesh.GetIndexCount(s) > 0)) continue;
                 throw new InvalidOperationException("Existing atlas input materials disappeared before packing on " +
                     AnimationUtility.CalculateTransformPath(renderer.transform, context.AvatarRootTransform) + ". " +
@@ -116,11 +133,61 @@ namespace Noname.AvatarTools.MaterialAtlas
             if (enabled.Length > 1) throw new InvalidOperationException("Use one enabled ALTO Material Atlas per avatar and platform.");
             foreach (var inactive in all.Except(enabled)) UnityEngine.Object.DestroyImmediate(inactive);
             if (enabled.Length == 0) return;
+            Initialize(context, enabled[0], OptimizationBuildScope.Capture(enabled[0], context.AvatarRootObject));
+        }
+
+        // Extensions opt into the same pending operation as an authored atlas.
+        // Keep a build-only marker until renderer remapping has been captured.
+        // Authored conversion, material selection and output settings always
+        // survive. A processor may only take over the final layout and encoding.
+        internal static void RequestDefault(BuildContext context, ALTOOptimizationComponent owner,
+            OptimizationBuildScope scope, MaterialOutputProcessor processor)
+        {
+            var state = context.GetState<MaterialAtlasState>();
+            if (state.Completed) return;
+            if (state.Pending || state.CapturedRecipe != null)
+            {
+                // A single UV0 transaction must cover every selected group.
+                // A chained atlas already belongs to an external execution plan.
+                if (!state.Pending || state.Deferred || state.CapturedRecipe == null || state.LayoutOwner != null)
+                    return;
+                bool covered = scope.Contains(state.Scope.Root) ||
+                    state.Recipe.TargetSelection == RendererSelectionMode.SelectedRenderers &&
+                    state.Settings != null && state.Settings.TargetRenderers != null &&
+                    state.Settings.TargetRenderers.All(r => r != null && scope.Contains(r.transform));
+                if (covered && state.Recipe.MergeGroups.All(g => processor.SupportsAuthoredAtlas(MaterialAtlasRecipe.CopyGroup(g))))
+                {
+                    state.DelegatedOwner = processor;
+                    context.GetState<OptimizationBuildReport>().Messages.Add(
+                        "Delegated authored atlas layout to " + processor.GetType().Name + ".");
+                }
+                return;
+            }
+            var group = processor.CreateDefaultAtlas(context.GetState<OptimizationBuildEnvironment>().Target);
+            if (group == null) return;
+            if (context.AvatarRootObject.GetComponentInChildren<ALTOMaterialAtlas>(true) != null)
+                throw new InvalidOperationException("Register the material processor after ALTO captures the avatar's atlas settings.");
+
+            var settings = owner.gameObject.AddComponent<ALTOMaterialAtlas>();
+            settings.ScopeRoot = scope.Root;
+            // The extension has already passed every platform filter. This
+            // marker exists for this build only and has no independent policy.
+            settings.ApplyOnPlatforms = OptimizationBuildScope.Platform(context.GetState<OptimizationBuildEnvironment>().Target);
+            settings.MaterialConversion = processor.DefaultAtlasMaterialConversion;
+            settings.ExistingAtlases = processor.ReplaceCoveredAtlases
+                ? ExistingAtlasPolicy.ReplaceFullyCovered : ExistingAtlasPolicy.Preserve;
+            settings.MergeGroups = new List<MaterialAtlasGroup> { group };
+            state.DefaultOwner = processor;
+            Initialize(context, settings, scope);
+        }
+
+        private static void Initialize(BuildContext context, ALTOMaterialAtlas settings, OptimizationBuildScope scope)
+        {
             if (MaterialAtlasBackend.Capture == null)
                 throw new InvalidOperationException("ALTO Material Atlas requires the supported TexTransTool integration (1.0.2).");
             var state = context.GetState<MaterialAtlasState>();
-            state.Settings = enabled[0];
-            state.Scope = OptimizationBuildScope.Capture(state.Settings, context.AvatarRootObject);
+            state.Settings = settings;
+            state.Scope = scope;
             ValidateGroups(state.Settings.MergeGroups);
             if (!Enum.IsDefined(typeof(AtlasMaterialConversionTiming), state.Settings.MaterialConversion))
                 throw new InvalidOperationException("Choose a valid material conversion timing.");
@@ -276,11 +343,24 @@ namespace Noname.AvatarTools.MaterialAtlas
                 var materials = renderer.sharedMaterials;
                 var groups = materials.Select(state.Group).ToArray();
                 if (groups.All(g => g < 0)) continue;
+                // An excluded slot can share vertices with the selected slots.
+                // Preserve the entire renderer's UVs for an implicit atlas.
+                if (state.DefaultOwner != null && groups.Any(g => g < 0)) continue;
                 var mesh = renderer is SkinnedMeshRenderer skin ? skin.sharedMesh : renderer.TryGetComponent<MeshFilter>(out var filter) ? filter.sharedMesh : null;
                 string reason = mesh == null ? "no mesh" : renderer.GetComponent<Cloth>() != null ? "Cloth owns this mesh" :
                     hazards.TryGetValue(renderer, out var hazard) ? hazard : MaterialAtlasBackend.ValidateRenderer?.Invoke(context, renderer);
                 Rect domain = default;
-                if (reason == null) reason = ValidateMesh(mesh, groups, out domain);
+                if (reason == null) reason = ValidateMesh(mesh, groups, out domain, state.LayoutOwner?.LayoutAfterMeshReduction == true);
+                // Validate before requesting a layout. Otherwise a rejected
+                // material could reserve an entire page or set its resolution.
+                if (reason == null && state.LayoutOwner != null && MaterialAtlasBackend.ValidateTexture != null)
+                    for (int slot = 0; slot < groups.Length && reason == null; slot++)
+                    {
+                        if (groups[slot] < 0) continue;
+                        foreach (var mapping in state.Recipe.MergeGroups[groups[slot]].TextureMappings)
+                            if ((reason = MaterialAtlasBackend.ValidateTexture(materials[slot],
+                                    state.Mapping(materials[slot], mapping))) != null) break;
+                    }
                 if (reason != null)
                 {
                     var message = "Atlas retained " + AnimationUtility.CalculateTransformPath(renderer.transform, avatar.transform) + ": " + reason;
@@ -290,8 +370,18 @@ namespace Noname.AvatarTools.MaterialAtlas
                 }
                 state.Plans.Add(new AtlasRendererPlan { Renderer = renderer, Mesh = mesh, Materials = materials, Groups = groups, UvDomain = domain });
             }
-            state.Early?.BakeInputs(context, state.Plans.Select(p => p.Renderer),
-                AvatarAnimationIndex.Create(avatar, controllers, paths, policy.Preserved), state.SaveAsset);
+            var animationInputs = state.Early != null || state.LayoutOwner != null
+                ? AvatarAnimationIndex.Create(avatar, controllers, paths, policy.Preserved) : null;
+            state.Early?.BakeInputs(context, state.Plans.Select(p => p.Renderer), animationInputs, state.SaveAsset);
+            if (state.LayoutOwner != null)
+            {
+                if (MaterialAtlasLayout.TryApply(context, state, report.Messages, animationInputs))
+                {
+                    state.Rasterized = state.Prepared = true;
+                    return;
+                }
+                MaterialAtlasBackend.Capture(context, state);
+            }
             MaterialAtlasBackend.Prepare(context, state);
             state.Prepared = true;
             report.Messages.Add("Prepared texture atlas inputs for " + state.Plans.Count + " renderers; source properties other than mapped textures follow the Reference Material.");
@@ -300,7 +390,9 @@ namespace Noname.AvatarTools.MaterialAtlas
         internal static void ConvertAfterGenerators(BuildContext context)
         {
             var state = context.GetState<MaterialAtlasState>();
-            if (!state.Pending || state.Early != null) return;
+            // Default atlases that did not opt into early conversion must wait
+            // for final validation before changing any retained renderer.
+            if (!state.Pending || state.Early != null || state.DefaultOwner != null) return;
             state.Early = EarlyMaterialConversion.Apply(context, state);
         }
 
@@ -316,10 +408,13 @@ namespace Noname.AvatarTools.MaterialAtlas
             try
             {
                 RegisterEarlyCopies(context);
-                MaterialAtlasBackend.Capture(context, state);
+                if (state.LayoutOwner == null) MaterialAtlasBackend.Capture(context, state);
                 PrepareInputs(context, controllers, paths);
-                if (!state.Deferred) MaterialAtlasBackend.Execute(context, state);
-                MaterialAtlasBackend.Finish(context, state);
+                if (!state.Rasterized)
+                {
+                    if (!state.Deferred) MaterialAtlasBackend.Execute(context, state);
+                    MaterialAtlasBackend.Finish(context, state);
+                }
                 ValidateOmittedInputs(context, controllers, paths, ParameterPolicyPass.Resolve(context, controllers).Preserved);
                 state.Pending = false; state.Completed = true;
                 measurement?.Complete();
@@ -327,12 +422,39 @@ namespace Noname.AvatarTools.MaterialAtlas
             }
             finally
             {
+                state.Rasters = null;
                 state.Watch.Stop();
                 if (state.Settings != null) UnityEngine.Object.DestroyImmediate(state.Settings);
                 context.GetState<OptimizationAnalysis>().Invalidate(AnalysisDomain.Meshes | AnalysisDomain.Materials | AnalysisDomain.Hierarchy);
                 context.GetState<OptimizationBuildReport>().Messages.Add("Final material atlasing " +
                     (state.Completed ? "completed" : "failed") + " in " + state.Watch.ElapsedMilliseconds + " ms.");
             }
+        }
+
+        // Both SDK and manual builds reach this boundary after live outputs
+        // have settled. Reacquire paths after each rewrite. In particular,
+        // never cache UV islands from a mesh that is about to be reduced.
+        internal static void FinishGeometry(BuildContext context, IDictionary<object, VirtualAnimatorController> controllers,
+            Func<IReadOnlyDictionary<string, string>> paths, Action<UnityEngine.Object> save, Action settle)
+        {
+            var atlas = context.GetState<MaterialAtlasState>();
+            bool layoutLast = atlas.Pending && atlas.LayoutOwner?.LayoutAfterMeshReduction == true;
+            void Atlas()
+            {
+                if (atlas.Pending && ApplyFinal(context, controllers, paths?.Invoke(), save)) settle();
+            }
+            if (!layoutLast) Atlas();
+            if (context.GetState<MeshReduction.MeshReductionState>().Pending)
+            {
+                using (var reduction = OptimizationMeasurement.Begin(context.GetState<OptimizationBuildReport>(),
+                           "final geometry", "mesh reduction"))
+                {
+                    MeshReduction.MeshReductionPass.ApplyFinal(context, controllers, paths?.Invoke(), save);
+                    reduction?.Complete();
+                }
+                settle();
+            }
+            if (layoutLast) Atlas();
         }
 
         internal static void FinishManualBuild(BuildContext context)
@@ -342,15 +464,13 @@ namespace Noname.AvatarTools.MaterialAtlas
             OptimizationFixedPoint.Apply(context, includeMeshes: true);
             using var lease = OptimizationSession.Acquire(context);
             var services = lease.Services;
-            if (!ApplyFinal(context, services.ControllerContext.Controllers, services.ObjectPathRemapper.GetVirtualToRealPathMap(), context.AssetSaver.SaveAsset)) return;
-            OptimizationFixedPoint.Apply(context, includeMeshes: true);
-            MeshReduction.MeshReductionPass.ApplyFinal(context, services.ControllerContext.Controllers,
-                services.ObjectPathRemapper.GetVirtualToRealPathMap(), context.AssetSaver.SaveAsset);
-            OptimizationFixedPoint.Apply(context, includeMeshes: true);
+            FinishGeometry(context, services.ControllerContext.Controllers,
+                () => services.ObjectPathRemapper.GetVirtualToRealPathMap(), context.AssetSaver.SaveAsset,
+                () => OptimizationFixedPoint.Apply(context, includeMeshes: true));
             AvatarBuildAnalysis.PublishReport(context);
         }
 
-        internal static string ValidateMesh(Mesh mesh, int[] groups, out Rect domain)
+        internal static string ValidateMesh(Mesh mesh, int[] groups, out Rect domain, bool referencedOnly = false)
         {
             domain = new Rect(0, 0, 1, 1);
             if (!mesh.isReadable)
@@ -367,10 +487,35 @@ namespace Noname.AvatarTools.MaterialAtlas
             if (uv.Length != mesh.vertexCount || uv.Length == 0) return "a complete UV0 channel is required";
             if (mesh.subMeshCount != groups.Length) return "material slots must match submeshes; remove overlay passes first";
             if (Enumerable.Range(0, mesh.subMeshCount).Any(s => mesh.GetTopology(s) != MeshTopology.Triangles)) return "non-triangle topology";
-            if (uv.Any(p => !MotionAnalysis.Finite(p.x) || !MotionAnalysis.Finite(p.y))) return "non-finite UV coordinates";
-            float x0 = Mathf.Min(0, Mathf.Floor(uv.Min(p => p.x))), y0 = Mathf.Min(0, Mathf.Floor(uv.Min(p => p.y)));
-            float x1 = Mathf.Max(1, Mathf.Ceil(uv.Max(p => p.x))), y1 = Mathf.Max(1, Mathf.Ceil(uv.Max(p => p.y)));
-            domain = Rect.MinMaxRect(x0, y0, x1, y1);
+            var low = Vector2.zero;
+            var high = Vector2.one;
+            bool Include(Vector2 value)
+            {
+                if (!MotionAnalysis.Finite(value.x) || !MotionAnalysis.Finite(value.y)) return false;
+                low = Vector2.Min(low,value);
+                high = Vector2.Max(high,value);
+                return true;
+            }
+            if (referencedOnly)
+            {
+                // Vertex buffers can intentionally retain unused vertices for
+                // index-dependent shaders. Only surviving triangles set the
+                // domain of an output layout requested after mesh reduction.
+                var indices = new List<int>();
+                bool any = false;
+                for (int slot = 0; slot < mesh.subMeshCount; slot++)
+                {
+                    mesh.GetIndices(indices,slot,true);
+                    foreach (int index in indices)
+                    {
+                        if ((uint)index >= uv.Length || !Include(uv[index])) return "invalid vertex index or UV coordinate";
+                        any = true;
+                    }
+                }
+                if (!any) return "no triangles remain";
+            }
+            else foreach (var value in uv) if (!Include(value)) return "non-finite UV coordinates";
+            domain = Rect.MinMaxRect(Mathf.Floor(low.x),Mathf.Floor(low.y),Mathf.Ceil(high.x),Mathf.Ceil(high.y));
             if (domain.width > 64 || domain.height > 64) return "UV span exceeds 64 tiles";
             if (domain != new Rect(0, 0, 1, 1) && groups.Any(g => g < 0))
                 return "normalizing tiled UVs would affect unselected material slots";

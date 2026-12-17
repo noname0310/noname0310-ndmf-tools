@@ -141,6 +141,27 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(PreprocessConcrete(source, files), Is.EqualTo("0 90 \"outer-remapped\" 9 1 42 \"caller\""));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void PreprocessorSymbolicPasteInPredicateVisitsBothBranches(bool inputInFirstArm)
+        {
+            const string declaration = "uint id : SV_VertexID;\n";
+            string source = "#define JOIN(a,b) a##b\n#if JOIN(PREFIX_,FEATURE)\n" +
+                (inputInFirstArm ? declaration : "") + "#else\n" + (inputInFirstArm ? "" : declaration) + "#endif\n";
+            var graph = Preprocessor(source);
+            Assert.That(graph.Issue, Is.Null);
+            Assert.That(graph.InputAbsent, Is.False);
+            Assert.That(graph.CanIgnore("SOME_OTHER_KEYWORD"), Is.False);
+            Assert.That(ShaderPassInputInterface.ValidateDependencies(graph), Is.Not.Null);
+
+            var concreteKeywords = ShaderPreprocessorGraph.Analyze(new ShaderPreprocessorGraph.Source("root", source),
+                (_, _) => Array.Empty<ShaderPreprocessorGraph.Source>(), false, new[] { "PREFIX_FEATURE", "OTHER" });
+            Assert.That(concreteKeywords.Issue, Is.Null);
+            Assert.That(concreteKeywords.InputAbsent, Is.False);
+            Assert.That(concreteKeywords.CanIgnore("OTHER"), Is.True);
+            Assert.That(concreteKeywords.CanIgnore("PREFIX_FEATURE"), Is.False);
+        }
+
         [Test]
         public void UndefinedOrdinaryNamesCanBecomeInputsAfterConditionalTokenPasting()
         {

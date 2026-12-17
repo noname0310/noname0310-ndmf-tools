@@ -14,7 +14,7 @@ namespace Noname.AvatarTools.Analysis
     {
         private sealed class Record
         {
-            internal string Text, Path;
+            internal string Text, Path, Origin;
             internal HashSet<string> RemainingConstants;
             internal Shader[] Dependencies;
             internal ShaderVertexIdRewriter.Layout Layout;
@@ -22,14 +22,20 @@ namespace Noname.AvatarTools.Analysis
         private static readonly ConditionalWeakTable<Shader, Record> generated = new();
 
         internal static void Register(Shader shader, string text, string sourcePath, IEnumerable<string> remainingConstants = null,
-            Shader[] dependencies = null)
+            Shader[] dependencies = null, Shader constantSource = null)
         {
             if (shader == null || text == null) throw new ArgumentNullException();
             generated.Remove(shader);
             generated.Add(shader, new Record { Text = text, Path = sourcePath,
+                Origin = constantSource == null ? null : OriginalLabel(constantSource),
                 RemainingConstants = remainingConstants == null ? null : new HashSet<string>(remainingConstants, StringComparer.Ordinal),
                 Dependencies = dependencies == null ? null : (Shader[])dependencies.Clone() });
         }
+
+        // Only follow ALTO's own constant specialization chain. The content
+        // hash of a linked draw still includes all rewritten shader programs.
+        internal static string OriginalLabel(Shader shader) =>
+            generated.TryGetValue(shader, out var record) && !string.IsNullOrEmpty(record.Origin) ? record.Origin : shader.name;
 
         // CreateShaderAsset may inline UsePass and omit the owner from native
         // dependency serialization. Retain the actual generation-time objects;

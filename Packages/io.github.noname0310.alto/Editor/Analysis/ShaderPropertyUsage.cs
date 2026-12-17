@@ -59,6 +59,9 @@ namespace Noname.AvatarTools.Analysis
             internal readonly HashSet<string> Tokens = new("0123456789".Select(c => c.ToString()), StringComparer.Ordinal);
             internal readonly Dictionary<string, Regex> PastePatterns = new(StringComparer.Ordinal);
             internal bool TokenPasting;
+            // Distinguish an unsupported token construction from a literal
+            // optional include missing at all tracked search paths.
+            internal bool UnknownTokens;
             internal string Uncertain;
             internal string FixedFunctionUncertain;
 
@@ -69,7 +72,15 @@ namespace Noname.AvatarTools.Analysis
             {
                 if (string.IsNullOrEmpty(property) || property.Length > 128 ||
                     !Identifier.IsMatch(property) || Tokens.Contains(property)) return true;
+                return MayPasteName(property);
+            }
+
+            // A declaration contains the literal identifier. A different
+            // expansion can still create a second, previously unseen read.
+            internal bool MayPasteName(string property)
+            {
                 if (!TokenPasting) return false;
+                if (string.IsNullOrEmpty(property) || property.Length > 128 || !Identifier.IsMatch(property)) return true;
                 // A generated identifier must be the result of a paste expression. Literal
                 // prefixes/suffixes constrain the last paste even across nested macro calls.
                 if (!PastePatterns.Values.Any(pattern => pattern.IsMatch(property))) return false;
@@ -79,7 +90,7 @@ namespace Noname.AvatarTools.Analysis
                 var possible = new bool[property.Length + 1]; possible[0] = true;
                 for (int end = 1; end <= property.Length; end++)
                     for (int start = 0; start < end; start++)
-                        if (possible[start] && Tokens.Contains(property.Substring(start, end - start)))
+                        if ((start != 0 || end != property.Length) && possible[start] && Tokens.Contains(property.Substring(start, end - start)))
                         { possible[end] = true; break; }
                 return possible[property.Length];
             }
@@ -277,8 +288,8 @@ namespace Noname.AvatarTools.Analysis
             // same sequence even when several include paths resolve successfully.
             string includeSearch = string.Join("\0", program.IncludeDirectories);
             string passSource = PassSource(pass);
-            var key = (owner, passSource, query.Signature + (demand == null ? "" : "|demand:" + demand.Signature), context, includeSearch);
-            if (preprocessorGraphs.TryGetValue(key, out var previous)) return previous;
+            var key = (owner, passSource, demand == null ? null : query.Signature + "|demand:" + demand.Signature, context, includeSearch);
+            if (preprocessorGraphs.TryGetValue(key, out var previous)) return demand == null ? previous.ForQuery(query) : previous;
             string physical = ShaderBuildSource.PhysicalPath(owner);
             string directory = physical != null ? Path.GetDirectoryName(physical) :
                 Path.Combine(EditorApplication.applicationContentsPath, "CGIncludes");
@@ -320,7 +331,7 @@ namespace Noname.AvatarTools.Analysis
             var sourcePrograms = new Programs(); programs.Add(shader, sourcePrograms);
             var seenShaders = new HashSet<Shader>();
             var requiredPasses = new Dictionary<Shader, HashSet<string>>();
-            var rasterStates = new Dictionary<Shader, ShaderRasterizationState>();
+            var labStates = new Dictionary<Shader, LabSummary>();
             var importedStates = new Dictionary<Shader, ShaderImportedMetadata>();
             var seenFiles = new HashSet<string>(StringComparer.Ordinal);
             var seenSources = new HashSet<(ShaderTextKey, string)>();
@@ -386,9 +397,8 @@ namespace Noname.AvatarTools.Analysis
                     shaderSources[current] = source;
                     var facts = Artifacts.LabFacts(source);
                     if (facts.Issue != null) throw new InvalidOperationException(facts.Issue);
-                    rasterStates.Add(current, facts.Rasterization);
+                    labStates.Add(current, facts);
                     sourcePrograms.ShaderLabIdentifiers.UnionWith(facts.Identifiers);
-                    sourcePrograms.ShaderLabStateIdentifiers.UnionWith(facts.StateIdentifiers);
                     passSources.Add((source, directory));
                     foreach (Match dependency in ShaderDependency.Matches(source))
                     {
@@ -417,7 +427,6 @@ namespace Noname.AvatarTools.Analysis
                     }
                     importedStates.Add(current, metadata);
                     sourcePrograms.ShaderLabIdentifiers.UnionWith(metadata.StateIdentifiers);
-                    sourcePrograms.ShaderLabStateIdentifiers.UnionWith(metadata.StateIdentifiers);
                     proof.Tokens.UnionWith(metadata.StateIdentifiers);
                     if (metadata.StateIssue != null)
                     {
@@ -463,10 +472,21 @@ namespace Noname.AvatarTools.Analysis
                 // referenced shader. Source/property discovery remains unchanged.
                 sourcePrograms.Passes.RemoveAll(p => requiredPasses.TryGetValue(p.Shader, out var names) && names != null && !names.Contains(p.Pass.Name));
                 RegisterImportedNativePasses(sourcePrograms);
-                foreach (var state in rasterStates)
-                    sourcePrograms.DegenerateRasterizationIssue ??= state.Value.Issue(requiredPasses[state.Key]);
+                // A shader can be reached by several UsePass declarations, or
+                // later by a full fallback. Resolve all names before filtering.
+                foreach (var state in labStates)
+                {
+                    var names = requiredPasses[state.Key];
+                    var facts = state.Value;
+                    facts.Rasterization.IncludeStateInputs(sourcePrograms.ShaderLabStateIdentifiers, names, facts.StateIdentifiers);
+                    sourcePrograms.DegenerateRasterizationIssue ??= facts.Rasterization.Issue(names);
+                }
                 foreach (var state in importedStates)
-                    sourcePrograms.DegenerateRasterizationIssue ??= state.Value.RasterizationIssue(requiredPasses[state.Key]);
+                {
+                    var names = requiredPasses[state.Key];
+                    state.Value.IncludeStateInputs(sourcePrograms.ShaderLabStateIdentifiers, names);
+                    sourcePrograms.DegenerateRasterizationIssue ??= state.Value.RasterizationIssue(names);
+                }
                 // Discovery errors are distinct from a missing include in an inactive
                 // branch. The latter may be resolved by Unity's variant preprocessor.
                 sourcePrograms.Uncertain = proof.Uncertain;

@@ -1,0 +1,246 @@
+#pragma kernel Fit
+#pragma kernel SumWeights
+#pragma target 5.0
+#pragma only_renderers d3d11
+
+// Adjust only the two RGB565 endpoints. Keeping their order and the selector
+// word preserves the BC1 palette mode and the transparent texel positions.
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression#bc1
+Texture2D<float4> _Source;
+RWStructuredBuffer<uint> _Blocks;
+int _Columns, _Rows, _Skip, _Parity, _FirstRow, _Srgb, _SearchStep;
+
+// One group owns a 4x4 block. Its 6x6 window includes the neighbors touched
+// by bilinear reconstruction. At 4:1 the affected region is 20x20 samples
+// in mip zero and 10x10 samples in mip one.
+groupshared float linearValue[256];
+groupshared float3 retained[16];
+groupshared float3 original[36];
+groupshared float2 factors[36];
+groupshared float3 fine[400];
+groupshared float3 middle[100];
+groupshared float scores[64];
+groupshared uint proposals[64];
+groupshared uint hasCrossing;
+
+// Only one neighbor beyond the edge can be requested.
+int2 Wrap(int2 p, int2 size)
+{
+    return p < 0 ? p + size : p >= size ? p - size : p;
+}
+
+float3 SampleOriginal(int2 p, int level)
+{
+    int2 size = int2(_Columns,_Rows) * (4 << (_Skip - level));
+    return _Source.Load(int3(Wrap(p,size),level)).rgb;
+}
+
+float2 Weights(uint endpoints, uint indices, uint i)
+{
+    uint index = (indices >> (2*i)) & 3;
+    if (index == 0) return float2(1,0);
+    if (index == 1) return float2(0,1);
+    if ((endpoints & 65535) <= (endpoints >> 16))
+        return index == 2 ? float2(.5,.5) : float2(0,0);
+    return index == 2 ? float2(2,1)/3 : float2(1,2)/3;
+}
+
+float3 Unpack565(uint word)
+{
+    uint3 bits = uint3((word >> 11) & 31, (word >> 5) & 63, word & 31);
+    return (bits << uint3(3,2,3)) | (bits >> uint3(2,4,2));
+}
+
+uint Pack565(float3 color)
+{
+    uint3 c = (uint3)round(saturate(color/255) * float3(31,63,31));
+    return (c.x << 11) | (c.y << 5) | c.z;
+}
+
+float3 Decode(uint endpoints, float2 k)
+{
+    // The hardware comparison after the search accounts for differences
+    // between device decoders. These rounded values guide the search only.
+    uint3 value = (uint3)clamp(round(k.x * Unpack565(endpoints) +
+        k.y * Unpack565(endpoints >> 16)),0,255);
+    return float3(linearValue[value.x],linearValue[value.y],linearValue[value.z]);
+}
+
+int Shift(uint option)
+{
+    if (option == 0) return 0;
+    int distance = (int)((option+1)/2) * _SearchStep;
+    return (option & 1) != 0 ? distance : -distance;
+}
+
+uint Candidate(uint endpoints, uint id)
+{
+    uint x = endpoints & 65535, y = endpoints >> 16;
+    uint a = Pack565(Unpack565(x) + Shift(id%8));
+    uint b = Pack565(Unpack565(y) + Shift(id/8));
+    return (a > b) == (x > y) ? a | (b << 16) : endpoints;
+}
+
+float3 At(uint endpoints, int i)
+{
+    return any(factors[i] != 0) ? Decode(endpoints,factors[i]) : original[i];
+}
+
+float3 Reconstruct(uint w, uint sampleIndex, int scale)
+{
+    uint side = 5 * scale;
+    uint2 pos = uint2(sampleIndex % side, sampleIndex / side);
+    uint2 cell = pos / (uint)scale;
+    float2 f = (float2(pos % (uint)scale) + .5) / scale;
+    int p = cell.x + 6*cell.y;
+    return lerp(lerp(At(w,p), At(w,p+1), f.x),
+        lerp(At(w,p+6), At(w,p+7), f.x), f.y);
+}
+
+float Largest(float3 v) { return max(v.x,max(v.y,v.z)); }
+
+float Cost(float3 a, float3 b)
+{
+    float3 e = abs(a-b);
+    float3 crossings = abs(step(.5,a)-step(.5,b));
+    return dot(crossings,step(.35,e)+.1) + .12*dot(e,e);
+}
+
+[numthreads(64,1,1)]
+void Fit(uint id : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    int2 tile = int2(group.xy)*2 + int2(_Parity & 1, (_Parity >> 1)+2*_FirstRow);
+    int address = 2*(tile.x + tile.y*_Columns);
+    uint base = _Blocks[address];
+    int scale = 1 << _Skip;
+    uint samples = 25*scale*scale;
+    if (id == 0) hasCrossing = 0;
+    [unroll] for (uint i = id; i < 256; i += 64)
+    {
+        float x = i/255.0;
+        linearValue[i] = !_Srgb ? x : x <= .04045 ? x/12.92 : pow((x+.055)/1.055,2.4);
+    }
+    if (id < 16) retained[id] = SampleOriginal(tile*4 + int2(id%4,id/4), _Skip);
+    GroupMemoryBarrierWithGroupSync();
+    if (id < 36)
+    {
+        int2 local = int2(id%6,id/6)-1;
+        int2 size = int2(_Columns,_Rows)*4;
+        int2 xy = Wrap(tile*4 + local,size);
+        int word = 2*((xy.x >> 2) + _Columns*(xy.y >> 2));
+        uint endpoints = _Blocks[word];
+        float2 k = Weights(endpoints,_Blocks[word+1],(xy.x & 3) + 4*(xy.y & 3));
+        factors[id] = all(local >= 0) && all(local < 4) ? k : 0;
+        original[id] = Decode(endpoints,k);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    [loop] for (uint j = id; j < samples; j += 64)
+    {
+        uint side = 5*scale;
+        int2 pos = int2(j%side,j/side) - (scale >> 1);
+        float3 x = SampleOriginal(tile*4*scale+pos,0);
+        fine[j] = x;
+        if (Cost(x,Reconstruct(base,j,scale)) >= 1) InterlockedOr(hasCrossing,1);
+    }
+    if (_Skip == 2)
+    {
+        for (uint k = id; k < 100; k += 64)
+        {
+            float3 x = SampleOriginal(tile*8 + int2(k%10,k/10)-1,1);
+            middle[k] = x;
+            if (Cost(x,Reconstruct(base,k,2)) >= 1) InterlockedOr(hasCrossing,1);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (hasCrossing == 0) return;
+
+    // Lane zero always keeps the current block. Compare against the
+    // author's mip on every iteration to prevent accumulated drift.
+    uint w = Candidate(base,id);
+    float price = 0;
+    float3 difference = 0, total = 0;
+    if (w != base || id == 0)
+    {
+        [loop] for (uint p = 0; p < 16; p++)
+        {
+            uint index = (p & 3) + 6*(p/4) + 7;
+            float3 a = retained[p], b = At(w,index);
+            difference += b-a;
+            total += a;
+            float drift = Largest(_Srgb ? abs(sqrt(a)-sqrt(b)) : abs(a-b));
+            if (id != 0 && (drift > (_Srgb ? .18 : .069) ||
+                any(a == 0 && b != 0) || any(step(.5,a) != step(.5,b))))
+            {
+                price = 1e5;
+                break;
+            }
+            price += 6*drift*drift + (drift > .068 ? .13 : 0);
+        }
+        // Bound both the weight and its complement in every color lane.
+        // A bright sparse feature cannot borrow energy from the background.
+        if (id != 0 && any(abs(difference) > .08 * min(total,16-total))) price = 1e5;
+        if (price < 1e5)
+        {
+            price += 4 * Largest(abs(difference));
+            [loop] for (uint n = 0; n < samples; n++)
+                price += Cost(fine[n],Reconstruct(w,n,scale));
+            if (_Skip == 2)
+            {
+                [loop] for (uint m = 0; m < 100; m++)
+                    price += 1.5 * Cost(middle[m],Reconstruct(w,m,2));
+            }
+        }
+    }
+    else price = 1e6;
+    scores[id] = price;
+    proposals[id] = w;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint stride = 32; stride > 0; stride >>= 1)
+    {
+        if (id < stride && scores[id+stride] < scores[id])
+        {
+            scores[id] = scores[id+stride];
+            proposals[id] = proposals[id+stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (id == 0) _Blocks[address] = proposals[0];
+}
+
+// Compare the device's actual decoder against the authored level. Each
+// workgroup totals one disjoint subset to keep the readback independent
+// of the texture dimensions.
+Texture2D<float4> _Fitted;
+RWStructuredBuffer<float4> _Sums;
+groupshared float3 before[64], after[64];
+
+[numthreads(64,1,1)]
+void SumWeights(uint id : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    uint width = _Columns*4, count = width*_Rows*4;
+    float3 a = 0, b = 0;
+    for (uint i = group.x*64+id; i < count; i += 64*64)
+    {
+        int2 p = int2(i%width,i/width);
+        a += _Source.Load(int3(p,_Skip)).rgb;
+        b += _Fitted.Load(int3(p,0)).rgb;
+    }
+    before[id] = a;
+    after[id] = b;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint stepSize = 32; stepSize > 0; stepSize >>= 1)
+    {
+        if (id < stepSize)
+        {
+            before[id] += before[id+stepSize];
+            after[id] += after[id+stepSize];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (id == 0)
+    {
+        _Sums[group.x] = float4(before[0],0);
+        _Sums[group.x+64] = float4(after[0],0);
+    }
+}

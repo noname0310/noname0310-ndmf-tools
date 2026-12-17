@@ -24,6 +24,7 @@ namespace Noname.AvatarTools.Analysis
                 target.Tokens.UnionWith(proof.Tokens);
                 target.TokenPasting |= proof.TokenPasting;
                 target.Uncertain ??= proof.Uncertain;
+                target.UnknownTokens |= proof.Uncertain != null;
                 foreach (var pattern in proof.PastePatterns)
                     if (!target.PastePatterns.ContainsKey(pattern.Key)) target.PastePatterns.Add(pattern.Key, pattern.Value);
             }
@@ -79,7 +80,7 @@ namespace Noname.AvatarTools.Analysis
             internal ShaderRasterizationState Rasterization;
             internal string Issue;
             internal int Cost => (Identifiers?.Sum(t => t.Length * 2 + 24) ?? 0) +
-                (StateIdentifiers?.Sum(t => t.Length * 2 + 24) ?? 0);
+                (StateIdentifiers?.Sum(t => t.Length * 4 + 64) ?? 0);
 
             internal static LabSummary Get(string source)
             {

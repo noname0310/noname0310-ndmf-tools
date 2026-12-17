@@ -221,6 +221,149 @@ namespace Noname.AvatarTools.Tests
         }
 
         [Test]
+        public void PressureWeightsFollowRenderersAndRemainIndependentOfSoftness()
+        {
+            var a = Clothing(.001f);
+            var b = Clothing(.002f);
+            var c = Contact(Clothing(0));
+            var layer = Interleave(c, .5f, a, b);
+            layer.ApplyPressure = true;
+            layer.MeshSettings.Add(new ContactLayerMeshSettings
+                { Renderer = a, PressureWeight = .25f, SoftnessScale = .75f });
+            using var data = new UnityEditor.SerializedObject(c);
+            var row = data.FindProperty(nameof(c.AdditionalLayers)).GetArrayElementAtIndex(0);
+            var list = row.FindPropertyRelative(nameof(layer.MeshSettings));
+            LayerMeshControl.Set(list, b, true, false, .5f);
+            data.ApplyModifiedPropertiesWithoutUndo();
+            layer = c.AdditionalLayers[0];
+            layer.Meshes.Reverse();
+            Assert.AreEqual(1, layer.PressureWeightFor(b));
+            Assert.AreEqual(.25f, layer.PressureWeightFor(a));
+            Assert.AreEqual(.75f, c.GetSoftnessScale(a));
+            layer.ApplyPressure = false;
+            Assert.AreEqual(0, layer.PressureWeightFor(a));
+            layer.ApplyPressure = true;
+            Assert.AreEqual(.25f, layer.PressureWeightFor(a));
+            layer.MeshSettings[0].PressureWeight = 0;
+            CollectionAssert.AreEqual(new[] { b }, ContactGroup.PressingLayers(c));
+            layer.MeshSettings[1].PressureWeight = 0;
+            Assert.IsEmpty(ContactGroup.Collect(new[] { c }));
+        }
+
+        [Test]
+        public void PartialLayerPressureScalesOnceAndInvalidatesTheSolve()
+        {
+            var body = Clothing(0);
+            var shirt = Clothing(.0005f);
+            var c = Contact(body);
+            c.PullOuterMeshIn = true;
+            c.FitStrength = 1;
+            c.EdgePressure = false;
+            c.Tension = 0;
+            c.CompressionMm = 2;
+            c.BaseSoftness = 1;
+            var layer = Interleave(c, .5f, shirt);
+            layer.ApplyPressure = true;
+            var settings = new ContactLayerMeshSettings { Renderer = shirt };
+            layer.MeshSettings.Add(settings);
+            var cache = new ContactSolveCache(1024 * 1024);
+
+            float Run(float weight, int expectedHits)
+            {
+                settings.PressureWeight = weight;
+                var batch = new ContactBatch(c, root.transform, 0) { Cache = cache };
+                try
+                {
+                    batch.Run();
+                    Assert.AreEqual(expectedHits, batch.CachedMasks);
+                    float z = Bake(body)[0].z;
+                    Assert.AreEqual(.0005f, Bake(shirt)[0].z - z, .00002f);
+                    return z;
+                }
+                finally
+                {
+                    foreach (var output in batch.Outputs) output.Restore();
+                }
+            }
+
+            float full = Run(1, 0);
+            Assert.Less(full, -.001f);
+            Assert.AreEqual(full * .5f, Run(.5f, 0), .00002f);
+            Assert.AreEqual(full * .5f, Run(.5f, 1), .00002f);
+            Assert.AreEqual(full, Run(1, 1), 1e-6f);
+        }
+
+        [Test]
+        public void ZeroLayerPressureStillReceivesAnOuterLoad()
+        {
+            var body = Clothing(0);
+            var shirt = Clothing(.0005f);
+            var coat = Clothing(-.002f);
+            var c = Contact(body, coat);
+            var layer = Interleave(c, .5f, shirt);
+            var passive = Solve(c);
+            float expected = Bake(shirt)[0].z;
+            float baseHeight = Bake(body)[0].z;
+            foreach (var output in passive.Outputs) output.Restore();
+            layer.ApplyPressure = true;
+            layer.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = shirt, PressureWeight = 0 });
+            var weighted = Solve(c);
+            Assert.IsTrue(weighted.Outputs.Any(o => o.Original == shirt));
+            Assert.Less(expected, -.001f);
+            Assert.AreEqual(expected, Bake(shirt)[0].z, 1e-6f);
+            Assert.AreEqual(baseHeight, Bake(body)[0].z, 1e-6f);
+            Assert.GreaterOrEqual(expected - baseHeight, .00048f);
+        }
+
+        [Test]
+        public void LayerPressureDragUpdatesBothSurfacesAndRestoresTheExactFit()
+        {
+            var body = Clothing(0);
+            var shirt = Clothing(.0005f);
+            var c = Contact(body);
+            c.PullOuterMeshIn = true;
+            c.CompressionMm = 3;
+            var layer = Interleave(c, .5f, shirt);
+            layer.ApplyPressure = true;
+            layer.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = shirt, PressureWeight = .75f });
+            using var preview = new ContactDragPreview(c);
+            var batch = new ContactBatch(c, root.transform, 0) { Drag = preview };
+            try
+            {
+                batch.Run();
+                preview.Register();
+                ContactDragPreview.ShowWeight(c, shirt, .25f);
+                Assert.AreEqual(2, batch.Outputs.Count);
+                foreach (var output in batch.Outputs)
+                {
+                    Assert.NotNull(output.Draft);
+                    Assert.Greater(output.Draft.vertices[0].z, output.Result.vertices[0].z + .0001f);
+                }
+                ContactDragPreview.ShowWeight(c, shirt, .75f);
+                Assert.IsTrue(batch.Outputs.All(o => o.Draft == null));
+            }
+            finally
+            {
+                foreach (var output in batch.Outputs) output.Restore();
+            }
+        }
+
+        [Test]
+        public void ASharedLayerRequiresMatchingPressureWeights()
+        {
+            var body = Clothing(0);
+            var shirt = Clothing(.0005f);
+            var a = Contact(body, Clothing(.002f));
+            var b = Contact(body, Clothing(.003f));
+            Interleave(a, .5f, shirt).ApplyPressure = true;
+            var second = Interleave(b, .5f, shirt);
+            second.ApplyPressure = true;
+            Assert.AreEqual(1, ContactGroup.Collect(new[] { a, b }).Count);
+            second.MeshSettings.Add(new ContactLayerMeshSettings { Renderer = shirt, PressureWeight = .5f });
+            Assert.AreEqual(2, ContactGroup.Collect(new[] { a, b }).Count);
+        }
+
+        [Test]
         public void PressureIsOptInAndWorksWithoutIndependentOuterRenderers()
         {
             var body = Clothing(0);

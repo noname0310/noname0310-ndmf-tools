@@ -133,12 +133,13 @@ namespace Noname.AvatarTools.Editor
                             if (weighted)
                             {
                                 var mesh = item.objectReferenceValue as SMR;
-                                if (slider.Draw(settings, mesh, true, out float weight))
+                                if (slider.Draw(settings, mesh, MeshResponseControl.Kind.Outer, out float weight))
                                     MeshResponseControl.SetWeight(settings, mesh, weight);
                             }
                             else
                                 LayerMeshControl.Draw(item, settings, slider,
-                                    layerData?.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue);
+                                    layerData?.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue,
+                                    layerData?.FindPropertyRelative(nameof(ContactLayer.ApplyPressure)).boolValue == true);
                         }
                     }
                 }
@@ -154,7 +155,7 @@ namespace Noname.AvatarTools.Editor
                 {
                     EditorGUILayout.PropertyField(layerData.FindPropertyRelative(nameof(ContactLayer.ApplyPressure)),
                         new GUIContent("Apply Pressure", "Fit this layer to the surfaces beneath it, even when " +
-                            "nothing covers it. It can still be pressed by higher layers. Leave off for a passive lining."));
+                            "nothing covers it. Expand a mesh to adjust its Pressure Weight. Leave off for a passive lining."));
                     range.Slider(layerData.FindPropertyRelative(nameof(ContactLayer.Attachment)), "Attachment",
                         "How closely this layer follows the surface beneath it. Zero still enforces the minimum gap.");
                 }
@@ -369,8 +370,14 @@ namespace Noname.AvatarTools.Editor
                                 "effect cannot rebuild its per-vertex data after subdivision.",
                             MessageType.Info);
                     }
+                    Field("AdaptSkinWeights", "Adjust bone weights",
+                          "Resample moved surfaces and match nearby layers on shared bones. Preserves pins " +
+                          "and garment-specific influences. All poses share one set of weights.");
                     if (P("FollowAnimatedShapes").boolValue)
-                        Field("ShapeSamples", "Samples per direction");
+                        Field("ShapeSamples", "Samples per direction",
+                              "Sample the animated range evenly in each direction from the setup pose. " +
+                              "Multi-frame BlendShapes always include their authored frame weights. " +
+                              "More distinct samples increase build time.");
                     if (P("SyncVisibility").boolValue)
                         Field("CorrectionToleranceMm", "Correction tolerance (mm)",
                               "Maximum cumulative displacement omitted per vertex from interactions " +

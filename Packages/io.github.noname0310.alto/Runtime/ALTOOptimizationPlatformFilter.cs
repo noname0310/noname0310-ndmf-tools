@@ -7,7 +7,27 @@ namespace Noname.AvatarTools
     [DisallowMultipleComponent]
     public sealed class ALTOOptimizationPlatformFilter : MonoBehaviour, INDMFEditorOnly
     {
-        [Tooltip("Run ALTO settings on this object and its descendants only on these platforms. Nested filters intersect. Does not remove objects or filter other packages' components.")]
+        [Tooltip("Limit ALTO settings and compatible extensions on this object and its descendants to the selected platforms. Nested filters intersect. Avatar objects are retained.")]
         public OptimizationPlatforms ApplyOnPlatforms = OptimizationPlatforms.Android;
+
+        /// <summary>Intersect the enabled filters between a setting and its avatar, inclusive.</summary>
+        public static OptimizationPlatforms PlatformsFor(Transform setting, Transform avatar) =>
+            PlatformsFor(setting, avatar, out _);
+
+        public static OptimizationPlatforms PlatformsFor(Transform setting, Transform avatar, out bool filtered)
+        {
+            var platforms = OptimizationPlatforms.All;
+            filtered = false;
+            for (var current = setting; current != null; current = current.parent)
+            {
+                if (current.TryGetComponent<ALTOOptimizationPlatformFilter>(out var filter) && filter.enabled)
+                {
+                    platforms &= filter.ApplyOnPlatforms;
+                    filtered = true;
+                }
+                if (current == avatar) break;
+            }
+            return platforms;
+        }
     }
 }

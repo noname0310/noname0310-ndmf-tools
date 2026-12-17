@@ -14,13 +14,17 @@ namespace Noname.AvatarTools.Editor
         internal readonly List<SurfaceOutput> Outputs = new List<SurfaceOutput>();
         internal float MaxResidual;
         private string worstSample;
-        internal int TrianglesAdded, Poses, Shapes, ReusedSolves, GeneratedLayers, FoldedFrames;
+        internal int TrianglesAdded, Poses, Shapes, ShapeFrames, ReusedSolves, GeneratedLayers, FoldedFrames;
+        internal int ReweightedVertices;
+        internal long WeightMilliseconds;
         internal int ReusedFaces, ReusedPlanes;
         internal int ReusedPatches, UnreachableCombinations, CachedMasks;
         internal ContactSolveCache Cache = ContactSolveCache.Shared;
         private ContactPressureCache pressure;
         private readonly Dictionary<(int inner, int outer), ContactProjection> projections = new();
         private readonly Dictionary<(SurfaceOutput output, int mask), SurfaceOutput.Frame> pending = new();
+        private readonly Dictionary<(SurfaceOutput output, int mask), SurfaceOutput.Frame.Sample[]> samples = new();
+        private ContactAnimation.FrameRange currentRange;
         private readonly Dictionary<SurfaceOutput, SurfaceOutput.Frame> unconditional = new();
         internal ContactTopology Prepared;
         internal ContactDragPreview Drag;
@@ -107,7 +111,8 @@ namespace Noname.AvatarTools.Editor
             // Append its loads after the independent garments so the existing
             // layer gate also controls every pressure term it generates.
             pressing = Enumerable.Range(0, inside.Length)
-                .Where(i => layers[i] > 0 && c.AdditionalLayers[layers[i] - 1].ApplyPressure).ToArray();
+                .Where(i => layers[i] > 0 && c.AdditionalLayers[layers[i] - 1].PressureWeightFor(inside[i].Original) > 0)
+                .ToArray();
             profiles = outside.Select(o => group.Owners[o.Original]).Concat(Enumerable.Repeat(c, pressing.Length)).ToArray();
             Outputs.AddRange(inside);
             Outputs.AddRange(outside);
@@ -126,7 +131,7 @@ namespace Noname.AvatarTools.Editor
             {
                 using var visible = new SkinnedSurface.VisiblePose();
                 foreach (var o in Outputs)
-                    visible.Sample(o.Renderer);
+                    o.HiddenPalette = visible.Sample(o.Renderer);
                 Subdivide(true, default).GetAwaiter().GetResult();
                 foreach (var o in inside)
                     o.Finish();
@@ -146,19 +151,21 @@ namespace Noname.AvatarTools.Editor
             TrianglesAdded = Prepared?.Added ?? 0;
             if (inside.Length == 0)
                 return;
+            bool hasContact = outside.Length != 0 || layers.Any(l => l > 0);
+            if (!hasContact && (preview == null || display.Visualization != ContactPreview.Softness))
+                return;
             try
             {
                 using var visible = new SkinnedSurface.VisiblePose();
                 foreach (var o in Outputs)
-                    visible.Sample(o.Renderer);
-                if (outside.Length == 0 && !layers.Any(l => l > 0))
+                    o.HiddenPalette = visible.Sample(o.Renderer);
+                if (!hasContact)
                 {
-                    if (preview != null && display.Visualization == ContactPreview.Softness)
-                        foreach (var o in inside)
-                        {
-                            var g = new SurfaceGraph(o.Renderer, c.IgnoreCollapsedInnerFaces);
-                            Colorize(o, new ContactSurface(g, o.Original, rigs[display], display, true, preview), null);
-                        }
+                    foreach (var o in inside)
+                    {
+                        var g = new SurfaceGraph(o.Renderer, c.IgnoreCollapsedInnerFaces);
+                        Colorize(o, new ContactSurface(g, o.Original, rigs[display], display, true, preview), null);
+                    }
                     return;
                 }
                 if (profiles.Length != 0 && group.Budget > TrianglesAdded)
@@ -167,6 +174,11 @@ namespace Noname.AvatarTools.Editor
                     pressure = new ContactPressureCache();
                 foreach (var pose in animation.Poses)
                 {
+                    if (currentRange != pose.Range)
+                    {
+                        FlushRange();
+                        currentRange = pose.Range;
+                    }
                     pose.Apply();
                     try
                     {
@@ -180,6 +192,7 @@ namespace Noname.AvatarTools.Editor
                         pose.Reset();
                     }
                 }
+                FlushRange();
                 // Base offsets are applied only after all samples have been solved.
                 foreach (var pair in baseline)
                     if (pair.Key.Item2 == 0)
@@ -192,6 +205,16 @@ namespace Noname.AvatarTools.Editor
                 unconditional.Clear();
                 foreach (var o in Outputs)
                 {
+                    // Keep the meshes sampled by all poses unchanged until the
+                    // last correction has been converted through inverse skinning.
+                    if (o.Skin != null)
+                    {
+                        var timer = System.Diagnostics.Stopwatch.StartNew();
+                        o.Skin.Commit(o);
+                        ReweightedVertices += o.Skin.Changed;
+                        WeightMilliseconds += timer.ElapsedMilliseconds;
+                        o.Skin = null;
+                    }
                     o.Finish();
                     await work.Checkpoint();
                 }
@@ -439,6 +462,27 @@ namespace Noname.AvatarTools.Editor
                                      new[] { projected[i] }, i, false, work);
                     await work.Checkpoint();
                 }
+            if (c.AdaptSkinWeights && pose.Driver == null)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var fields = new List<ContactWeightField>();
+                for (int i = 0; i < inside.Length; i++)
+                {
+                    var input = body[i];
+                    var pins = bodies.Count > 1 ? (float[])input.Pin.Clone() : null;
+                    if (pins != null)
+                        foreach (var other in bodies.Values)
+                            for (int v = 0; v < pins.Length; v++)
+                                pins[v] = Mathf.Max(pins[v], other[i].Pin[v]);
+                    fields.Add(new ContactWeightField(inside[i], input, layers[i], gates[i],
+                                                       c.GetFitGapMm(inside[i].Original), baseline, pins));
+                }
+                for (int j = 0; j < outside.Length; j++)
+                    fields.Add(new ContactWeightField(outside[j], shells[j].PreviewSurface, int.MaxValue,
+                                                       shells[j].Group, profiles[j].ClearanceMm, baseline));
+                ContactWeightField.Solve(fields, animation);
+                WeightMilliseconds += timer.ElapsedMilliseconds;
+            }
         }
 
         private void StoreSolve(ContactAnimation.Pose pose, int i, ContactSurface shown,
@@ -541,7 +585,8 @@ namespace Noname.AvatarTools.Editor
                     if (result.Delta == null)
                         continue;
                     if (mask == 0 && pose.Driver == null)
-                        Drag?.Body(inside[first + i], body[i], shells, planes[i], solver.Solutions[i]);
+                        Drag?.Body(inside[first + i], solver.Active.Bodies[i], shells,
+                                   solver.Active.Projected[i], solver.Solutions[i]);
                     StoreSolve(pose, first + i, shown[i], result, mask, terms[i]);
                 }
                 if (layered && Drag != null && pose.Driver == null && mask == 0)
@@ -684,6 +729,16 @@ namespace Noname.AvatarTools.Editor
             foreach (var item in pending)
             {
                 var (o, mask) = item.Key;
+                if (currentRange != null)
+                {
+                    var frame = new SurfaceOutput.Frame.Sample(item.Value);
+                    if (frame.IsEmpty)
+                        continue;
+                    if (!samples.TryGetValue(item.Key, out var track))
+                        samples.Add(item.Key, track = new SurfaceOutput.Frame.Sample[currentRange.Weights.Length]);
+                    track[pose.FrameIndex] = frame;
+                    continue;
+                }
                 if (item.Value.Empty())
                     continue;
                 if (mask == 0 && pose.Driver == null)
@@ -692,16 +747,42 @@ namespace Noname.AvatarTools.Editor
                     FoldedFrames++;
                     continue;
                 }
-                string label = $"__MFD_{serial}_{mask}_{Poses}";
-                while (o.Result.GetBlendShapeIndex(label) >= 0)
-                    label += "_";
-                o.CommitFrame(item.Value, label);
-                Shapes++;
-                if (!bindings.TryGetValue((mask, pose), out var list))
-                    bindings[(mask, pose)] = list = new List<(SMR, string)>();
-                list.Add((o.Renderer, label));
+                o.CommitFrame(item.Value, Register(o, mask, pose, Poses));
+                ShapeFrames++;
             }
             pending.Clear();
+        }
+
+        private void FlushRange()
+        {
+            SurfaceOutput.Frame scratch = null;
+            foreach (var item in samples)
+            {
+                var (o, mask) = item.Key;
+                string label = Register(o, mask, currentRange.Ramp, Poses - 1);
+                int count = o.Result.vertexCount;
+                // Missing terms include returns to setup and masks that only
+                // interact at some poses. Write explicit zeroes at those knots.
+                for (int i = 1; i < item.Value.Length; i++)
+                {
+                    o.CommitFrame(item.Value[i].Expand(ref scratch, count), label, currentRange.Weights[i]);
+                    ShapeFrames++;
+                }
+            }
+            samples.Clear();
+            currentRange = null;
+        }
+
+        private string Register(SurfaceOutput o, int mask, ContactAnimation.Pose pose, int sample)
+        {
+            string label = $"__MFD_{serial}_{mask}_{sample}";
+            while (o.Result.GetBlendShapeIndex(label) >= 0)
+                label += "_";
+            Shapes++;
+            if (!bindings.TryGetValue((mask, pose), out var list))
+                bindings[(mask, pose)] = list = new List<(SMR, string)>();
+            list.Add((o.Renderer, label));
+            return label;
         }
 
         private void Colorize(SurfaceOutput output, ContactSurface surface, Vector3[] delta,

@@ -92,6 +92,16 @@ namespace Noname.AvatarTools.Analysis
         }
 
         internal bool TryRead<T>(string kind, string key, Func<BinaryReader, T> read, out T result)
+            => ReadRecord(kind, key, read, null, out result);
+
+        // Large generated payloads share the same versioning, integrity check
+        // and disk quota without evicting small, frequently reused analysis
+        // records from memory. A blob read returns its own array to the caller.
+        internal bool TryReadBlob(string kind, string key, out byte[] bytes)
+            => ReadRecord<byte[]>(kind, key, null, b => b, out bytes);
+
+        private bool ReadRecord<T>(string kind, string key, Func<BinaryReader, T> read,
+            Func<byte[],T> blob, out T result)
         {
             result = default;
             if (!Enabled || key == null) return false;
@@ -101,7 +111,7 @@ namespace Noname.AvatarTools.Analysis
                 byte[] payload;
                 lock (gate)
                 {
-                    if (!memory.TryGetValue(key, out payload))
+                    if (blob != null || !memory.TryGetValue(key, out payload))
                     {
                         string path = PathFor(key);
                         var info = new FileInfo(path);
@@ -113,13 +123,17 @@ namespace Noname.AvatarTools.Analysis
                         if (length < 0 || length > MaximumRecord || length != file.Length - file.Position) return false;
                         payload = reader.ReadBytes(length);
                         if (!ContentDigest.Bytes(payload).SequenceEqual(digest)) return false;
-                        memory.Add(key, payload, payload.Length);
+                        if (blob == null) memory.Add(key, payload, payload.Length);
                     }
                 }
-                using var data = new MemoryStream(payload, false);
-                using var body = new BinaryReader(data, Encoding.UTF8);
-                result = read(body);
-                if (data.Position != data.Length) { result = default; return false; }
+                if (blob != null) result = blob(payload);
+                else
+                {
+                    using var data = new MemoryStream(payload, false);
+                    using var body = new BinaryReader(data, Encoding.UTF8);
+                    result = read(body);
+                    if (data.Position != data.Length) { result = default; return false; }
+                }
                 diskBudget.Used(PathFor(key));
                 return hit = true;
             }
@@ -131,15 +145,27 @@ namespace Noname.AvatarTools.Analysis
         }
 
         internal void Store(string kind, string key, Action<BinaryWriter> write)
+            => StoreRecord(kind, key, write, null);
+
+        internal void StoreBlob(string kind, string key, byte[] bytes)
+        {
+            if (bytes != null && bytes.Length <= MaximumRecord) StoreRecord(kind, key, null, bytes);
+        }
+
+        private void StoreRecord(string kind, string key, Action<BinaryWriter> write, byte[] blob)
         {
             if (!Enabled || key == null) return;
             long start = Stopwatch.GetTimestamp(); string temporary = null;
             try
             {
-                using var data = new MemoryStream();
-                using (var body = new BinaryWriter(data, Encoding.UTF8, true)) write(body);
-                if (data.Length > MaximumRecord) return;
-                byte[] payload = data.ToArray();
+                byte[] payload = blob;
+                if (payload == null)
+                {
+                    using var data = new MemoryStream();
+                    using (var body = new BinaryWriter(data, Encoding.UTF8, true)) write(body);
+                    if (data.Length > MaximumRecord) return;
+                    payload = data.ToArray();
+                }
                 lock (gate)
                 {
                     Directory.CreateDirectory(directory);
@@ -149,7 +175,9 @@ namespace Noname.AvatarTools.Analysis
                     { writer.Write(Format); writer.Write(key); writer.Write(payload.Length); writer.Write(ContentDigest.Bytes(payload)); writer.Write(payload); }
                     var previous = new FileInfo(path); long replacedBytes = previous.Exists ? previous.Length : 0;
                     if (previous.Exists) File.Replace(temporary, path, null); else File.Move(temporary, path);
-                    temporary = null; memory.Add(key, payload, payload.Length); Stats(kind).Writes++;
+                    temporary = null;
+                    if (blob == null) memory.Add(key, payload, payload.Length);
+                    Stats(kind).Writes++;
                     diskBudget.Stored(new FileInfo(path).Length, replacedBytes);
                 }
             }

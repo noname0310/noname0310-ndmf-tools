@@ -19,8 +19,8 @@ namespace Noname.AvatarTools.Editor
             c.OuterMeshes.Where(r => r != null && c.GetOuterWeight(r) > 0);
 
         internal static IEnumerable<SMR> PressingLayers(ContactDeformation c) =>
-            c.AdditionalLayers.Where(l => l != null && l.ApplyPressure).SelectMany(l => l.Meshes)
-             .Where(r => r != null);
+            c.AdditionalLayers.Where(l => l != null && l.ApplyPressure)
+             .SelectMany(l => l.Meshes.Where(r => r != null && l.PressureWeightFor(r) > 0));
 
         // Keep inactive animated renderers available to build-time analysis.
         // During preview NDMF combines renderer and hierarchy visibility on
@@ -69,7 +69,8 @@ namespace Noname.AvatarTools.Editor
                 var b = c.AdditionalLayers[i];
                 if (a == null || b == null || a.GapMm != b.GapMm || a.ApplyPressure != b.ApplyPressure ||
                     !new HashSet<SMR>(a.Meshes).SetEquals(b.Meshes) ||
-                    a.Meshes.Any(r => a.AttachmentFor(r) != b.AttachmentFor(r) ||
+                    a.Meshes.Any(r => a.PressureWeightFor(r) != b.PressureWeightFor(r) ||
+                                      a.AttachmentFor(r) != b.AttachmentFor(r) ||
                                       a.FixesInitialPenetration(r) != b.FixesInitialPenetration(r)))
                     return false;
             }
@@ -84,6 +85,7 @@ namespace Noname.AvatarTools.Editor
                    !ActiveOuters(c).Any(Touches) && !Inner.Overlaps(Owners.Keys) &&
                    First.BoneAxisBlend == c.BoneAxisBlend &&
                    First.IgnoreCollapsedInnerFaces == c.IgnoreCollapsedInnerFaces &&
+                   First.AdaptSkinWeights == c.AdaptSkinWeights &&
                    First.FollowAnimatedShapes == c.FollowAnimatedShapes &&
                    (!c.FollowAnimatedShapes || First.ShapeSamples == c.ShapeSamples) &&
                    Owners.Count + ActiveOuters(c).Distinct().Count() <= 30;

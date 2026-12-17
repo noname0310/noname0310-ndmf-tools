@@ -26,7 +26,7 @@ namespace Noname.AvatarTools.Materials
                 if (dependencyReplacements?.Count is not > 0 && !ShaderBuildSource.CanSpecialize(original, constants.Keys))
                     throw new InvalidOperationException("the generated source has no remaining candidate declaration");
                 if (!SupportedTarget(target)) throw new InvalidOperationException("runtime shader generation requires a supported desktop target");
-                if (ExactSafetyFallbackNames.Contains(original.name))
+                if (VrcFallbackPropertyContract.ExactName(original))
                     throw new InvalidOperationException("the shader has an exact-name VRChat Safety Fallback contract");
                 if (string.IsNullOrEmpty(original.name) || original.name.IndexOfAny(new[] { '"', '\\', '\r', '\n' }) >= 0)
                     throw new InvalidOperationException("the shader name has no verified generated-name encoding");
@@ -59,7 +59,7 @@ namespace Noname.AvatarTools.Materials
                     output = Import(original, source, statistics);
                     if (output == null || ShaderUtil.ShaderHasError(output) || KeywordContract(original) != KeywordContract(output))
                         throw new InvalidOperationException("cached shader source failed import validation");
-                    ShaderBuildSource.Register(output, source, path, cached.Remaining, capturedDependencies);
+                    ShaderBuildSource.Register(output, source, path, cached.Remaining, capturedDependencies, original);
                     ShaderUtil.RegisterShader(output);
                     if (statistics != null) statistics.EntryUseDetail = "cached source-level constant folding; native DCE remains a downstream analysis";
                     return true;
@@ -75,7 +75,6 @@ namespace Noname.AvatarTools.Materials
                         throw new InvalidOperationException("a shader dependency would retain the original alongside its replacement");
                 }
                 var expanded = new List<(int Offset, int Length, string Prefix, string Body, string Suffix)>();
-                var readOnly = new HashSet<string>(constants.Keys, StringComparer.Ordinal);
                 foreach (var block in layout.Programs)
                 {
                     string body = ShaderSourceExpansion.Expand(block.Body, Path.GetDirectoryName(path),
@@ -87,24 +86,7 @@ namespace Noname.AvatarTools.Materials
                 // Includes are already captured once by source discovery. Do not
                 // scan the same inlined library again for every shader pass.
                 string inspected = string.Join("\n", sources.ConstantSourceIncludes(original).Append(text));
-                var declared = new HashSet<string>(constants.Keys, StringComparer.Ordinal);
-                ShaderSourceConstants.RestrictDeclarationNames(inspected, declared);
-                ShaderSourceConstants.RestrictToReadOnly(inspected, readOnly);
-                var selected = constants.Where(p => declared.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-                var remaining = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var block in expanded.OrderByDescending(b => b.Offset))
-                {
-                    // A helper or token-pasting macro may write a uniform inside
-                    // one shader invocation. An initialized static preserves
-                    // that possibility; const is added only with a read-only
-                    // certificate. Both expose the known initial value to DCE.
-                    var plan = DeclarationPlan(sources.Artifacts, block.Body);
-                    string body = plan.Apply(selected, out int count, floatingPointOnly: true,
-                        readOnlyNames: readOnly, remainingNames: remaining);
-                    declarations += count;
-                    text = text.Remove(block.Offset, block.Length).Insert(block.Offset, block.Prefix + "\n" + body + "\n" + block.Suffix);
-                }
-                ShaderSourceConstants.RestrictDeclarationNames(inspected, remaining);
+                FoldDeclarations(sources, constants, inspected, expanded, ref text, out declarations, out var remaining);
                 int relocated = 0;
                 if (dependencyReplacements?.Count > 0)
                 {
@@ -128,7 +110,7 @@ namespace Noname.AvatarTools.Materials
                     throw new InvalidOperationException("generated shader import failed");
                 if (KeywordContract(original) != KeywordContract(output))
                     throw new InvalidOperationException("generated keyword contract changed");
-                ShaderBuildSource.Register(output, source, path, remaining, capturedDependencies);
+                ShaderBuildSource.Register(output, source, path, remaining, capturedDependencies, original);
                 ShaderUtil.RegisterShader(output);
                 string savedSource = source; int savedCount = declarations;
                 cache.Store(cacheKind, key, writer =>
@@ -145,6 +127,38 @@ namespace Noname.AvatarTools.Materials
                 output = null; reason = exception.Message; return false;
             }
             finally { if (statistics != null) statistics.TotalMilliseconds += total.Elapsed.TotalMilliseconds; }
+        }
+
+        private static void FoldDeclarations(ShaderPropertyUsage sources, IReadOnlyDictionary<string, float> constants,
+            string inspected, IEnumerable<(int Offset, int Length, string Prefix, string Body, string Suffix)> expanded,
+            ref string text, out int declarations, out HashSet<string> remaining)
+        {
+            declarations = 0;
+            var (defined, readOnly) = ShaderSourceConstants.AnalyzeDeclarations(inspected, constants.Keys, ContentFactCache.Shared);
+            var selected = constants.Where(p => !defined.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            remaining = new HashSet<string>(StringComparer.Ordinal);
+            // Each offset refers to the unedited ShaderLab source. Copy the
+            // gaps once even when dozens of passes share a large include.
+            var output = new System.Text.StringBuilder(text.Length);
+            int cursor = 0;
+            foreach (var block in expanded.OrderBy(b => b.Offset))
+            {
+                if (block.Offset < cursor || block.Length < 0 || block.Offset > text.Length - block.Length)
+                    throw new InvalidOperationException("overlapping or invalid shader program spans");
+                // A helper or token-pasting macro may write a uniform inside
+                // one shader invocation. An initialized static preserves
+                // that possibility; const is added only with a read-only
+                // certificate. Both expose the known initial value to DCE.
+                var plan = DeclarationPlan(sources.Artifacts, block.Body);
+                string body = plan.Apply(selected, out int count, floatingPointOnly: true,
+                    readOnlyNames: readOnly, remainingNames: remaining);
+                declarations += count;
+                output.Append(text, cursor, block.Offset - cursor).Append(block.Prefix).Append('\n')
+                    .Append(body).Append('\n').Append(block.Suffix);
+                cursor = block.Offset + block.Length;
+            }
+            text = output.Append(text, cursor, text.Length - cursor).ToString();
+            remaining.ExceptWith(defined);
         }
     }
 }

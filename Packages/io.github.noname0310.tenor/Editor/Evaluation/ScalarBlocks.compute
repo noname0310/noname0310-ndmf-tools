@@ -1,0 +1,181 @@
+#pragma kernel Encode
+#pragma kernel EncodeRed ENCODE_BC4
+#pragma target 5.0
+
+// Fit one live component of a BC1 texture. Each workgroup chooses its
+// endpoints, then emits an ordinary opaque BC1 block. No decoder is needed.
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression#bc1
+Texture2D<float4> _Source;
+RWStructuredBuffer<uint> _Blocks;
+int _Width, _Height, _Level, _Lane, _Start, _BaseY;
+int _Convert, _Color;
+float _PeakBudget;
+
+groupshared float values[16];
+groupshared float2 ranges[16];
+#ifdef ENCODE_BC4
+groupshared float2 interior[16];
+#endif
+groupshared float scores[64];
+groupshared uint2 blocks[64];
+
+float EncodeChannel(float v)
+{
+    if (!_Convert) return v;
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0/2.4) - 0.055;
+}
+
+float4 Metric(float4 encoded)
+{
+    if (_Convert)
+        encoded = encoded <= .04045 ? encoded/12.92 : pow((encoded + .055)/1.055, 2.4);
+    return _Color ? sqrt(encoded) : encoded;
+}
+
+uint Rgb565(float value)
+{
+    uint r = (uint)round(value * 31);
+    return (r << 11) | ((uint)round(value * 63) << 5) | r;
+}
+
+float Inset(uint i, float span)
+{
+    if (i == 0) return -1;
+    return round((i - 1) * max(1.0, span / 32));
+}
+
+#ifdef ENCODE_BC4
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression#bc4_unorm
+// The linear red channel can use the larger BC4 palette without changing
+// any readers. Test both endpoint orders, including an exact 0/1 pair
+// for cutouts whose remaining values span only a short interval.
+float Adjust(uint i, float span)
+{
+    return (i == 0 ? 0 : ((i & 1) ? 1 : -1) * (int)((i+1)>>1)) * max(1, round(span / 32));
+}
+
+void FitRed(uint id)
+{
+    bool extremes = id >= 32;
+    float2 range = extremes ? interior[0] : ranges[0];
+    if (range.x > -range.y) range = ranges[0];
+    range = round(range * float2(255, -255));
+    float span = range.y - range.x;
+    float low = clamp(range.x + Adjust(id & 7, span), 0, 254);
+    float high = clamp(range.y - Adjust((id >> 3) & 3, span), low+1, 255);
+    uint2 packed = uint2(extremes ? (uint)low | ((uint)high << 8) : (uint)high | ((uint)low << 8), 0);
+    float sum = 0, peak = 0;
+    float steps = extremes ? 5 : 7;
+    [unroll] for (uint p=0; p<16; p++)
+    {
+        float v = values[p];
+        uint location = (uint)round(saturate((255*v-low)/(high-low))*steps);
+        uint code = extremes ? (location == 0 ? 0 : location == 5 ? 1 : location+1)
+                             : (location == 0 ? 1 : location == 7 ? 0 : 8-location);
+        float decoded = lerp(low, high, location/steps)/255;
+        float error = abs(v-decoded);
+        if (extremes && min(v,1-v) < error)
+        {
+            code = v < .5 ? 6 : 7;
+            decoded = v < .5 ? 0 : 1;
+            error = abs(v-decoded);
+        }
+        if (p < 6) packed.x |= code << (16 + 3*p);
+        if (p == 5) packed.y |= code >> 1;
+        if (p > 5) packed.y |= code << (3*p - 16);
+        float weight = 1 + 2 * abs(v-values[(p&3) == 3 ? p : p+1]) + 2 * abs(v-values[p<12 ? p+4 : p]);
+        sum += weight * error * error + ((v >= .5) != (decoded >= .5) ? .012 : 0);
+        peak = max(peak,error);
+    }
+    scores[id] = sum + 1.25*peak*peak + 12*max(0,peak - .85*_PeakBudget);
+    blocks[id] = packed;
+}
+#define ENCODE_KERNEL EncodeRed
+#else
+#define ENCODE_KERNEL Encode
+#endif
+
+[numthreads(64,1,1)]
+void ENCODE_KERNEL(uint id : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    uint2 tile = group.xy + uint2(0, _BaseY);
+    uint2 size = uint2(_Width, _Height);
+    if (any(tile * 4 >= size)) return;
+    if (id < 16)
+    {
+        uint2 uv = min(tile * 4 + uint2(id & 3, id >> 2), size - 1);
+        float v = saturate(_Source.Load(int3(uv, _Level))[_Lane]);
+        values[id] = _Color ? sqrt(v) : v;
+        float encoded = EncodeChannel(v);
+        ranges[id] = float2(encoded, -encoded);
+#ifdef ENCODE_BC4
+        interior[id] = encoded > 0 && encoded < 1 ? ranges[id] : float2(1,0);
+#endif
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint step = 8; step != 0; step >>= 1)
+    {
+        if (id < step) ranges[id] = min(ranges[id], ranges[id + step]);
+#ifdef ENCODE_BC4
+        if (id < step) interior[id] = min(interior[id], interior[id+step]);
+#endif
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+#ifdef ENCODE_BC4
+    FitRed(id);
+#else
+    // Search both endpoint insets independently. Discarding the other
+    // channels lets a sharp mask edge win over unrelated color variations.
+    float levels = _Lane == 1 ? 63 : 31;
+    float2 range = round(ranges[0] * float2(levels, -levels));
+    float span = range.y - range.x;
+    float low = clamp(range.x + Inset(id & 7, span), 0, levels - 1);
+    float high = clamp(range.y - Inset(id >> 3, span), low + 1, levels);
+    high /= levels;
+    low /= levels;
+    float4 table = Metric(float4(high, low, (2*high+low)/3, (high+2*low)/3));
+    uint indices = 0;
+    float sum = 0, peak = 0;
+    [unroll] for (uint p = 0; p < 16; p++)
+    {
+        float4 distance = abs(values[p] - table);
+        float e = min(min(distance.x, distance.y), min(distance.z, distance.w));
+        uint index = e == distance.x ? 0 : e == distance.y ? 1 : e == distance.z ? 2 : 3;
+        indices |= index << (2*p);
+        peak = max(peak, e);
+        float weight = 1 + 2 * abs(values[p] - values[(p & 3) == 3 ? p : p + 1]) +
+                           2 * abs(values[p] - values[p < 12 ? p + 4 : p]);
+        sum += weight * e*e + (e > .072 ? .011 : 0);
+        if (!_Color && (values[p] >= .5) != (table[index] >= .5)) sum += .012;
+    }
+    // The ordinary GPU error estimator measures the actual hardware decode
+    // across all authored mip levels before this proposal can be selected.
+    // Bias proposals away from the acceptance limit to allow for
+    // RGB565 expansion and rounding in hardware interpolation.
+    // The fitted signal must fit both a peak error budget and the cost
+    // of the alternative mip chain. Keep extra headroom for isolated
+    // high-contrast texels that would disqualify a whole texture.
+    scores[id] = sum + 1.25 * peak * peak + 12 * max(0, peak - .65 * _PeakBudget);
+    blocks[id] = uint2(Rgb565(high) | (Rgb565(low) << 16), indices);
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint k = 32; k != 0; k >>= 1)
+    {
+        if (id < k)
+        {
+            if (scores[id + k] < scores[id])
+            {
+                scores[id] = scores[id + k];
+                blocks[id] = blocks[id + k];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (id == 0)
+    {
+        uint offset = _Start + 2 * (tile.x + tile.y * ((size.x + 3) / 4));
+        _Blocks[offset] = blocks[0].x;
+        _Blocks[offset + 1] = blocks[0].y;
+    }
+}

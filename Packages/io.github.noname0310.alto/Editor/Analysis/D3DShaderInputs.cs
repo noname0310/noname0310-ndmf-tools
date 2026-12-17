@@ -144,7 +144,17 @@ namespace Noname.AvatarTools.Analysis
 
         internal static bool CompileUncached(string source, string entry, ShaderType stage, out Input[] inputs, out string error)
         {
-            inputs = null; error = null;
+            inputs = null;
+            return TryCompileBytecode(source, entry, stage, out var bytes, out error) &&
+                   Reflect(bytes, stage, out inputs, out error, true);
+        }
+
+        // The caller owns the returned bytes. Do not keep the native blob
+        // alive across jobs, or invoke Unity APIs from compiler workers.
+        internal static bool TryCompileBytecode(string source, string entry, ShaderType stage,
+            out byte[] bytecode, out string error)
+        {
+            bytecode = null; error = null;
             string target = stage switch { ShaderType.Vertex => "vs_5_0", ShaderType.Fragment => "ps_5_0", ShaderType.Geometry => "gs_5_0",
                 ShaderType.Hull => "hs_5_0", ShaderType.Domain => "ds_5_0", _ => null };
             if (target == null) { error = "unsupported shader stage"; return false; }
@@ -162,7 +172,9 @@ namespace Noname.AvatarTools.Analysis
                     error = "analysis program did not compile" + (diagnostic.Length == 0 ? "" : ": " + diagnostic.Substring(0, Math.Min(1024, diagnostic.Length)));
                     return false;
                 }
-                return Reflect(ReadBlob(code), stage, out inputs, out error, true);
+                bytecode = ReadBlob(code);
+                if (bytecode.Length == 0) { error = "empty shader bytecode"; return false; }
+                return true;
             }
             catch (Exception exception) { error = "D3D input analysis failed: " + exception.GetType().Name; return false; }
             finally

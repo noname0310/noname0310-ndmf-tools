@@ -1,0 +1,130 @@
+#pragma kernel ClearPage
+#pragma kernel WriteTile
+#pragma kernel ReducePage
+#pragma target 5.0
+
+// Source and destination are both addressed in integer texels. Load does
+// not filter and does not apply the sampler's wrap mode.
+// https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-load
+Texture2D<float4> _Input;
+RWStructuredBuffer<uint> _Pixels;
+RWStructuredBuffer<uint> _Occupied;
+int4 _Page;     // width, height, level offset, previous level offset
+int4 _Source;   // first texel, source dimensions
+int4 _Tile;     // destination rectangle with filter border
+int4 _Options;  // source level, wrap x, wrap y, transform (0 copy, 1 turn, 2 fixed footprint)
+int _Linear;
+int _HasSource;
+int _RefitColor;
+
+uint Pack(float4 c)
+{
+    if (_Linear != 0)
+        c.rgb = c.rgb <= .0031308 ? 12.92*c.rgb : 1.055*pow(max(0,c.rgb), 1.0/2.4)-.055;
+    uint4 b = (uint4)round(saturate(c)*255);
+    return b.x | b.y << 8 | b.z << 16 | b.w << 24;
+}
+
+float4 Unpack(uint n)
+{
+    float4 c = float4(n & 255u, n >> 8 & 255u, n >> 16 & 255u, n >> 24) / 255.0;
+    if (_Linear != 0)
+        c.rgb = c.rgb <= .04045 ? c.rgb / 12.92 : pow((c.rgb+.055)/1.055, 2.4);
+    return c;
+}
+
+int Wrap(int x, int size, int mode)
+{
+    if (mode == 1) return clamp(x, 0, size-1);
+    if (mode == 3) return min(x < 0 ? -1-x : x, size-1);
+    int period = mode == 2 ? size*2 : size;
+    // Reflect negative addresses around -0.5, then take a nonnegative
+    // remainder. Unsigned division also works for non-power-of-two tiles.
+    uint distance = (uint)(x < 0 ? -1-x : x);
+    int offset = (int)(distance % (uint)period);
+    int q = x < 0 ? period-1-offset : offset;
+    return q < size ? q : period-1-q;
+}
+
+[numthreads(8,8,1)]
+void ClearPage(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_Page.xy)) return;
+    uint at = id.y*_Page.x+id.x;
+    _Pixels[at] = 0;
+    _Occupied[at] = 0;
+}
+
+// For a lossy transfer between codecs, compare the compressed mip
+// against the mean of its own level-zero footprint in linear light.
+// BC1 and BC3 have RGB565 endpoints. Their spacing is a scale for
+// this estimate, not a bound on the interpolation or encoding error.
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression
+float3 EndpointUnits(float4 c)
+{
+    uint b = Pack(c);
+    return float3(b & 255u, (b >> 8) & 255u, (b >> 16) & 255u) * (float3(31,63,31) / 255.);
+}
+
+float4 RefitOpaqueColor(float4 mip, int2 texel)
+{
+    if (mip.a < 1.) return mip;
+    int side = 1 << _Options.x;
+    float4 sum = 0;
+    [loop] for (int y=0; y<side; y++)
+    [loop] for (int x=0; x<side; x++)
+        sum += _Input.Load(int3(texel*side + int2(x,y),0));
+    float4 mean = sum / (side*side);
+    if (mean.a < 1.) return mip;
+
+    // Trust the existing mip for disagreements of two endpoint steps or
+    // more. Downweight the correction continuously on the way there.
+    float3 d = abs(EndpointUnits(mip)-EndpointUnits(mean));
+    float confidence = saturate(2.-max(d.x,max(d.y,d.z)));
+    mip.rgb = lerp(mip.rgb,mean.rgb,confidence*(1.-1./side));
+    return mip;
+}
+
+[numthreads(8,8,1)]
+void WriteTile(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_Tile.zw)) return;
+    int2 p = _Tile.xy+(int2)id.xy;
+    int2 q = _Options.w == 1 ? int2(id.y, _Tile.z-1-id.x) : (int2)id.xy;
+    // Only four texels can participate in a constant UV lookup. Extend
+    // their colors through the guard before block compression.
+    if (_Options.w == 2)
+    {
+        int2 center = _Tile.zw >> 1;
+        q = clamp(q, center - 1, center);
+    }
+    q += _Source.xy;
+    q = int2(Wrap(q.x, _Source.z, _Options.y), Wrap(q.y, _Source.w, _Options.z));
+    uint at = _Page.z+p.y*_Page.x+p.x;
+    float4 value = _HasSource == 0 ? 1. : _Input.Load(int3(q,_Options.x));
+    if (_RefitColor != 0) value = RefitOpaqueColor(value,q);
+    _Pixels[at] = Pack(value);
+    _Occupied[at] = 1;
+}
+
+// Filter only covered texels. Empty cells are not transparent black samples.
+// Covered transparent black, on the other hand, participates as usual.
+[numthreads(8,8,1)]
+void ReducePage(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_Page.xy)) return;
+    int2 previous = _Source.zw;
+    uint count = 0;
+    float4 c = 0;
+    [unroll] for (int y=0; y<2; ++y)
+    [unroll] for (int x=0; x<2; ++x)
+    {
+        uint2 p = min(id.xy*2u+uint2(x,y), (uint2)previous-1u);
+        uint at = _Page.w+p.y*previous.x+p.x;
+        count += _Occupied[at];
+        c += Unpack(_Pixels[at]);
+    }
+    uint dest = _Page.z+id.y*_Page.x+id.x;
+    _Pixels[dest] = Pack(c/max(1u,count));
+    _Occupied[dest] = min(1u,count);
+}

@@ -6,10 +6,17 @@ namespace Noname.AvatarTools.Editor
 {
     internal sealed class MeshResponseControl
     {
-        private static readonly GUIContent Weight = new GUIContent("Weight",
+        internal enum Kind { Outer, Softness, Pressure }
+
+        private const string PressureLabel = "Pressure Weight";
+        private static readonly GUIContent OuterPressure = new GUIContent(PressureLabel,
             "Scale this garment's movement and its effect on the inner surface. Zero skips it entirely. " +
             "Partial weights can leave some of the original intersections.");
+        private static readonly GUIContent LayerPressure = new GUIContent(PressureLabel,
+            "Scale this mesh's own fit and pressure on the layers below. At zero it remains a passive layer " +
+            "with its gap, attachment and response to outer garments.");
         private SMR held;
+        private Kind heldKind;
         private int hot;
         private float draft;
 
@@ -17,16 +24,21 @@ namespace Noname.AvatarTools.Editor
             "Multiply the softness from the rig and masks. One keeps the original values. " +
             "Lower values resist local dents. Zero holds this mesh in place.");
 
-        internal bool Draw(SerializedProperty list, SMR renderer, bool outer, out float value)
+        internal bool Draw(SerializedProperty list, SMR renderer, Kind kind, out float value)
         {
             var item = LayerMeshControl.Find(list, renderer);
-            var property = item?.FindPropertyRelative(outer ? nameof(OuterMeshWeight.Weight) : LayerMeshControl.ScaleKey);
-            float saved = property == null ? 1 : outer ? property.floatValue : 1 + property.floatValue;
+            var (title, key) = kind switch
+            {
+                Kind.Outer => (OuterPressure, nameof(OuterMeshWeight.Weight)),
+                Kind.Pressure => (LayerPressure, LayerMeshControl.PressureKey),
+                _ => (Softness, LayerMeshControl.ScaleKey)
+            };
+            var property = item?.FindPropertyRelative(key);
+            float saved = property == null ? 1 : kind == Kind.Outer ? property.floatValue : 1 + property.floatValue;
             if (!float.IsFinite(saved))
                 saved = 1;
-            bool pending = held == renderer;
+            bool pending = held == renderer && heldKind == kind;
             value = pending ? draft : saved;
-            var title = outer ? Weight : Softness;
             // GetControlRect returns a dummy width during Layout. Choose the
             // row count from the view so Layout and Repaint consume the same rects.
             if (EditorGUIUtility.currentViewWidth < 310)
@@ -40,7 +52,7 @@ namespace Noname.AvatarTools.Editor
                 EditorGUI.BeginProperty(rect, title, property);
             try
             {
-                value = EditorGUI.Slider(rect, title, value, 0, outer ? 1 : 2);
+                value = EditorGUI.Slider(rect, title, value, 0, kind == Kind.Softness ? 2 : 1);
             }
             finally
             {
@@ -63,9 +75,10 @@ namespace Noname.AvatarTools.Editor
                 if (!changed)
                     return false;
                 held = renderer;
+                heldKind = kind;
                 hot = GUIUtility.hotControl;
                 draft = value;
-                if (outer)
+                if (kind != Kind.Softness)
                     ContactDragPreview.ShowWeight(c, renderer, value);
                 return false;
             }

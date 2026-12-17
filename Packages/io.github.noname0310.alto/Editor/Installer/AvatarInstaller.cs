@@ -26,7 +26,8 @@ namespace Noname.AvatarTools.Installer
 
         internal static Component[] ExistingSettings(VRCAvatarDescriptor avatar) => avatar == null ? Array.Empty<Component>() :
             avatar.GetComponentsInChildren<Component>(true).Where(c => c != null &&
-                c.GetComponentInParent<VRCAvatarDescriptor>(true) == avatar && SettingsTypes.Any(t => t.IsInstanceOfType(c))).ToArray();
+                c.GetComponentInParent<VRCAvatarDescriptor>(true) == avatar && SettingsTypes.Any(t => t.IsInstanceOfType(c)) &&
+                !MaterialInstallerExtension.Independent(c)).ToArray();
 
         internal static List<string> Validate(InstallerDraft draft, bool checkDependencies = true)
         {
@@ -171,6 +172,7 @@ namespace Noname.AvatarTools.Installer
                 foreach (var component in instance.GetComponentsInChildren<Component>(true))
                     if (component != null) PrefabUtility.RecordPrefabInstancePropertyModifications(component);
                 Undo.RegisterCreatedObjectUndo(instance, "Install ALTO");
+                MaterialInstallerExtension.InstallIndependent(draft);
                 Undo.CollapseUndoOperations(undoGroup);
                 EditorSceneManager.MarkSceneDirty(draft.Avatar.gameObject.scene);
                 Selection.activeGameObject = instance;
@@ -213,17 +215,25 @@ namespace Noname.AvatarTools.Installer
             commonMeshes.AllowAnimatedMaterialDefaultChanges = draft.CommonAllowAnimatedMaterialDefaultChanges;
             commonMeshes.ConvertRigidMeshes = true;
             commonMeshes.enabled = draft.CommonAllowCoordinateSpaceChanges || draft.CommonAllowTransparentSortingChanges ||
-                draft.CommonAllowAnimatedMaterialDefaultChanges;
-            // The mobile policy also contains mobile-only slot reordering. Keep
-            // the two policies disjoint, since same-scope policies must agree.
+                draft.CommonAllowAnimatedMaterialDefaultChanges || draft.CommonAllowMaterialSlotReordering ||
+                draft.MergeCompatibleMaterials && draft.CommonAllowExternalRenderQueueChanges;
+            // Independent platform choices require disjoint policies at the same scope.
             commonMeshes.ApplyOnPlatforms = draft.IncludeMobile ? OptimizationPlatforms.PC : OptimizationPlatforms.All;
-            commonMeshes.AllowMaterialSlotReordering = false;
+            commonMeshes.AllowMaterialSlotReordering = draft.CommonAllowMaterialSlotReordering;
+            commonMeshes.AllowRepeatedPassReordering = draft.CommonAllowMaterialSlotReordering &&
+                draft.MergeCompatibleMaterials && draft.CommonAllowRepeatedPassReordering;
+            commonMeshes.AllowExternalRenderQueueChanges = draft.MergeCompatibleMaterials && draft.CommonAllowExternalRenderQueueChanges;
             var shapes = Get<ALTOTraceAndOptimizeBlendShapes>();
             shapes.PreserveMmdBlendShapes = draft.PreserveMmdBlendShapes;
             shapes.ExcludedAnimations = draft.AdditionalExcludedAnimations.Concat(draft.ExcludeAfkAnimations
                 ? draft.AfkCandidates.Where(c => c.Selected).Select(c => c.Clip) : Enumerable.Empty<AnimationClip>()).Where(c => c != null).Distinct().ToList();
             Get<ALTOTraceAndOptimizeMaterials>().BakeLilToonMainTextures = draft.BakeLilToonMainTextures;
-            Get<ALTOTraceAndOptimizeMaterials>().BakeConstantShaderInputs = draft.BakeConstantShaderInputs;
+            var materials = Get<ALTOTraceAndOptimizeMaterials>();
+            materials.BakeConstantShaderInputs = draft.BakeConstantShaderInputs;
+            materials.OptimizeTextureStorage = draft.OptimizeTextureStorage;
+            materials.MergeCompatibleMaterials = draft.MergeCompatibleMaterials;
+            materials.MergeStrategy = draft.MergeStrategy;
+            MaterialInstallerExtension.Install(draft, materials);
             Get<ALTOTraceAndOptimizeMaterials>().RemoveUnusedMaterialResources = draft.RemoveUnusedMaterialResources;
             Get<ALTOTraceAndOptimizeMeshes>().RemovePermanentlyHiddenGeometry = draft.RemovePermanentlyHiddenGeometry;
             var platformFilter = Get<ALTOOptimizationPlatformFilter>();

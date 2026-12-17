@@ -25,6 +25,8 @@ namespace Noname.AvatarTools.Meshes
         internal int VertexIdUniformThreshold = 3;
         internal bool PreserveParticleRandomSequence;
         internal readonly MeshOptimizationPolicies Policies = new();
+        // Do not widen a collapsed interval on a later output pass.
+        internal readonly HashSet<int> CombinedRenderQueues = new();
         internal bool MayConvertRigid => MergeRenderers && Policies.MayConvertRigid;
         internal bool Changed;
         internal readonly HashSet<ObjectReference> Preserved = new();
@@ -52,7 +54,9 @@ namespace Noname.AvatarTools.Meshes
             }
             if (!found) permissions = Policies.Resolve(renderer.transform);
             if (!MergeRenderers) permissions &= ~MeshOptimizationPermissions.RigidConversion;
-            if (!MergeSlots) permissions &= ~MeshOptimizationPermissions.MaterialSlotReordering;
+            if (!MergeSlots)
+                permissions &= ~(MeshOptimizationPermissions.MaterialSlotReordering | MeshOptimizationPermissions.RepeatedPassReordering |
+                    MeshOptimizationPermissions.ExternalRenderQueueChanges);
             return permissions;
         }
 
@@ -304,12 +308,16 @@ namespace Noname.AvatarTools.Meshes
                     { First = first, Second = second, Reason = planning.Incompatibility(first, second) }))
                     .FirstOrDefault(pair => pair.Reason != null);
                 if (conflict != null) report.Messages.Add("Mesh group '" + partition[0].Renderer.name + "' (" + partition.Count +
-                    " inputs) remains separate from '" + partitions[0][0].Renderer.name + "': " + conflict.Reason +
+                    " inputs) initially separated from '" + partitions[0][0].Renderer.name + "': " + conflict.Reason +
                     " ['" + conflict.First.Renderer.name + "', '" + conflict.Second.Renderer.name + "'].");
             }
             double groupingMilliseconds = phaseWatch.Elapsed.TotalMilliseconds;
             phaseWatch.Restart();
-            foreach (var group in partitions)
+            // Delay singleton diagnostics until all permitted destinations
+            // have been considered. A retry can consume either renderer.
+            var retained = new Dictionary<MeshMergeCandidate, string>();
+            var pendingVisibility = new MeshMergeAnalysis.PendingVisibility();
+            void Assemble(List<MeshMergeCandidate> group)
             {
                 var permissions = group.Aggregate(MeshOptimizationPermissions.All,
                     (allowed, candidate) => allowed & permissionsByRenderer[candidate.Renderer]);
@@ -320,13 +328,13 @@ namespace Noname.AvatarTools.Meshes
                 int reboundCount = group.Sum(c => skinning.TryGetValue(c.Renderer, out var plan) ? plan.ReboundEntries : 0);
                 if (group.Count == 1 && (!settings.MergeSlots || !sameMaterials) && !unusedData && reboundCount == 0)
                 {
-                    report.Messages.Add("Mesh retained '" + group[0].Renderer.name + "': no compatible renderer under the selected bounds/coordinate policy and matching visibility, masks, lighting and external interface.");
-                    continue;
+                    retained[group[0]] = "Mesh retained '" + group[0].Renderer.name + "': no compatible renderer under the selected bounds/coordinate policy and matching visibility, masks, lighting and external interface.";
+                    return;
                 }
                 var destination = group[0].Renderer;
                 var materialAnimations = planning.Plan(group);
                 if (materialAnimations.Issue != null)
-                { report.Messages.Add("Mesh group retained: " + materialAnimations.Issue); continue; }
+                { report.Messages.Add("Mesh group retained: " + materialAnimations.Issue); return; }
                 foreach (var change in materialAnimations.DefaultChanges)
                     report.Messages.Add("Animated material default changed by explicit mesh policy: '" + change.Source.Renderer.name + "' " +
                         change.Property + " from " + change.Previous.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + " to " +
@@ -340,14 +348,14 @@ namespace Noname.AvatarTools.Meshes
                         vertexIds = VertexIdMergePlan.Create(group, settings.RemoveUnusedData, settings.VertexIdUniformThreshold, mergePolicy.Target);
                 }
                 catch (InvalidOperationException exception)
-                { report.Messages.Add("Mesh group retained: " + exception.Message); continue; }
+                { report.Messages.Add("Mesh group retained: " + exception.Message); return; }
                 using (vertexIds)
                 {
                     if (vertexIds != null && group.Count == 1 && (!settings.MergeSlots || !sameMaterials) && reboundCount == 0 &&
                         (!settings.RemoveUnusedData || !SkinnedMeshAssembler.HasUnusedData(destination, !vertexIds.KeepVertices.Contains(destination))))
                     {
                         report.Messages.Add("Mesh retained '" + destination.name + "': original vertex numbering costs less than remapping.");
-                        continue;
+                        return;
                     }
                     string firstVertexInput = vertexIds?.VertexOrder[0].name;
                     MeshReduction.MeshReductionPass.RecordAssembly(context, group.Select(c => (Renderer)c.Renderer), destination);
@@ -360,12 +368,32 @@ namespace Noname.AvatarTools.Meshes
                         vertexIds.AttributeInputs.Count + " inputs use original-ID attributes; " + vertexIds.LiteralShaders + " literal and " +
                         vertexIds.UniformShaders + " uniform shader adapters.");
                 }
+                pendingVisibility.Record(group[0]);
                 settings.RecordPermissions(destination, permissions);
                 removed += group.Count - 1; slots += before - destination.sharedMaterials.Length; groups++;
                 vertices += oldVertices - destination.sharedMesh.vertexCount; palette += oldPalette - destination.bones.Length;
                 rebound += reboundCount;
                 settings.Changed = true;
             }
+
+            foreach (var group in partitions) Assemble(group);
+            // Wait for ordinary assembly only where it could unlock a better
+            // destination. All successful merges still invalidate consumers.
+            if (finalGeometry && settings.MergeRenderers && converted == 0 &&
+                weighted == 0 && independentlyRebound == 0 && hiddenTriangles == 0)
+            {
+                foreach (var group in MeshMergeAnalysis.AlternativeDestinations(partitions, mergePolicy, planning, pendingVisibility))
+                {
+                    int previous = groups;
+                    string destinationName = group[0].Renderer.name;
+                    Assemble(group);
+                    if (groups == previous) continue;
+                    foreach (var input in group) retained.Remove(input);
+                    report.Messages.Add("Mesh merge retained '" + destinationName + "' as the primary renderer for " +
+                        group.Count + " inputs after checking their material animations.");
+                }
+            }
+            report.Messages.AddRange(retained.Values);
             report.Messages.Add("Mesh analysis timings (ms): animation index=" + indexMilliseconds.ToString("F1") +
                 ", dependencies=" + dependencyMilliseconds.ToString("F1") + ", static skinning=" + skinningMilliseconds.ToString("F1") +
                 ", candidate inspection=" + inspectionMilliseconds.ToString("F1") + ", grouping=" + groupingMilliseconds.ToString("F1") +

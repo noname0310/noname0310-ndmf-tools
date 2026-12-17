@@ -14,12 +14,15 @@ namespace Noname.AvatarTools.Meshes
         internal readonly HashSet<AvatarAnimationIndex.BindingUse> Retained = new();
         internal readonly List<(MeshMergeCandidate Source, string Property, float Previous, float Retained)> DefaultChanges = new();
         internal string Issue;
+        // Only the destination's first material supplies native defaults.
+        // Conflicting producers or readers are independent of that choice.
+        internal bool DestinationDependent;
 
         private static Dictionary<string, MeshAnimationSignal> Profile(MeshMergeCandidate candidate, string property) =>
             candidate.Properties.Where(p => MaterialAnimationInputs.PropertyName(p.Key) == property)
                 .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
 
-        private static bool SameProfile(IReadOnlyDictionary<string, MeshAnimationSignal> a, IReadOnlyDictionary<string, MeshAnimationSignal> b) =>
+        internal static bool SameProfile(IReadOnlyDictionary<string, MeshAnimationSignal> a, IReadOnlyDictionary<string, MeshAnimationSignal> b) =>
             a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var signal) && p.Value.Equals(signal));
 
         internal static MeshMaterialAnimationPlan Create(IReadOnlyList<MeshMergeCandidate> group, MeshMergePolicy policy = null,
@@ -66,7 +69,11 @@ namespace Noname.AvatarTools.Meshes
                 if (validateDefaults && group.Count > 1)
                 {
                     if (destination.MaterialSwaps.Values.Contains(0) || readers.Any(c => c.MaterialSwaps.Values.Contains(0)))
-                    { result.Issue = "animated first material can change renderer-wide property defaults"; return result; }
+                    {
+                        result.Issue = "animated first material can change renderer-wide property defaults";
+                        result.DestinationDependent = destination.MaterialSwaps.Values.Contains(0);
+                        return result;
+                    }
                     string[] channels = profile.Keys.OrderBy(n => n, StringComparer.Ordinal).ToArray();
                     foreach (var reader in readers)
                     {
@@ -75,7 +82,8 @@ namespace Noname.AvatarTools.Meshes
                             policy.AllowsAnimatedMaterialDefaultChanges(reader.Renderer);
                         string issue = destination.Animations.MaterialInputs.RelocationIncompatibility(destination.Renderer,
                             reader.Renderer, property, channels, sameDestinationWriters, allowDefaults);
-                        if (issue != null) { result.Issue = issue; return result; }
+                        if (issue != null)
+                        { result.Issue = issue; result.DestinationDependent = true; return result; }
                         if (allowDefaults && reader != destination)
                             foreach (var change in destination.Animations.MaterialInputs.RelocationDefaultChanges(destination.Renderer,
                                 reader.Renderer, property, channels, sameDestinationWriters))

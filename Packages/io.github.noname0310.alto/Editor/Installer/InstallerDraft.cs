@@ -37,11 +37,18 @@ namespace Noname.AvatarTools.Installer
         public List<AnimationClip> AdditionalExcludedAnimations = new();
         public bool BakeLilToonMainTextures;
         public bool BakeConstantShaderInputs;
+        public bool OptimizeTextureStorage = true;
+        public bool MergeCompatibleMaterials;
+        public List<string> AdditionalMaterials = new();
+        public MaterialMergeStrategy MergeStrategy = MaterialMergeStrategy.PrioritizePerformance;
         public bool RemoveUnusedMaterialResources = true;
         public bool RemovePermanentlyHiddenGeometry = true;
         public bool CommonAllowCoordinateSpaceChanges;
         public bool CommonAllowTransparentSortingChanges;
         public bool CommonAllowAnimatedMaterialDefaultChanges;
+        public bool CommonAllowMaterialSlotReordering;
+        public bool CommonAllowRepeatedPassReordering;
+        public bool CommonAllowExternalRenderQueueChanges;
 
         public bool ParameterLayout = true;
         public bool ParameterCompression = true;
@@ -83,6 +90,7 @@ namespace Noname.AvatarTools.Installer
         public bool CreateMaterialAtlas = true;
         public Material ReferenceMaterial;
         public int AtlasSize = 2048;
+        public int MaximumAtlasPages = 1;
         public AtlasCompression AtlasCompression = AtlasCompression.Normal;
         public ExistingAtlasPolicy ExistingAtlases = ExistingAtlasPolicy.ReplaceFullyCovered;
     }

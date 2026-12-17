@@ -17,6 +17,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             EditorGUILayout.PropertyField(serializedObject.FindProperty("RemoveIneffectiveBlendShapes"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("FreezeConstantAnimatedBlendShapes"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("MergeProportionalBlendShapes"));
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("OptimizeCumulativeBlendShapes"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("IgnoreUnreachableStates"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("ExcludedAnimations"), true);
             if (serializedObject.FindProperty("ExcludedAnimations").arraySize > 0)

@@ -8,6 +8,7 @@ using UnityEditor.Animations;
 using UnityEngine;
 using UnityEngine.Rendering;
 using VRC.SDK3.Avatars.Components;
+using SlotBindings = System.Collections.Generic.IReadOnlyCollection<Noname.AvatarTools.Analysis.AvatarAnimationIndex.BindingUse>;
 
 namespace Noname.AvatarTools.Analysis
 {
@@ -20,7 +21,7 @@ namespace Noname.AvatarTools.Analysis
         private static readonly Regex Property = new(@"^material\.([_A-Za-z][_A-Za-z0-9]*)(?:\.([rgbaxyzw]))?$", RegexOptions.CultureInvariant);
         private readonly AvatarAnimationIndex index;
         private readonly Dictionary<(Renderer, string), Defaults> defaults = new();
-        private readonly Dictionary<(Renderer, Material, ColorSpace), IReadOnlyDictionary<string, float>> uniforms = new();
+        private readonly Dictionary<(Renderer, Material, ColorSpace, SlotBindings), IReadOnlyDictionary<string, float>> uniforms = new();
         private readonly Dictionary<(Renderer, string), bool> fullOutputs = new();
         private readonly Dictionary<VirtualMotion, HashSet<EditorCurveBinding>> motionBindings = new();
         private AnimatorReachability reachability;
@@ -241,15 +242,22 @@ namespace Noname.AvatarTools.Analysis
             stack.Remove(motion); return result;
         }
 
-        internal IReadOnlyDictionary<string, float> ConstantUniforms(Renderer renderer, Material material)
+        // A draw using a particular material can have static inputs even
+        // when the slot changes. Only a consumer that enumerated every
+        // alternative may supply its verified bindings. Renderer-wide
+        // proofs never inherit the conditional result from this cache.
+        internal IReadOnlyDictionary<string, float> ConstantUniforms(Renderer renderer, Material material,
+            SlotBindings materialSwaps = null)
         {
             var colorSpace = PlayerSettings.colorSpace;
-            var key = (renderer, material, colorSpace);
+            if (materialSwaps?.Count == 0) materialSwaps = null;
+            var key = (renderer, material, colorSpace, materialSwaps);
             if (uniforms.TryGetValue(key, out var cached)) return cached;
             var result = new Dictionary<string, float>(StringComparer.Ordinal); uniforms.Add(key, result);
             if (renderer == null || material == null || material.shader == null || renderer.HasPropertyBlock() || index.UnsafeReason != null) return result;
             var uses = index.ForObject(renderer);
-            if (uses.Any(u => !u.Complete || u.Binding.isPPtrCurve ||
+            if (uses.Any(u => !u.Complete ||
+                u.Binding.isPPtrCurve && materialSwaps?.Contains(u) != true ||
                 u.Binding.propertyName.StartsWith("material.", StringComparison.Ordinal) && PropertyName(u.Binding.propertyName) == null)) return result;
             var changed = uses.Select(u => PropertyName(u.Binding.propertyName)).Where(n => n != null).ToHashSet();
             foreach (var receiver in ContactOutputs.Writers(index.Avatar, renderer, index)) changed.UnionWith(ContactOutputs.Properties(receiver));

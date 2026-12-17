@@ -62,6 +62,22 @@ namespace Noname.AvatarTools.MaterialAtlas.Tests
         }
 
         [Test]
+        public void ReuseCoversAllLinkedGroupsOrNone()
+        {
+            var plans = new[]
+            {
+                new AtlasRendererPlan { Groups = new[] { 0, 1, 1 } },
+                new AtlasRendererPlan { Groups = new[] { 1, 2 } },
+                new AtlasRendererPlan { Groups = new[] { 2, 3 } },
+                new AtlasRendererPlan { Groups = new[] { 4, 5 } },
+                new AtlasRendererPlan { Groups = new[] { 6, -1 } }
+            };
+            bool[] candidates = { true, true, true, false, true, true, true };
+            AtlasSourceReuse.RequireWholeRenderers(plans, candidates);
+            Assert.That(candidates, Is.EqualTo(new[] { false, false, false, false, true, true, false }));
+        }
+
+        [Test]
         public void PreserveClosesOverSharedMaterialsAndOtherAtlasesBeforeEarlyConversion()
         {
             var a = Material(); var b = Material(); var c = Material(); var free = Material();

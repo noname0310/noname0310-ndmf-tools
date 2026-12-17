@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEditor;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -29,23 +30,67 @@ namespace Noname.AvatarTools.Editor
                 return bone.parent;
             }
 
-            internal void Sample(SkinnedMeshRenderer renderer)
+            internal Transform[] Sample(SkinnedMeshRenderer renderer)
             {
                 var original = renderer.bones;
                 Transform[] visible = null;
+                bool[] invalid = null;
                 for (int i = 0; i < original.Length; i++)
                 {
                     var bone = Resolve(renderer, original[i]);
+                    if (bone != null && !Finite(bone.localToWorldMatrix))
+                        (invalid ??= new bool[original.Length])[i] = true;
                     if (bone == original[i])
                         continue;
                     visible ??= (Transform[])original.Clone();
                     visible[i] = bone;
                 }
+                if (invalid != null)
+                {
+                    CheckInfluences(renderer, visible ?? original, invalid);
+                    // BakeMesh can still read discarded influences for its bounds.
+                    // Keep these unused slots finite only while sampling.
+                    visible ??= (Transform[])original.Clone();
+                    for (int i = 0; i < invalid.Length; i++)
+                        if (invalid[i])
+                            visible[i] = renderer.transform;
+                }
                 if (visible == null)
-                    return;
+                    return null;
                 saved ??= new List<(SkinnedMeshRenderer, Transform[])>();
                 saved.Add((renderer, original));
                 renderer.bones = visible;
+                return original;
+            }
+
+            private static bool Finite(Matrix4x4 m) =>
+                SurfaceNormalField.Finite(m.GetColumn(0)) && SurfaceNormalField.Finite(m.GetColumn(1)) &&
+                SurfaceNormalField.Finite(m.GetColumn(2)) && SurfaceNormalField.Finite(m.GetColumn(3));
+
+            // BakeMesh builds its bounds before we can inspect the vertices. Reject
+            // malformed skinning here, after resolving visibility switches. Only
+            // inspect vertex weights if the sampled palette contains a bad matrix.
+            private static void CheckInfluences(SkinnedMeshRenderer renderer, Transform[] bones, bool[] invalid)
+            {
+                var mesh = renderer.sharedMesh;
+                using var counts = mesh.GetBonesPerVertex();
+                using var weights = mesh.GetAllBoneWeights();
+                int limit = InfluenceLimit(renderer);
+                int start = 0;
+                for (int vertex = 0; vertex < counts.Length; vertex++)
+                {
+                    int count = counts[vertex];
+                    for (int i = 0; i < count && i < limit; i++)
+                    {
+                        var w = weights[start + i];
+                        int slot = w.boneIndex;
+                        if (w.weight > 0 && (uint)slot < invalid.Length && invalid[slot])
+                            throw new InvalidOperationException(
+                                $"Mesh Field Deformers: '{renderer.name}' uses bone '{bones[slot].name}' " +
+                                $"with a non-finite transform at vertex {vertex}.");
+                    }
+                    start += count;
+                }
             }
 
             public void Dispose()
@@ -105,6 +150,7 @@ namespace Noname.AvatarTools.Editor
                                             ref Vector4[] tangents)
         {
             Vector3[] dp = null, dn = null, dt = null;
+            bool clamp = PlayerSettings.legacyClampBlendShapeWeights;
             for (int shape = 0; shape < pose.Length; shape++)
             {
                 int count = mesh.GetBlendShapeFrameCount(shape);
@@ -114,6 +160,12 @@ namespace Noname.AvatarTools.Editor
                 float first = mesh.GetBlendShapeFrameWeight(shape, 0);
                 if (weight == 0 && first >= 0)
                     continue;
+                if (clamp)
+                {
+                    weight = Mathf.Max(0, weight);
+                    if (weight == 0 && first > 0)
+                        continue;
+                }
                 if (dp == null)
                 {
                     points = (Vector3[])points.Clone();
@@ -124,12 +176,13 @@ namespace Noname.AvatarTools.Editor
                     dt = new Vector3[points.Length];
                 }
 
-                // Unity interpolates from zero through the first frame, then
-                // between successive frames, extrapolating along the last pair.
-                if (count == 1 || weight <= first)
+                if (count == 1 || weight < first)
                 {
-                    if (first != 0)
-                        ApplyFrame(mesh, shape, 0, weight / first, points, normals, tangents, dp, dn, dt);
+                    // A lone zero-weight frame is a step with legacy clamping.
+                    // It has no finite slope for extrapolation.
+                    float scale = first != 0 ? weight / first : (clamp && weight > 0 ? 1 : 0);
+                    ApplyFrame(mesh, shape, 0, clamp ? Mathf.Clamp01(scale) : scale,
+                               points, normals, tangents, dp, dn, dt);
                     continue;
                 }
                 int next = 1;
@@ -138,7 +191,12 @@ namespace Noname.AvatarTools.Editor
                 float start = mesh.GetBlendShapeFrameWeight(shape, next - 1);
                 float end = mesh.GetBlendShapeFrameWeight(shape, next);
                 float t = end > start ? (weight - start) / (end - start) : 1;
-                ApplyFrame(mesh, shape, next - 1, 1 - t, points, normals, tangents, dp, dn, dt);
+                // Above the last frame BakeMesh still measures t from the preceding
+                // weight, but drops that frame's delta instead of subtracting it.
+                if (weight <= end)
+                    ApplyFrame(mesh, shape, next - 1, 1 - t, points, normals, tangents, dp, dn, dt);
+                else if (clamp)
+                    t = 1;
                 ApplyFrame(mesh, shape, next, t, points, normals, tangents, dp, dn, dt);
             }
         }

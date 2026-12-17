@@ -15,8 +15,49 @@ namespace Noname.AvatarTools.Analysis
             "sign", "sin", "sinh", "smoothstep", "sqrt", "step", "tan", "tanh", "trunc"
         }, StringComparer.Ordinal);
 
-        internal static void RestrictDeclarationNames(string source, HashSet<string> candidates)
+        // These facts depend on the expanded source and the names in the
+        // query. Initial values, writers and per-material permission are
+        // reconsidered on every request, even when this lexical proof hits.
+        internal static (HashSet<string> Defined, HashSet<string> ReadOnly) AnalyzeDeclarations(
+            string source, IEnumerable<string> names, ContentFactCache cache)
         {
+            var candidates = new HashSet<string>(names, StringComparer.Ordinal);
+            const string kind = AnalysisCacheContracts.ShaderDeclarationAccess;
+            string key = null;
+            if (source.Length >= 32 * 1024 && ContentFactCache.Enabled && cache != null)
+            {
+                key = cache.Key(kind, candidates.OrderBy(n => n, StringComparer.Ordinal)
+                    .Prepend(ContentFactCache.TextDigest(source)).ToArray());
+                if (cache.TryRead(kind, key, reader =>
+                {
+                    HashSet<string> Read()
+                    {
+                        var result = new HashSet<string>(StringComparer.Ordinal);
+                        int count = ContentFactCache.Count(reader);
+                        for (int i = 0; i < count; i++) result.Add(reader.ReadString());
+                        return result;
+                    }
+                    return (Read(), Read());
+                }, out var access)) return access;
+            }
+
+            var macros = DefinedNames(source);
+            RestrictToReadOnly(source, candidates);
+            if (key != null) cache.Store(kind, key, writer =>
+            {
+                void Write(HashSet<string> values)
+                {
+                    writer.Write(values.Count);
+                    foreach (var value in values) writer.Write(value);
+                }
+                Write(macros); Write(candidates);
+            });
+            return (macros, candidates);
+        }
+
+        private static HashSet<string> DefinedNames(string source)
+        {
+            var macros = new HashSet<string>(StringComparer.Ordinal);
             var tokens = PpLexer.Lex(source);
             for (int i = 0; i + 2 < tokens.Count; i++)
                 if (tokens[i].Text == "#" && tokens[i + 1].Text == "define")
@@ -24,7 +65,7 @@ namespace Noname.AvatarTools.Analysis
                     string name = tokens[i + 2].Text;
                     // A declaration renamed by a macro need not denote the
                     // material property with the spelling seen before expansion.
-                    candidates.Remove(name);
+                    macros.Add(name);
                     if (name == "float" || name == "half")
                     {
                         string type = i + 3 < tokens.Count ? tokens[i + 3].Text : "";
@@ -33,6 +74,7 @@ namespace Noname.AvatarTools.Analysis
                             throw new InvalidOperationException("numeric declaration type has an unsupported macro definition");
                     }
                 }
+            return macros;
         }
 
         internal static void RestrictToReadOnly(string source, HashSet<string> candidates)

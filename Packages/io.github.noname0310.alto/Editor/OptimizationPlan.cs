@@ -14,6 +14,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal string Name;
         internal float Weight;
         internal bool ChangedInitialValue;
+        internal bool RequiresPiecewiseEvaluation;
         internal NumericalOptimization ConsumedNumericalPermission;
         internal IReadOnlyList<CurveUse> Uses;
         internal IReadOnlyList<CurveUse> IgnoredUses = Array.Empty<CurveUse>();
@@ -25,6 +26,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal string Name;
         internal ProportionalShapeAnimation Animation;
         internal bool ExactCopy;
+        internal SparseShapeFrame[] Piecewise;
         internal int SourceSlot = -1;
         internal readonly List<ShapeInput> Inputs = new();
         internal float DefaultWeight => Inputs.Any(s => s.Weight != 0) ? 100 : 0;
@@ -38,16 +40,18 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal readonly List<ShapeInput> Frozen = new();
         internal readonly List<ShapeInput> Ineffective = new();
         internal readonly List<ShapeGroup> Groups = new();
+        internal readonly List<CumulativeShapePose> Poses = new();
         internal int[] OrderedSources;
         internal readonly List<string> Skipped = new();
-        internal bool HasChanges => Frozen.Count != 0 || Groups.Count != 0 || Ineffective.Count != 0;
+        internal bool HasChanges => Frozen.Count != 0 || Groups.Count != 0 || Ineffective.Count != 0 || Poses.Count != 0;
         internal IEnumerable<ShapeInput> Removed => Frozen.Concat(Groups.SelectMany(g => g.Inputs)).Concat(Ineffective);
 
         internal static OptimizationPlan Create(SkinnedMeshRenderer renderer, AnimationUsage usage,
             bool mergeProportional, ISet<string> preserve, Func<VirtualClip, bool> excludeAnimation = null,
             bool ignoreUnreachableStates = false, bool removeIneffective = false, bool observeAllVertices = false,
             ConstantPropertyAnalysis constants = null, bool allowInitialValueChanges = false, BlendShapeEffectAnalysis effects = null,
-            bool allowSmallNumericalDifferences = true, bool allowAnimationOutputRounding = false, bool regroupOnly = false)
+            bool allowSmallNumericalDifferences = true, bool allowAnimationOutputRounding = false, bool regroupOnly = false,
+            bool optimizeCumulative = false)
         {
             using var cost = AnalysisCost.Measure("BlendShape output planning");
             if (regroupOnly)
@@ -68,6 +72,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 plan.Skipped.Add("Renderer uses Cloth or an animated mesh reference.");
                 return plan;
             }
+            var cumulative = optimizeCumulative && !regroupOnly && plan.Source.isReadable &&
+                allowSmallNumericalDifferences && allowAnimationOutputRounding ? new List<ShapeInput>() : null;
             var groups = new Dictionary<string, ShapeGroup>(StringComparer.Ordinal);
             for (int i = 0; i < plan.Source.blendShapeCount; i++)
             {
@@ -110,6 +116,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     continue;
                 }
                 var shape = new ShapeInput { Index = i, Name = name, Weight = weight,
+                    RequiresPiecewiseEvaluation = frames != 1 || plan.Source.GetBlendShapeFrameWeight(i, 0) != 100,
                     Uses = allUses.Except(ignored).Except(unreachable).ToArray(), IgnoredUses = ignored,
                     UnreachableUses = unreachable };
                 if (shape.Uses.Count == 0)
@@ -140,6 +147,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
                     plan.Frozen.Add(shape); continue;
                 }
+                if (cumulative != null && CumulativeShapePose.Eligible(shape)) cumulative.Add(shape);
                 if (!mergeProportional) continue;
                 if (shape.Uses.Any(u => u.ReadOnly || u.Additive))
                 {
@@ -160,15 +168,25 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     plan.Skipped.Add(name + ": strict numerical policy retains nonzero combined morph arithmetic.");
                     continue;
                 }
-                // A single frame at 100 has a linear deformation over the entire runtime range.
-                if ((contributes || exactCopy) && (plan.Source.GetBlendShapeFrameCount(i) != 1 ||
-                                    plan.Source.GetBlendShapeFrameWeight(i, 0) != 100))
+                if ((contributes || exactCopy) && shape.RequiresPiecewiseEvaluation &&
+                    (exactCopy || !plan.Source.isReadable))
                 {
-                    plan.Skipped.Add(name + ": proportional grouping requires a single frame at weight 100.");
+                    plan.Skipped.Add(name + ": piecewise grouping requires readable frames and numerical permission.");
                     continue;
                 }
+                string signature = Signature(shape, animation);
+                if (!groups.TryGetValue(signature, out var group))
+                    groups.Add(signature, group = new ShapeGroup { Animation = animation, ExactCopy = exactCopy });
+                if (contributes && !exactCopy) shape.ConsumedNumericalPermission |= NumericalOptimization.BlendShapes;
+                if (animation.RescalesNonzeroOutput) shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
+                group.Inputs.Add(shape);
+            }
+            string Signature(ShapeInput shape, ProportionalShapeAnimation animation)
+            {
+                float weight = shape.Weight;
+                bool exactCopy = regroupOnly && !allowSmallNumericalDifferences;
                 var locations = shape.Uses.OrderBy(u => u.ClipId).ThenBy(u => u.Binding.path, StringComparer.Ordinal).ToArray();
-                string signature = ContentHash.Compute(writer =>
+                return ContentHash.Compute(writer =>
                 {
                     animation.WriteSignature(writer, locations);
                     if (exactCopy) writer.Write(weight);
@@ -181,20 +199,18 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                         foreach (int context in contexts) writer.Write(context);
                     }
                 });
-                if (!groups.TryGetValue(signature, out var group))
-                    groups.Add(signature, group = new ShapeGroup { Animation = animation, ExactCopy = exactCopy });
-                if (contributes && !exactCopy) shape.ConsumedNumericalPermission |= NumericalOptimization.BlendShapes;
-                if (animation.RescalesNonzeroOutput) shape.ConsumedNumericalPermission |= NumericalOptimization.AnimationOutputs;
-                group.Inputs.Add(shape);
             }
-            foreach (var group in groups.Values.OrderBy(g => g.Inputs.Min(s => s.Index)))
+
+            var unmatched = new List<ShapeInput>();
+            var resolved = PiecewiseShapeMerge.Resolve(plan.Source, groups.Values, allowAnimationOutputRounding, Signature);
+            foreach (var group in resolved.OrderBy(g => g.Inputs.Min(s => s.Index)))
             {
                 // Preserve the existing zero-only cleanup path, including empty
                 // singleton channels. Other singleton renames cannot reduce cost.
                 if (group.Inputs.Count == 1 && (regroupOnly || !group.Animation.ZeroOnly))
                 {
                     if (group.Animation.FullDeltaFromZero)
-                        plan.Skipped.Add(group.Inputs[0].Name + ": no matching zero-default waveform.");
+                        unmatched.Add(group.Inputs[0]);
                     continue;
                 }
                 // Keep the first input's position in a newly assembled mesh.
@@ -207,6 +223,11 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 while (plan.Source.GetBlendShapeIndex(group.Name) >= 0 || plan.Groups.Any(g => g.Name == group.Name)) group.Name += "_";
                 plan.Groups.Add(group);
             }
+            if (cumulative != null) CumulativeShapePose.Plan(plan, cumulative);
+            var converted = plan.Poses.Count == 0 ? null : plan.Poses.Select(p => p.Name).ToHashSet();
+            foreach (var input in unmatched)
+                if (converted == null || !converted.Contains(input.Name))
+                    plan.Skipped.Add(input.Name + ": no matching zero-default waveform.");
             return plan;
         }
 
@@ -250,6 +271,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     clipGroup.Key.Clip.SetFloatCurve(binding, curve);
                 }
             }
+            foreach (var pose in Poses) pose.Rewrite();
         }
 
         private static float EndTime(VirtualClip clip)

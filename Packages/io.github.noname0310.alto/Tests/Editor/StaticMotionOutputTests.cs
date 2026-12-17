@@ -1,11 +1,14 @@
+using System.Collections.Generic;
 using System.Linq;
 using Noname.AvatarTools.Analysis;
 using Noname.AvatarTools.AnimatorOptimization;
+using Noname.AvatarTools.Expressions;
 using nadena.dev.ndmf.animator;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
+using VRC.SDK3.Avatars.Components;
 
 namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
@@ -47,8 +50,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             source.AddParameter("NestedLeft", AnimatorControllerParameterType.Float);
             source.AddParameter("NestedRight", AnimatorControllerParameterType.Float);
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(source);
+            // Final pruning may replace a missing binding with a duration curve.
+            // Resolve both paths against the actual owner, as in a final build.
+            var entries = new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.FX] = controller };
+            var outputs = new ExpressionOutputUsage(root, entries, null);
             var report = AnimatorOptimizer.Optimize(root, new[] { controller }, new() { UnusedParameters = true, StateLogic = true },
-                observableBinding: (_, binding) => binding.path != "Missing object", finalParameterDeclarations: true);
+                observableBinding: outputs.IsObservable, controllerEntries: entries, finalParameterDeclarations: true);
+            Assert.That(report.MissingBindings, Is.EqualTo(missingTargetCurve ? 1 : 0));
             Assert.That(report.Branches, Is.EqualTo(1));
             Assert.That(controller.AllReachableNodes().OfType<VirtualBlendTree>().Select(tree => tree.Name), Does.Not.Contain(dead.name));
             var result = CommitAnimator(controller, root);

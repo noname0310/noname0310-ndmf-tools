@@ -957,6 +957,10 @@ processors.
   relocation. The retained renderer's native binding defaults and encoding must
   preserve the producer's output, including partial weights and Write Defaults.
   Different animations of a uniform read by both inputs still prevent merging.
+  With **Allow Material Slot Reordering**, ALTO can retry a group using a
+  different primary renderer when the first material lacks an animated property.
+  It checks the entire group again, including swap clips. Objects with pinned
+  animation paths keep their original destinations.
   On Windows/D3D, immutable scalar material values can also prove a uniform
   unread after compiler optimization. Every property the proposed merge may
   animate stays dynamic in these proofs, including properties other than the
@@ -1109,6 +1113,25 @@ preserved renderers still prevent this transformation. Without this option,
 only adjacent equal slots coalesce. Repeated adjacent slots do not by themselves
 make numeric material-animation defaults incompatible.
 
+**Allow External Render Queue Changes** lets **Merge Compatible Materials**
+combine neighboring queues on one renderer. This option is off by default.
+It requires **Merge Identical Material Slots** and keeps the avatar's own
+draw sequence. World geometry and other avatars can move in front of or
+behind the whole group. Check the result near objects that intersect the
+avatar.
+
+- The full group spans at most two queue positions. For example, 2000,
+  2001 and 2002 can combine at 2000. Later passes cannot extend that group.
+  ALTO keeps the named [Unity render queues](https://docs.unity3d.com/2022.3/Documentation/ScriptReference/Rendering.RenderQueue.html)
+  separate and respects the [2500/2501 sorting and depth boundary](https://docs.unity3d.com/2022.3/Documentation/Manual/SL-CameraDepthTexture.html).
+- Triangles follow ascending queue order. The whole interval, including
+  both endpoints, must be isolated from other avatar draws. Inactive
+  renderers and possible material swaps count too. ALTO leaves ambiguous
+  ties, additional color passes and unknown pass schedules alone.
+- Nonadjacent slots still require **Allow Material Slot Reordering**.
+  Queues above 2500 also require **Allow Transparent Sorting Changes**.
+  Neither option relaxes the pass-order check across different queues.
+
 **Allow Animated Material Default Changes** permits merging renderers with the
 same material-animation writers despite different animated starting values.
 The retained renderer supplies these values, including at zero or partial
@@ -1150,10 +1173,10 @@ Native preprocessing refinement is enabled for D3D and Metal. Unity 2022's
 combined-stage GLES/OpenGL/Vulkan inspection does not reliably expose a complete
 stage program; those backends require the source proof. Empty or malformed native
 output never proves that inputs are unused.
-The limits are 256 combinations per pass/stage/API/tier and 1,024 preprocessing calls
-per shader, with shared budgets of 2,048 preprocessing calls and 128 compiler
-calls per source snapshot. Larger, failed, unavailable
-or incomplete programs retain their meshes with a diagnostic. Coverage and
+The input-use proof allows up to 256 combinations per pass, stage, graphics
+API and tier. Earlier requests for unrelated shaders do not reduce that
+budget. Missing evidence or an exhausted proof budget keeps the affected
+mesh unchanged. Coverage and
 material-constant proofs belong to the current source snapshot. Parsed
 include documents are shared within that snapshot. Macro environments share
 unchanged definitions between branches and join only changed entries. Input-use
@@ -1163,8 +1186,9 @@ Independent native compilations use bounded worker threads; Unity API calls stay
 on the main thread. Results are consumed in the original order under the same
 proof budgets. Structural parsing and a bounded lookahead of later shader units
 overlap compiler work; unused jobs are joined before the analysis returns.
-Equivalent preprocessor executions share their result only when
-no observed dialect difference can affect the input query.
+A complete preprocessor run records the identifiers it emitted. Different
+input queries can reuse that list when the source, includes and macro
+environment match. A partial run stays specific to its input query.
 Macro alternatives, token
 counts, include depth and total interpreter work have separate limits, and a
 failed proof stops further work for that material. This reduces ALTO's analysis
@@ -1236,7 +1260,8 @@ query; the separate Animator output-pruning pass retains its all-source proof.
 
 Add **Noname > ALTO Trace And Optimize Materials** to process mesh and skinned
 renderers in its scope, including generated renderers and safely resolved material
-swap clips. It runs after external optimizers and before final mesh merging.
+swap clips. Cleanup begins after external optimizers. The final storage and
+draw checks run on the resulting geometry and material assignments.
 
 - **Bake LilToon Main Textures** optionally uses the installed lilToon baker to
   combine static main-texture color correction and supported secondary layers.
@@ -1256,6 +1281,13 @@ swap clips. It runs after external optimizers and before final mesh merging.
   generators and remaps safe material-swap animation keys to the generated copies.
 - **Share Equivalent Materials** shares materials with identical serialized render
   state, shader, keywords, tags, values and texture references. Names may differ.
+- **Optimize Texture Storage** (ON by default) shares byte-identical textures
+  with matching sampling and storage settings. On supported PC builds it can
+  also reduce mask channels, remove redundant opaque BC3 alpha blocks or
+  collapse a uniform point-filtered image. Streaming images can change storage
+  format when the entire mip chain is available. ALTO retains their mip levels
+  and streaming priority and keeps independent streaming requests separate.
+  Uncertain or externally used images retain the original data.
 - **Bake Constant Shader Inputs** replaces verified immutable scalar floating-point uniforms
   with constants after material processing and late generators. Every material
   using that shader, including animation replacements, must agree on the exact
@@ -1271,6 +1303,131 @@ swap clips. It runs after external optimizers and before final mesh merging.
 Source materials and clips are never overwritten. Material Variants retain their
 inheritance. Unknown shader inputs, external asset readers, immutable swap clips
 and shared clips spanning the scope boundary are retained.
+
+### Combining compatible material slots
+
+**Merge Compatible Materials** starts OFF. Enable it on a Windows D3D
+build to try to combine submeshes with different static values or sampled
+textures. The option runs after renderer merging and late material generation.
+A texture change that makes materials identical can first unlock ordinary
+slot merging. ALTO then checks the final animation, mesh and material references
+before assigning each triangle a material row.
+
+The materials must use the same shader, keywords, enabled passes and render
+state. This includes stencil, culling, blending, depth, color masks and render
+queue, subject to the separate **Allow External Render Queue Changes** policy.
+ALTO keeps slots that have independent swap curves or particle readers
+and updates their indices when a neighboring pair merges. A swap on a later
+slot can coexist with a shared material animation on the other slots. A swap
+on the first slot can change the animation's default value and blocks that
+shortcut. ALTO preserves layered draws on the final submesh. An unverified reader or incompatible animation can
+keep the entire renderer separate.
+
+**Allow Material Slot Reordering** on the Mesh Optimization Policy also
+controls this pass. Without it, ALTO only combines neighboring slots whose
+passes retain their order. With it, ALTO can group nonadjacent slots and
+draw their additional lights together. This may change the order of color
+or depth writes where surfaces overlap. Stencil settings, culling, render
+queues and other fixed-function state still have to match.
+
+**Allow Repeated Pass Reordering** is a separate opt-in under the slot
+reordering permission. If a shader draws a surface and its outline in
+two color passes, the combined draw can render all surfaces before all
+outlines. Check overlapping edges, shadows and stencil effects. The same
+rule covers other repeated phases that ALTO recognizes. Screen grabs and
+unrecognized phases still prevent grouping. Both the component and the
+installer leave this off by default.
+
+- **Prioritize Performance** favors narrow values selected in the vertex
+  shader, small geometry changes and matching texture layouts. Fewer draws do
+  not guarantee a faster frame.
+- **Minimize Material Slots** also allows wider per-pixel tables, extra vertex
+  copies and independent texture samples with different dimensions, filtering
+  or wrap modes. Choose it when slot count matters more than shader cost.
+
+A shader can sample distinct images with the same filter, wrap and mip
+settings. For separate HLSL textures and samplers, ALTO reuses matching
+samplers within the same property. Images still use their own coordinates.
+This can keep a combined draw within the [Direct3D 11 limit of 16 sampler
+slots per stage](https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-resources-limits).
+In **Minimize Material Slots** mode, linked programs can also share
+identical texture bindings across properties. Initial compilation identifies
+matching, immutable default textures used by the same pass and graphics tier.
+ALTO can share these bindings even when the original layout fits. Cached
+binding names guide the choice of layout. Every selected layout still needs
+a complete validation. If the full variant set exceeds the binding limit,
+ALTO can retry with additional shared defaults or inline a small lookup
+table. Each property retains its own texture transform.
+
+ALTO can store a material row index in vertex color alpha. When a fallback
+atlas changes UVs, **Minimize Material Slots** can reuse three float color
+channels for the original UVs and row index. A small palette restores those
+channels exactly before the vertex shader reads them. The fourth channel can
+keep a continuous gradient, including alpha. Vertices shared by distinct
+rows can be duplicated with their skin weights and BlendShape frames.
+Each triangle uses one row.
+Textures retain their original sampling coordinates, including repeated UVs.
+The supported subset requires inspectable programs with explicit vertex
+and fragment entry points. Unsupported declarations, pass dependencies,
+variant layouts and observably different pass ordering can prevent merging.
+
+For [`UsePass`](https://docs.unity3d.com/2022.3/Documentation/Manual/SL-UsePass.html)
+imports, ALTO includes the selected passes and their inherited render state.
+Ambiguous imports keep the wider set of possible state inputs. ALTO checks
+Unity's imported pass names and lighting modes before checking the expanded
+vertex and fragment programs for each covered variant. Unity preprocesses
+both versions. Parallel D3D compilation checks the generated programs. Unity
+also compiles each distinct input, output and resource layout and any variant
+that the worker compiler cannot verify. The two compilers may differ in
+version, so this does not duplicate a full Unity build. The first build can
+take considerably longer on shaders with many lighting and stereo variants.
+On Unity 2022.3, the Windows SDK bundle path can skip lighting and
+instancing combinations excluded by the built-in Direct3D 11 pipeline's
+[variant stripping settings](https://docs.unity3d.com/2022.3/Documentation/Manual/class-GraphicsSettings.html).
+Manual bakes and Play Mode keep the wider validation scope. ALTO never
+removes shader variants from the bundle.
+
+ALTO verifies each generated shader's layout on every build. It can reuse
+a completed pass and stage check if the shader dependencies, compiler
+inputs, build settings, variants and routing rules still match. It combines
+the recorded texture bindings and input reads with fresh results before
+approving a draw. A binding count alone can rule out a layout but cannot
+approve one. Generated SDK shaders can also retain a stable asset ID
+inside the temporary build folder so Unity can reuse compiled variants.
+ALTO saves these outputs together. If Unity marks the same generated shader
+dirty again while resolving fallbacks, ALTO skips duplicate writes only
+while the file, its objects and their change counts remain unchanged.
+
+When VRChat blocks custom shaders, merged draws must keep the original
+[Safety Fallback](https://creators.vrchat.com/avatars/shader-fallback-system/).
+ALTO checks shader names, tags, keywords and the properties the fallback
+can read. For example, different base textures or tints normally keep two
+slots separate. If both materials explicitly use `Hidden`, blocking the
+shader hides both surfaces, so those values can differ. Material merging
+keeps the original UVs and never generates a replacement fallback image.
+The mobile **Material Atlas** settings are independent.
+
+The optional [TENOR package](../io.github.noname0310.tenor/README.md) adds
+texture encoding and alternate Safety Fallback appearances. It can also
+share compatible textures between independent materials, even if merging
+is off or the shaders differ. Texture sharing by itself does not change
+the order of draws. The optional processor can request shader changes for
+shared texture reads on Windows. ALTO checks every affected material
+and keeps the original bindings if any reader cannot be updated safely.
+When installed, TENOR appears under **Materials** in the ALTO Installer.
+In Advanced mode, **Maximum Atlas Pages** sets the page budget for a new
+mobile configuration. The default is one. Changing the quality preset
+keeps this limit.
+Existing avatars keep their settings until a processor is added.
+
+When **Bake Constant Shader Inputs** and the shader constant-folding policy
+allow it, ALTO checks the final draw again after resolving shared passes.
+A scalar shared by all material rows can now be constant even when another
+renderer uses a different value. Animated properties, routed inputs and
+render state stay separate. A failed specialization can still use the
+ordinary merge path.
+
+### Shader analysis and validation
 
 Shared shader generation and validation reuse cross-avatar artifacts under
 `Library/ALTO/AnalysisFacts`; compiled input analysis uses
@@ -1365,12 +1522,32 @@ exclusions and resolution priorities. This timing changes shader-dependent
 generator behavior. **After Generators** leaves source shaders available to those
 tools, but cannot recover material references that they remove.
 
-Texture packing runs once after final generated-output cleanup, including late
-SDK preprocessing, before ALTO's triangle reduction and renderer assembly.
-Manual NDMF builds use their final platform stage. A separate TTT renderer domain
-processes only ALTO's atlas inputs; other TTT behaviours are not executed again.
-Materials first introduced by a generator are evaluated at that stage;
-conversion cannot anticipate materials created by arbitrary generator code.
+By default, an explicit **ALTO Material Atlas** runs once after generated-output
+cleanup and late SDK preprocessing, before triangle reduction and renderer
+assembly. A compatible texture processor can defer layout until after
+triangle reduction. ALTO still controls scope, reference materials, mapping,
+size, padding and compression. The processor allocates pages using surviving
+mesh surfaces. Each active group needs at least one page. Unsupported groups
+or scopes keep the standard layout. If the processor declines a late layout,
+ALTO retries the authored layout on the same geometry.
+Manual NDMF builds use their final platform stage. A separate TexTransTool
+renderer domain processes only the atlas inputs. Materials first introduced
+by a generator are evaluated at this stage.
+
+When no explicit atlas is active, an extension can supply a default atlas.
+**DefaultAtlasMaterialConversion** controls when generators see the new
+shader. **ReplaceCoveredAtlases** permits takeover of fully covered
+TexTransTool UV0 atlases. By default, extensions convert after generators
+and preserve existing atlases. Both settings are independent of UV packing.
+Extensions can opt into **LayoutAfterMeshReduction** to inspect surviving
+triangles after reduction and the following cleanup. A layout may provide
+a **MaterialAtlasRaster** for each page to control texel placement and UV0
+mapping. ALTO checks all page images before changing any renderer. It can
+use the standard backend if an encoder declines the layout. The final
+material pass then sees the updated meshes and textures. A dedicated
+sheet can set **AllowsTiledUVs** when the hardware sampler handles repetition
+over the entire page. Unchanged mappings keep the mesh and its UV channels.
+
 Before Generators rejects shared inputs that would also change unselected or
 out-of-scope consumers. Material animations in that mode require the whole
 avatar with All Renderers in Scope.
@@ -1729,6 +1906,30 @@ Shapes that start at zero can also share a channel when the same clips write
 identical weight curves. ALTO adds their full deformation at weight 100 and
 sets the combined default to zero. This works for corrective animation from
 other build tools as well as hand-authored clips.
+
+Multi-frame inputs can share a channel when their animation is proportional.
+ALTO converts each source frame weight to the common scale and adds the
+position, normal and tangent changes at every breakpoint. For example, if
+the second channel always has half the weight of the first, its frame at 15 lines
+up with the first channel at 30. Each source retains its own clamp limit.
+ALTO checks how rescaling affects Unity's cutoff for near-zero weights
+and verifies that Unity can store the combined deltas. It keeps the
+existing linear merge when the new frame data would cost more.
+
+**Optimize Cumulative BlendShapes** is enabled by default. It optimizes
+sequences such as a page turning or a garment stretching, where later poses
+keep earlier changes active. ALTO stores complete poses and drives them
+with the differences between adjacent weights. During a transition the
+Animator can still blend any pair of poses. A sequence with three weights
+of 100, 100 and 50 becomes 0, 50 and 50. The number of channels can stay
+the same while fewer contribute to each frame.
+
+This option needs numerical permission for both BlendShapes and animation
+outputs. It checks the same writers, default weights and the full curve
+segments, including step boundaries. Unsupported interpolation, amplification
+and ambiguous ownership keep the original controls. ALTO splits sequences
+when a large pose would amplify a tiny weight and skips sequences that
+increase sparse frame data by more than 10%.
 
 After assembling meshes, ALTO can compare the complete animation of the new
 channels even if a previous mesh change lost the original shape mapping.

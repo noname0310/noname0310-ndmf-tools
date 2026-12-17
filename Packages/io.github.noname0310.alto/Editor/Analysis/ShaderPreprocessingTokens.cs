@@ -12,7 +12,8 @@ namespace Noname.AvatarTools.Analysis
     internal enum PpDialectEffects
     {
         None = 0, MultilineCall = 1, Variadic = 2, Conditional = 4,
-        LiteralStringification = 8, ArgumentPaste = 16, ArgumentSpacing = 32, Stringification = 64, ContinuedLineDirective = 128
+        LiteralStringification = 8, ArgumentPaste = 16, ArgumentSpacing = 32, Stringification = 64, ContinuedLineDirective = 128,
+        IndeterminateGuard = 256
     }
 
     // Immutable macro hide sets are shared by replacement tokens. The common
@@ -80,7 +81,9 @@ namespace Noname.AvatarTools.Analysis
     internal sealed class PpException : Exception
     {
         internal readonly bool HitLimit;
-        internal PpException(string message, bool hitLimit = false) : base(message) { HitLimit = hitLimit; }
+        internal readonly bool SymbolicPaste;
+        internal PpException(string message, bool hitLimit = false, bool symbolicPaste = false) : base(message)
+        { HitLimit = hitLimit; SymbolicPaste = symbolicPaste; }
     }
     internal sealed class PpBudget
     {
@@ -119,6 +122,20 @@ namespace Noname.AvatarTools.Analysis
         private static readonly string[] Operators = { "%:%:", ">>=", "<<=", "...", "##", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>",
             "++", "--", "->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "::", "<:", ":>", "<%", "%>", "%:" };
         private static readonly string[] Characters = CharacterTokens();
+        // Keep longest-match order inside each punctuation bucket.
+        private static readonly string[][] ByFirstCharacter = Enumerable.Range(0, 128)
+            .Select(i => Operators.Where(op => op[0] == i).ToArray()).ToArray();
+
+        // Linked shaders need only spelling and newlines. Use the same scanner
+        // without constructing source maps, hide sets or a PpToken per lexeme.
+        internal static List<string> Spellings(string source)
+        {
+            if (source.IndexOf('\r') >= 0 || source.IndexOf("\\\n", StringComparison.Ordinal) >= 0)
+                return Lex(source).Select(token => token.Text).ToList();
+            var words = new List<string>(Math.Min(source.Length / 4, 65536));
+            LexInto(source, 0, source.Length, "", 1, false, null, null, null, words);
+            return words;
+        }
         private static string[] CharacterTokens()
         {
             var result = new string[128];
@@ -167,14 +184,19 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private static void LexInto(string input, int begin, int end, string file, int line, bool trackOffsets,
-            List<int> lines, List<int> offsets, List<PpToken> result)
+            List<int> lines, List<int> offsets, List<PpToken> result, List<string> words = null)
         {
             bool space = false;
             for (int i = begin; i < end;)
             {
                 char c = input[i];
                 if (c == '\ufeff' && i == begin) { i++; continue; }
-                if (c == '\n') { result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i], space)); i++; line++; space = false; continue; }
+                if (c == '\n')
+                {
+                    if (words != null) words.Add("\n");
+                    else result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i], space));
+                    i++; line++; space = false; continue;
+                }
                 if (char.IsWhiteSpace(c)) { space = true; i++; continue; }
                 if (c == '/' && i + 1 < end && input[i + 1] == '/')
                 { while (i < end && input[i] != '\n') i++; space = true; continue; }
@@ -184,7 +206,12 @@ namespace Noname.AvatarTools.Analysis
                     while (i < end)
                     {
                         if (input[i] == '*' && i + 1 < end && input[i + 1] == '/') { i += 2; closed = true; break; }
-                        if (input[i] == '\n') { result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i])); line++; }
+                        if (input[i] == '\n')
+                        {
+                            if (words != null) words.Add("\n");
+                            else result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i]));
+                            line++;
+                        }
                         i++;
                     }
                     if (!closed) throw new PpException("Unterminated block comment in " + file);
@@ -224,16 +251,18 @@ namespace Noname.AvatarTools.Analysis
                 {
                     kind = PpTokenKind.Punctuation;
                     int length = 1;
-                    for (int o = 0; o < Operators.Length; o++)
+                    var matching = c < ByFirstCharacter.Length ? ByFirstCharacter[c] : Array.Empty<string>();
+                    for (int o = 0; o < matching.Length; o++)
                     {
-                        string op = Operators[o];
-                        if (op[0] != c || i + op.Length > end || string.CompareOrdinal(input, i, op, 0, op.Length) != 0) continue;
+                        string op = matching[o];
+                        if (i + op.Length > end || string.CompareOrdinal(input, i, op, 0, op.Length) != 0) continue;
                         length = op.Length; break;
                     }
                     i += length;
                 }
                 string value = i - start == 1 && input[start] < Characters.Length ? Characters[input[start]] : input.Substring(start, i - start);
                 value = value switch { "%:" => "#", "%:%:" => "##", "<:" => "[", ":>" => "]", "<%" => "{", "%>" => "}", _ => value };
+                if (words != null) { words.Add(value); space = false; continue; }
                 result.Add(new PpToken(value, kind, file, lines == null ? line : lines[start], space,
                     offset: !trackOffsets ? -1 : offsets == null ? start : offsets[start],
                     length: !trackOffsets ? 0 : offsets == null ? i - start : offsets[i - 1] - offsets[start] + 1)); space = false;
@@ -431,7 +460,7 @@ namespace Noname.AvatarTools.Analysis
                 if (result.Count == 0 || ++i == substituted.Count) throw new PpException("Token paste at a replacement-list boundary");
                 var left = result[result.Count - 1]; var right = substituted[i]; result.RemoveAt(result.Count - 1);
                 if (left.Kind == PpTokenKind.Symbol || right.Kind == PpTokenKind.Symbol)
-                    throw new PpException("Token paste requires a concrete symbolic replacement");
+                    throw new PpException("Token paste requires a concrete symbolic replacement", symbolicPaste: true);
                 string joined = left.Text + right.Text;
                 if (joined.Length == 0) { result.Add(left); continue; }
                 var lexed = PpLexer.Lex(joined, site.File, site.Line);

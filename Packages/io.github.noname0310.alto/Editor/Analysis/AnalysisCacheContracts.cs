@@ -7,6 +7,14 @@ namespace Noname.AvatarTools.Analysis
     // certificates include those revisions transitively.
     internal static class AnalysisCacheContracts
     {
+        internal const string EncodedTexture = "native texture encoding";
+        internal const string NativeVariantSources = "native variant sources";
+        internal const string ShaderDeclarationAccess = "shader declaration access";
+        internal const string MaterialBindingProbe = "material texture binding probe";
+        internal const string MaterialBindingLayout = "compiled material texture layout";
+        internal const string MaterialRowValidation = "material row shader validation";
+        internal const string MaterialStageValidation = "material program stage validation";
+
         private const string Lexical = "lexical/1";
         private const string Imported = Lexical + "/imported-programs/1";
         private const string Declarations = Lexical + "/declarations/2";
@@ -24,9 +32,10 @@ namespace Noname.AvatarTools.Analysis
         // requires choosing its invalidation dependencies here.
         internal static string Revision(string kind) => kind switch
         {
+            EncodedTexture => "native-rgba-blocks/1",
             "cache input history" => "input-history/1",
             "shader lexical summary" => Lexical,
-            "shaderlab summary" => Lexical + "/shaderlab/1",
+            "shaderlab summary" => Lexical + "/shaderlab/3",
             "shader declarations" => Declarations,
             "shader specialization" => Declarations + "/specialization/1",
             "shader preprocessing" => Preprocessing,
@@ -34,6 +43,7 @@ namespace Noname.AvatarTools.Analysis
             "native shader dependencies" => NativeDependencies,
             "native shader preprocessing" => NativeDependencies + "/" + Preprocessing,
             "native shader program" => NativeProgram,
+            NativeVariantSources => NativeDependencies + "/" + Preprocessing + "/" + Coverage + "/variant-source/1",
             "native shader input evidence" => NativeInputs,
             "shader input slices" => Slices,
             "native shader build inputs" => NativeDependencies + "/" + Coverage,
@@ -43,6 +53,12 @@ namespace Noname.AvatarTools.Analysis
             "completed shader unit coverage" => Coverage,
             "shader source rewrite dependencies" => Rewrite,
             "source shader constants" => Rewrite,
+            // Shared by full-program and individual pass/stage certificates.
+            ShaderDeclarationAccess => Rewrite + "/declaration-access/1",
+            MaterialBindingProbe => Revision(MaterialRowValidation) + "/default-sharing/1",
+            MaterialBindingLayout => NativeProgram + "/" + Coverage + "/binding-layout/1",
+            MaterialStageValidation => Rewrite + "/" + Coverage + "/row-stage/1",
+            MaterialRowValidation => Revision(MaterialStageValidation) + "/row-validation/4",
             "runtime shared shader constants" => Rewrite + "/" + Coverage + "/runtime-constants/1",
             "runtime shared shader constants retained" => Rewrite + "/" + Coverage + "/runtime-constants/1",
             _ => null

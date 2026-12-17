@@ -1,0 +1,464 @@
+#pragma kernel Describe FEATURES
+#pragma kernel Compare
+#pragma kernel DescribeRegion FEATURES REGION
+#pragma kernel CompareRegion REGION
+#pragma kernel CompareNativeMip NATIVE_MIP
+#pragma kernel TrainingSamples
+#pragma kernel CollectMasks
+#pragma kernel Locate
+#pragma kernel Footprint
+#pragma kernel Reduce REDUCTION
+#pragma target 5.0
+
+// Error measurement reads back one 112-byte summary per comparison.
+// Model fitting has a separate bounded readback, independent of resolution.
+struct Stats
+{
+    float4 totals;
+    float4 spatial;
+    float4 peaks;
+    float4 above;
+    float4 strong;
+    float4 occupancy;
+    float4 crossings;
+};
+StructuredBuffer<Stats> _Partial;
+RWStructuredBuffer<Stats> _Summary;
+Texture2D<float4> _Original;
+Texture2D<float4> _Background;
+Texture2D<float4> _Encoded;
+SamplerState sampler_Encoded, sampler_Original;
+RWStructuredBuffer<float4> _Samples;
+float4 _Column[9];
+float4 _Knot;
+float4 _Direction;
+int _Width, _Height, _OriginalLevel, _EncodedLevel, _Count, _Columns, _Meaning, _MatchingGrid;
+int _SourceSampling, _CandidateSampling;
+int _Decoder;
+float4 _Offset;
+
+[numthreads(8,8,1)]
+void TrainingSamples(uint3 pos : SV_DispatchThreadID)
+{
+    // Use identical stratified coordinates for every image in a material group.
+    // The sample grid is used for ranking only. Verification scans every mip.
+    uint i=pos.x+pos.y*64;
+    uint x=i*747796405u+2891336453u;
+    uint y=(x^(x>>16))*2246822519u;
+    float2 uv=(pos.xy+(float2(x>>16,y>>16)+.5)/65536.0)/64.0;
+    uint2 p=min((uint2)(uv*float2(_Width,_Height)),uint2(_Width-1,_Height-1));
+    _Samples[i]=_Original.Load(int3(p,0));
+}
+
+// Repack after hardware decompression. D3D decodes sRGB to linear before
+// interpolation, so encode RGB again when uploading to an sRGB destination.
+// https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/converting-data-color-space
+Texture2D<float4> _Fourth;
+RWStructuredBuffer<uint> _ColorBytes;
+int _MaskOffset;
+int4 _Lanes;
+int _GammaBytes;
+[numthreads(8,8,1)]
+void CollectMasks(uint3 pos : SV_DispatchThreadID)
+{
+    if (pos.x >= (uint)_Width || pos.y >= (uint)_Height) return;
+    int3 uv = int3(pos.xy, _OriginalLevel);
+    float4 c = float4(_Original.Load(uv)[_Lanes.x], _Encoded.Load(uv)[_Lanes.y],
+        _Background.Load(uv)[_Lanes.z], _Fourth.Load(uv)[_Lanes.w]);
+    if (_GammaBytes != 0)
+        c.rgb = c.rgb <= 0.0031308 ? c.rgb * 12.92 : 1.055 * pow(max(c.rgb, 0), 1.0/2.4) - .055;
+    if (_Count < 4) c.a = 1;
+    if (_Count < 3) c.b = 0;
+    uint4 rgba = (uint4)round(saturate(c) * 255);
+    _ColorBytes[_MaskOffset + pos.y * _Width + pos.x] = rgba.x | rgba.y << 8 | rgba.z << 16 | rgba.w << 24;
+}
+
+float4 Decode(float4 v)
+{
+    if (_Decoder==0) return v;
+    if (_Decoder>=7) return float4(v[_Decoder-7].xxx, 1);
+    if (_Decoder>=3) return v[_Decoder-3].xxxx;
+    float4 result=_Column[0]+v.x*_Column[1]+v.y*_Column[2]+v.z*_Column[3]+v.w*_Column[4];
+    if (_Decoder==2)
+    {
+        float4 r=max(0,dot(_Direction,v)-_Knot);
+        result+=r.x*_Column[5]+r.y*_Column[6]+r.z*_Column[7]+r.w*_Column[8];
+    }
+    return saturate(result);
+}
+float4 _Cutoffs, _ReadChannels;
+int _ContinuousCutoff;
+groupshared Stats results[64];
+
+void Combine(uint id, uint group, Stats local)
+{
+    results[id] = local;
+    GroupMemoryBarrierWithGroupSync();
+    // Keep the synchronization loop intact. FXC can fail to converge when
+    // it clones the shared-memory reduction six times under optimization.
+    [loop] for (uint n = 32; n != 0; n >>= 1)
+    {
+        if (id < n)
+        {
+            results[id].totals += results[id+n].totals;
+            results[id].spatial += results[id+n].spatial;
+            results[id].above += results[id+n].above;
+            results[id].strong += results[id+n].strong;
+            results[id].occupancy += results[id+n].occupancy;
+            results[id].crossings += results[id+n].crossings;
+            results[id].peaks = max(results[id].peaks, results[id+n].peaks);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (id == 0) _Summary[group] = results[0];
+}
+
+[numthreads(64,1,1)]
+void Reduce(uint id : SV_GroupIndex, uint3 gid : SV_GroupID)
+{
+    uint i = 64 * gid.x + id;
+    Stats numbers = (Stats)0;
+    if (i < (uint)_Count) numbers = _Partial[i];
+    Combine(id,gid.x,numbers);
+}
+
+// Compare to an actual texel at level zero. Coverage is strict even
+// for a single alpha texel. A compressed constant block must decode to the
+// same value everywhere or the edge tests in the packer reject the crop.
+[numthreads(8,8,1)]
+void Locate(uint id : SV_GroupIndex, uint3 pos : SV_DispatchThreadID, uint3 gid : SV_GroupID)
+{
+    Stats info = (Stats)0;
+    int2 p = int2(pos.xy);
+    if (p.x < _Width && p.y < _Height)
+    {
+        float4 original = _Original.Load(int3(p,_OriginalLevel));
+        float4 neutral = _Original.Load(int3(0,0,0));
+        // Return the exact decoded border with the bounds in one reduction.
+        if (all(p == 0)) info.spatial = neutral;
+        info.totals = float4(all(isfinite(original)) && all(isfinite(neutral)) ? 0 : 1,0,0,1);
+        if (any(original != neutral))
+            info.peaks = float4(p+1,int2(_Width,_Height)-p);
+    }
+    Combine(id,gid.x+_Columns*gid.y,info);
+}
+
+// Collect a conservative 32x32 occupancy grid over all authored mips.
+// A cell is empty only when every texel in it is the decoded background.
+// One group owns a cell. Stop a lane at its first occupied sample.
+RWStructuredBuffer<uint> _Ink;
+int _CellWidth, _CellHeight;
+
+[numthreads(8,8,1)]
+void Footprint(uint3 gid : SV_GroupID, uint3 lane : SV_GroupThreadID)
+{
+    int2 first = int2(gid.xy) * int2(_CellWidth, _CellHeight);
+    float4 background = _Original.Load(int3(0,0,0));
+    for (int y = lane.y; y < _CellHeight; y += 8)
+    for (int x = lane.x; x < _CellWidth; x += 8)
+    {
+        float4 v = _Original.Load(int3(first + int2(x,y), _OriginalLevel));
+        if (any(v != background))
+        {
+            InterlockedOr(_Ink[gid.y], 1u << gid.x);
+            return;
+        }
+    }
+}
+
+// 0 linear data, 1 display color, 2 BC5/DXT5nm tangent-space normals.
+float4 Visible(float4 value)
+{
+    // Fill invisible components with the native defaults. Their noise
+    // must not dominate an otherwise identical mask or coverage test.
+    return _ReadChannels ? value : float4(0,0,0,1);
+}
+
+float _NormalScale;
+float4 Perceptual(float4 value)
+{
+    value = Visible(value);
+    if (_Meaning == 1) return float4(sqrt(saturate(value.rgb)),value.a);
+    if (_Meaning != 2) return value;
+    // Tangent-space RG or AG decoding as in UnityStandardUtils.cginc.
+    // Unit strength remains the default for all analysis and packing.
+    float2 xy = (float2(value.x*value.w,value.y) * 2 - 1) * _NormalScale;
+    return float4(0.5 + 0.5*normalize(float3(xy,sqrt(saturate(1-dot(xy,xy))))),1);
+}
+
+float Peak(float4 v) { return max(max(v.x,v.y),max(v.z,v.w)); }
+float4 Source(int2 uv)
+{
+    return Perceptual(_Original.Load(int3(clamp(uv,0,int2(_Width,_Height)-1),_OriginalLevel)));
+}
+
+#ifdef REGION
+StructuredBuffer<uint> _ActiveTiles;
+int2 TileTexel(uint group, uint lane)
+{
+    uint tile = _ActiveTiles[group];
+    return 8*int2(tile & 65535u, tile >> 16) + int2(lane & 7u, lane >> 3);
+}
+#endif
+
+#ifdef FEATURES
+groupshared float4 image[64], horizontal[64];
+groupshared uint histogram[16];
+
+float Dct(int k, int i)
+{
+    return (k == 0 ? 0.35355339059 : 0.5)*cos(0.19634954085*(2*i+1)*k);
+}
+
+// Separable orthonormal DCT. Include chroma, isolated data lanes and alpha.
+// The spatial score captures hard boundaries that would vanish in a mean.
+#ifdef REGION
+#define DESCRIPTION DescribeRegion
+#else
+#define DESCRIPTION Describe
+#endif
+[numthreads(8,8,1)]
+void DESCRIPTION(uint id : SV_GroupIndex, uint3 pos : SV_DispatchThreadID, uint3 gid : SV_GroupID)
+{
+#ifdef REGION
+    uint group = gid.x + _Columns*gid.y;
+    if (group >= (uint)_Count) return;
+    int2 p = TileTexel(group,id);
+#else
+    int2 p = int2(pos.xy);
+#endif
+    bool valid = p.x < _Width && p.y < _Height;
+    int u=id%8, v=id/8;
+    float4 c = Source(p);
+    image[id] = c;
+    if (id < 16) histogram[id] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    float4 a = 0;
+    [unroll] for(int x=0; x<8; x++) a += image[8*v+x]*Dct(u,x);
+    horizontal[id] = a;
+    float y = dot(c.rgb,float3(0.2126,0.7152,0.0722));
+    InterlockedAdd(histogram[min(15u,(uint)(16*saturate(y)))],1);
+    GroupMemoryBarrierWithGroupSync();
+    float4 coeff = 0;
+    [unroll] for(int j=0; j<8; j++) coeff += horizontal[8*j+u]*Dct(v,j);
+    float energy = dot(coeff,coeff)*0.25;
+    float h = id < 16 ? (float)histogram[min(id,15u)] / 64 : 0;
+    float entropy = h > 0 ? -h*log2(max(h,0.015625))*0.25 : 0;
+    float4 left=Source(p+int2(-1,0)), right=Source(p+int2(1,0));
+    float4 top=Source(p+int2(0,-1)), bottom=Source(p+int2(0,1));
+    float4 tl=Source(p+int2(-1,-1)), tr=Source(p+int2(1,-1));
+    float4 bl=Source(p+int2(-1,1)), br=Source(p+int2(1,1));
+    float4 dx=(tr+2*right+br)-(tl+2*left+bl);
+    float4 dy=(bl+2*bottom+br)-(tl+2*top+tr);
+    float edge=sqrt(Peak(dx*dx+dy*dy))*0.25;
+    float detail=Peak(abs(c-0.25*(left+right+top+bottom)));
+    Stats info = (Stats)0;
+    info.totals = valid ? float4(edge,detail,y,1) : 0;
+    info.spatial = float4(id != 0 ? energy : 0, u+v>=5 ? energy : 0, entropy, valid ? y*y : 0);
+    info.peaks = float4(edge,detail,1-c.a,all(isfinite(c)) ? 0 : 1);
+    // Separate near-grayscale and nearly binary fields from ordinary color.
+    // Classify the decoded signal, including generated and repacked textures.
+    float spread = max(max(c.r,c.g),c.b) - min(min(c.r,c.g),c.b);
+    info.above = valid ? float4(spread, spread > .07 ? 1 : 0,
+        all(min(c.rgb, 1-c.rgb) < .05) ? 1 : 0, 0) : 0;
+    Combine(id,gid.x+_Columns*gid.y,info);
+}
+#else
+// Bias-free reference filter for the build-time metric only. Nonzero
+// mip bias can affect SampleLevel on a Unity texture. Load the four
+// neighbors from exactly the requested mip in that case, including
+// across wrap seams. Fractional-level decoder trials still use hardware.
+// https://docs.unity3d.com/2022.3/Documentation/ScriptReference/TextureWrapMode.html
+int ResolveTexel(int i, int n, int mode)
+{
+    if (mode == 1) return clamp(i,0,n-1);                         // Clamp
+    if (mode == 3) return min(i < 0 ? -i-1 : i,n-1);             // MirrorOnce
+    int period = mode == 2 ? 2*n : n;
+    int j = i - (int)floor((float)i/period)*period;
+    return j < n ? j : period-1-j;                               // Repeat or Mirror
+}
+
+float4 AtMip(Texture2D<float4> image, SamplerState state, float2 uv, int level, int flags)
+{
+    float4 value = 0;
+    if (flags == 0)
+    {
+        value = image.SampleLevel(state,uv,level);
+    }
+    else
+    {
+        uint w=0,h=0,levels=0;
+        image.GetDimensions(level,w,h,levels);
+        int u = (flags >> 2) & 3, v = (flags >> 4) & 3;
+        float2 pos = uv*float2(w,h);
+        if ((flags & 3) == 1)
+        {
+            int x = ResolveTexel((int)floor(pos.x),w,u);
+            int y = ResolveTexel((int)floor(pos.y),h,v);
+            value = image.Load(int3(x,y,level));
+        }
+        else
+        {
+            pos -= 0.5;
+            int2 p = (int2)floor(pos);
+            float2 f = frac(pos);
+            int x = ResolveTexel(p.x,w,u), y = ResolveTexel(p.y,h,v);
+            int right = ResolveTexel(p.x+1,w,u), bottom = ResolveTexel(p.y+1,h,v);
+            value = lerp(lerp(image.Load(int3(x,y,level)),image.Load(int3(right,y,level)),f.x),
+                         lerp(image.Load(int3(x,bottom,level)),image.Load(int3(right,bottom,level)),f.x),f.y);
+        }
+    }
+    return value;
+}
+
+#ifdef NATIVE_MIP
+// A two-to-one filtered mip can move a hard edge by part of a texel.
+// Require the source color to survive nearby *and* the filtered color to
+// occur on a local source gradient. Follow the sampler across repeat seams.
+// Only the RGB peak can change. Coverage, alpha, RMS and the fraction of
+// outliers still use the center sample, so a shifted pattern is not free.
+float NativeMipPeak(float4 a, float4 b, float2 uv, float center)
+{
+    float floorError = max(max(0.10, center / 3), abs(a.a - b.a));
+    if (center <= floorError) return center;
+
+    float forward = center, backward = center;
+    float2 texel = rcp(float2(_Width, _Height));
+    [loop] for (uint i = 0; i < 25u; i++)
+    {
+        int2 delta = int2(i % 5u, i / 5u) - 2;
+        if (i == 12) continue;
+        float2 q = uv + delta * texel;
+        if (all(abs(delta) <= 1) && forward > floorError)
+        {
+            float4 filtered = Perceptual(AtMip(_Encoded,sampler_Encoded,q,_EncodedLevel,_CandidateSampling));
+            forward = min(forward, Peak(abs(a - filtered)));
+        }
+        // At 2:1, the bilinear footprint can span four source texels.
+        if (backward > floorError)
+        {
+            float4 neighbor = Perceptual(AtMip(_Original,sampler_Original,q,_OriginalLevel,_SourceSampling));
+            float4 segment = neighbor - a;
+            float t = saturate(dot(b - a, segment) / max(dot(segment, segment), 1e-8));
+            backward = min(backward, Peak(abs(a + t * segment - b)));
+        }
+        if (max(forward, backward) <= floorError) break;
+    }
+    return max(max(forward, backward), floorError);
+}
+#define COMPARISON CompareNativeMip
+#elif defined(REGION)
+#define COMPARISON CompareRegion
+#else
+#define COMPARISON Compare
+#endif
+
+// Clamp attenuation towards the background to the contrast present.
+// A busy ring already contributes to frequency and coverage tests.
+float RingLoss(float4 lo, float4 hi, float4 a, float4 b)
+{
+    float4 loss = max(min(a - hi,a - b), min(lo - a,b - a));
+    return saturate(Peak(loss * saturate(1 - 10 * (hi - lo))));
+}
+
+// A connected stripe can run between individual probes. Check all texels
+// of the nearest perimeter. On wider rings we only estimate the amount
+// of surrounding detail. The wider support distinguishes a tiny isolated
+// mark from individual strokes in a repeating pattern. Clusters can share
+// a quiet outer surround. Use the source sampler across UV seams.
+float IsolatedLoss(float2 uv, float4 a, float4 b, float peak)
+{
+    int extent = min(_Width,_Height);
+    float score = 0;
+    [branch] if (_Meaning != 2 && _OriginalLevel == 0 && peak > 0.05 &&
+        extent >= 16 && all(_Offset == 0))
+    {
+        float2 texel = rcp(float2(_Width,_Height));
+        float4 lo = 1, hi = 0;
+        // Each set consists of four rotated sides. Start with the corners
+        // and side centers. More samples can only lower a positive score.
+        [loop] for (int ring = 0; ring < 4; ++ring)
+        {
+            int stride = ring == 0 ? 1 : ring == 1 ? 3 : ring == 2 ? 4 : 6;
+            int n = ring == 0 ? 7 : 8;
+            int radius = n * stride;
+            if (2 * radius >= extent) break;
+            [loop] for (int i = 0; i < 2*n; ++i)
+            {
+                int t = i == 0 ? -n : i == 1 ? 0 : i <= n ? i - n - 1 : i - n;
+                int2 d = int2(t * stride, -radius);
+                [unroll] for (int side = 0; side < 4; ++side)
+                {
+                    float4 c = Perceptual(AtMip(_Original, sampler_Original, uv + d*texel, 0, _SourceSampling));
+                    lo = min(lo,c);
+                    hi = max(hi,c);
+                    d = int2(-d.y,d.x);
+                }
+                score = RingLoss(lo,hi,a,b);
+                if (score <= 0.05) break;
+            }
+            if (score <= 0.05) break;
+        }
+    }
+    return score <= 0.05 ? 0 : score;
+}
+
+[numthreads(8,8,1)]
+void COMPARISON(uint id : SV_GroupIndex, uint3 pos : SV_DispatchThreadID, uint3 gid : SV_GroupID)
+{
+#ifdef REGION
+    uint group = gid.x + _Columns*gid.y;
+    if (group >= (uint)_Count) return;
+    int2 p = TileTexel(group,id);
+#else
+    int2 p = int2(pos.xy);
+#endif
+    Stats info = (Stats)0;
+    if (p.x < _Width && p.y < _Height)
+    {
+        float2 uv=(p+0.5+_Offset.xy)/float2(_Width,_Height);
+        float4 original = _Offset.w > 0 ? _Original.SampleLevel(sampler_Original,uv,_OriginalLevel+_Offset.z)
+                                        : _Original.Load(int3(p,_OriginalLevel));
+        // On equal grids compare exactly the two native texels. A sampler
+        // with a nonzero bias can blend a neighboring mip on some GPUs,
+        // even during a comparison of the same texture against itself.
+        // https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-load
+        bool centered = all(_Offset == 0);
+        float4 proposed = Decode(!centered ? _Encoded.SampleLevel(sampler_Encoded,uv,_EncodedLevel+_Offset.z) :
+            _MatchingGrid != 0 ? _Encoded.Load(int3(p,_EncodedLevel)) :
+            AtMip(_Encoded,sampler_Encoded,uv,_EncodedLevel,_CandidateSampling));
+        float4 a = Perceptual(original);
+        float4 b = Perceptual(proposed);
+        float4 d=abs(a-b);
+        float worst=Peak(d);
+        float w = _Meaning == 2 ? length(d.rgb) : worst;
+        float weight=1+2*Peak(abs(a-Source(p+int2(1,0))))+2*Peak(abs(a-Source(p+int2(0,1))));
+        float crossed = (_ContinuousCutoff != 0 ? a.a != b.a :
+            any((a.aaaa >= _Cutoffs) != (b.aaaa >= _Cutoffs))) ? 1 : 0;
+        // Compare channel classifications in sampler space. The square
+        // root used for perceptual color error moves the midpoint to .25
+        // if the same numeric threshold is applied after the transform.
+        original = _Meaning == 1 ? Visible(original) : a;
+        proposed = _Meaning == 1 ? Visible(proposed) : b;
+        float4 maskChange = abs(step(.5,original) - step(.5,proposed));
+        float anyMask = any(maskChange) ? 1 : 0;
+        info.totals = float4(w*w*weight,weight,d.a*d.a,1);
+        info.spatial = float4(crossed,anyMask,w > 0.075 ? 1 : 0,
+            all(isfinite(a)) && all(isfinite(b)) ? 0 : 1);
+        // Track confident flips per lane. Crossing .5 by one code step
+        // has very different consequences from erasing a thin white mark.
+        // Never charge one channel's motion to another (rare) channel.
+        info.above = step(.5,original);
+        info.strong = maskChange * step(.35,abs(original-proposed));
+        info.occupancy = step(_Cutoffs, a.aaaa);
+        info.crossings = abs(info.occupancy - step(_Cutoffs,b.aaaa));
+#ifdef NATIVE_MIP
+        w = NativeMipPeak(a,b,uv,w);
+#endif
+        // A continuous blend depends on the sampled coefficient itself.
+        // Keep the full center-sample difference even in CompareNativeMip.
+        info.peaks = float4(w,d.a,Peak(abs(original-proposed)),IsolatedLoss(uv,a,b,worst));
+    }
+    Combine(id,gid.x+_Columns*gid.y,info);
+}
+#endif
