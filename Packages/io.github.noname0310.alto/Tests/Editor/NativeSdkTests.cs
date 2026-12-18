@@ -457,6 +457,45 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void NativeSdkFaceMeshLimitAppliesBeforeRemovingNullSlotsAndDuplicates()
+        {
+            var inside = AssemblyPart("Last active face", new[] { root.transform }, Vector3.zero);
+            var outside = AssemblyPart("Extra face", new[] { root.transform }, Vector3.zero);
+            Frame(inside.sharedMesh, "NativeSmile", 100, Vector3.up);
+            Frame(outside.sharedMesh, "NativeSmile", 100, Vector3.right);
+            var descriptor = NativeFixture();
+            descriptor.faceTrackingMeshes = Enumerable.Repeat<SkinnedMeshRenderer>(null, 15).Append(inside).Append(outside).ToList();
+            var native = new NativeFaceTracking(root);
+            Assert.That(native.Meshes, Is.EqualTo(new[] { inside }));
+            Assert.That(ALTOPlugin.ProtectedNames(inside, descriptor, false), Does.Contain("NativeSmile"));
+            Assert.That(ALTOPlugin.ProtectedNames(outside, descriptor, false), Does.Not.Contain("NativeSmile"));
+            native.CleanupRemovedOutputs();
+            Assert.That(descriptor.faceTrackingMeshes.Take(16), Has.No.Member(outside));
+            Assert.That(new NativeFaceTracking(root).CleanupRemovedOutputs(), Is.Zero);
+        }
+
+        [Test]
+        public void NativeSdkFaceMeshMergeCannotActivateAnIgnoredRenderer()
+        {
+            var first = AssemblyPart("Face A", new[] { root.transform }, Vector3.zero);
+            var second = AssemblyPart("Face B", new[] { root.transform }, Vector3.zero);
+            var outside = AssemblyPart("Extra face", new[] { root.transform }, Vector3.zero);
+            first.probeAnchor = second.probeAnchor = root.transform;
+            second.sharedMaterial = first.sharedMaterial;
+            foreach (var part in new[] { first, second, outside }) Frame(part.sharedMesh, "NativeSmile", 100, Vector3.right);
+            var descriptor = NativeFixture();
+            descriptor.faceTrackingMeshes = Enumerable.Repeat<SkinnedMeshRenderer>(null, 14)
+                .Concat(new[] { first, second, outside }).ToList();
+            root.AddComponent<ALTOTraceAndOptimizeMeshes>().RebindStaticBones = false;
+            var context = new BuildContext(root, null);
+            MeshOptimizationPass.Capture(context); MeshOptimizationPass.Prepare(context); MeshOptimizationPass.Apply(context);
+            Assert.That(outside != null, Is.True);
+            var merged = root.GetComponentsInChildren<SkinnedMeshRenderer>().Single(r => r.sharedMesh != null && r != outside);
+            Track(merged.sharedMesh);
+            Assert.That(descriptor.faceTrackingMeshes.Take(16).Where(m => m != null), Is.EqualTo(new[] { merged }));
+        }
+
+        [Test]
         public void NativeSdkMaterialContactRemapDoesNotPromoteTargetsPastTheSdkLimit()
         {
             var parts = Enumerable.Range(0, 6).Select(i => PolicyChild("Part" + i).AddComponent<SkinnedMeshRenderer>()).ToArray();

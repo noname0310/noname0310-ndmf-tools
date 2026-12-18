@@ -211,7 +211,10 @@ Fallback Off
 
         private byte[] Draw(Mesh mesh, params Material[] materials) => Pixels(mesh, true, materials);
 
-        private byte[] Pixels(Mesh mesh, bool checkChannels, params Material[] materials)
+        private byte[] Pixels(Mesh mesh, bool checkChannels, params Material[] materials) =>
+            CapturePixels(mesh, checkChannels, true, materials);
+
+        private byte[] CapturePixels(Mesh mesh, bool checkChannels, bool bothDrawn, params Material[] materials)
         {
             var before = RenderTexture.active;
             var target = RenderTexture.GetTemporary(96, 96, 24, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
@@ -225,8 +228,11 @@ Fallback Off
                 }
                 var result = Own(new Texture2D(96, 96, TextureFormat.RGBAFloat, false, true));
                 result.ReadPixels(new Rect(0, 0, 96, 96), 0, 0);
-                Assert.That(result.GetPixel(20, 20).r, Is.GreaterThan(0f));
-                Assert.That(result.GetPixel(78, 20).g, Is.GreaterThan(0f));
+                if (bothDrawn)
+                {
+                    Assert.That(result.GetPixel(20, 20).r, Is.GreaterThan(0f));
+                    Assert.That(result.GetPixel(78, 20).g, Is.GreaterThan(0f));
+                }
                 if (checkChannels)
                 {
                     Assert.That(result.GetPixel(20, 20).g, Is.Zero);
@@ -1013,7 +1019,8 @@ ENDCG
         }
 
         private Shader LinkedShader(string expression, string extra = "", bool albedo = false, string scalarType = null,
-            string defaultTexture = null, string properties = "", bool readColorUv = false)
+            string defaultTexture = null, string properties = "", bool readColorUv = false,
+            bool readSparseUv = false)
         {
             string text = Source.Replace("\r", "")
                 .Replace("    _Power (", "    " + properties + "\n    _Power (")
@@ -1029,6 +1036,10 @@ ENDCG
                 .Replace("_MaskTex.Sample(sampler_MaskTex, input.uv).r", expression)
                 .Replace("return _Power *", "return (front ? 1 : 0.875) * _Power *");
             if (readColorUv) text = text.Replace("o.uv += input.tint.aa;", "o.uv += input.tint.aa + input.tint.rg * 0.173 + input.tint.bb * 0.29;");
+            if (readSparseUv)
+                text = text.Replace("float4 tint : COLOR;", "float4 tint : CoLoR00; float2 sparse : TeXcOoRd07;")
+                    .Replace("float2 uv : TEXCOORD0;", "float2 uv : TeXcOoRd00;")
+                    .Replace("o.uv += input.tint.aa", "o.uv += input.sparse * 0.37 + input.tint.aa");
             if (defaultTexture != null)
                 text = text.Replace("_MaskTex (\"Mask\", 2D) = \"white\"", "_MaskTex (\"Mask\", 2D) = \"" + defaultTexture + "\"");
             if (scalarType != null) text = text.Replace("float _Power;", "#define CONTROL_TYPE " + scalarType + "\n CONTROL_TYPE _Power;")

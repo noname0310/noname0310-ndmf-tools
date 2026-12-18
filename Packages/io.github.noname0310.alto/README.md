@@ -634,6 +634,10 @@ external-only sensors still require explicit input freezing.
   Local Expression declarations are handled jointly when **Prune Unused Local
   Parameters** is also enabled. Otherwise they retain the sensor. Sensors without
   a former local reader or a freeze policy remain available to external tools.
+  All three Contact Receiver modes can supply [Advanced Parameters](https://creators.vrchat.com/common-components/contacts/#advanced-parameters).
+  Only Proximity receivers supply Proximity Speed. ALTO disables an output group
+  only when every channel in it is proven unused. Reading one velocity axis
+  keeps the entire velocity group. Material Contacts remain independent.
 - **Bake Constant Visibility** removes redundant Active/Enabled curves only when
   all possible outputs equal the existing initial value. It does not replace an
   initially active object with its eventual inactive state.
@@ -1113,6 +1117,22 @@ preserved renderers still prevent this transformation. Without this option,
 only adjacent equal slots coalesce. Repeated adjacent slots do not by themselves
 make numeric material-animation defaults incompatible.
 
+**Allow Blended Material Order Changes** is off by default. With this option
+off, **Merge Compatible Materials** requires each enabled base color channel
+to overwrite the previous color, even in an opaque queue. Enabling it can
+move a draw that used to appear between two slots ahead of or behind both
+slots. Check overlapping layers, particularly clothes that become translucent
+through animation. Queues above 2500 also require **Allow Transparent Sorting
+Changes**. Additional light passes and outlines retain their separate checks.
+
+**Ignored Material Tags** is empty by default. For known private metadata,
+enter the exact, case-sensitive override names, each starting with an
+underscore followed by ASCII letters, digits or underscores. Use this only
+when later tools and replacement shaders can accept the first material's
+value for every merged slot. Entries cannot override standard tags such as
+`RenderType`, `Queue` or `VRCFallback`. They have no effect on shader
+properties, animation, depth tests, or the separate pass-order permissions.
+
 **Allow External Render Queue Changes** lets **Merge Compatible Materials**
 combine neighboring queues on one renderer. This option is off by default.
 It requires **Merge Identical Material Slots** and keeps the avatar's own
@@ -1315,7 +1335,7 @@ before assigning each triangle a material row.
 
 The materials must use the same shader, keywords, enabled passes and render
 state. This includes stencil, culling, blending, depth, color masks and render
-queue, subject to the separate **Allow External Render Queue Changes** policy.
+queue. Culling and queue changes each require a separate permission.
 ALTO keeps slots that have independent swap curves or particle readers
 and updates their indices when a neighboring pair merges. A swap on a later
 slot can coexist with a shared material animation on the other slots. A swap
@@ -1327,8 +1347,17 @@ keep the entire renderer separate.
 controls this pass. Without it, ALTO only combines neighboring slots whose
 passes retain their order. With it, ALTO can group nonadjacent slots and
 draw their additional lights together. This may change the order of color
-or depth writes where surfaces overlap. Stencil settings, culling, render
-queues and other fixed-function state still have to match.
+or depth writes where surfaces overlap. Reordering alone preserves all
+fixed-function settings.
+
+**Allow Shader-Based Culling** is off by default. Enable it on the Mesh
+Optimization Policy to combine compatible surfaces with different static
+[Cull modes](https://docs.unity3d.com/2022.3/Documentation/Manual/SL-Cull.html).
+In affected passes, ALTO draws both sides and rejects fragments according
+to the original material's face selection. A lower slot count can cost more
+GPU time, especially on overlapping surfaces. Animated culling, stencil
+writes, forced early depth tests and unverified passes prevent this change.
+Check both sides of the mesh and its shadows.
 
 **Allow Repeated Pass Reordering** is a separate opt-in under the slot
 reordering permission. If a shader draws a surface and its outline in
@@ -1359,11 +1388,21 @@ a complete validation. If the full variant set exceeds the binding limit,
 ALTO can retry with additional shared defaults or inline a small lookup
 table. Each property retains its own texture transform.
 
+With **Minimize Material Slots**, ALTO can also bind distinct static cubemaps
+to a single draw. The shader keeps the original sample direction, filtering,
+and [HDR decoding parameters](https://docs.unity3d.com/2022.3/Documentation/Manual/SL-PropertiesInPrograms.html)
+for each material. Each cube keeps a separate texture binding. ALTO checks
+all linked passes and skips unsupported reads, render textures and animated
+bindings. A draw that samples several cubes can increase GPU work.
+
 ALTO can store a material row index in vertex color alpha. When a fallback
 atlas changes UVs, **Minimize Material Slots** can reuse three float color
 channels for the original UVs and row index. A small palette restores those
 channels exactly before the vertex shader reads them. The fourth channel can
-keep a continuous gradient, including alpha. Vertices shared by distinct
+keep a continuous gradient, including alpha. Expanding a four-byte color to
+four floats adds 12 bytes per vertex. For a partial merge, ALTO requires
+every color channel on the other slots to be exactly zero or one before
+expansion. Vertices shared by distinct
 rows can be duplicated with their skin weights and BlendShape frames.
 Each triangle uses one row.
 Textures retain their original sampling coordinates, including repeated UVs.

@@ -28,5 +28,14 @@ namespace Noname.AvatarTools
 
         [Tooltip("Combine isolated render queues up to two positions apart. Preserve the avatar's draw order within each pass. World geometry and other avatars can now draw before or after the entire group. Requires Merge Compatible Materials and Merge Identical Material Slots.")]
         public bool AllowExternalRenderQueueChanges;
+
+        [Tooltip("Combine otherwise compatible materials with different face culling. The fragment shader discards the original hidden faces. This can increase rasterization cost and change fallback rendering. Requires Merge Compatible Materials.")]
+        public bool AllowShaderBasedCulling;
+
+        [Tooltip("Combine materials whose color pass blends with earlier draws, even in an opaque queue. Overlapping layers can look different, including when an animation makes clothes translucent. Transparent queues still require Allow Transparent Sorting Changes. Requires Merge Compatible Materials.")]
+        public bool AllowBlendedMaterialOrderChanges;
+
+        [Tooltip("Exact private override tags that may differ when merging materials. Use names beginning with an underscore. The merged material keeps the first value. Leave empty to preserve these tags. This does not affect shader properties or render state.")]
+        public string[] IgnoredMaterialTags = System.Array.Empty<string>();
     }
 }

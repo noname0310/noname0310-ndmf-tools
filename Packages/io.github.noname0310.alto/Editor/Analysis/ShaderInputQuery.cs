@@ -32,6 +32,7 @@ namespace Noname.AvatarTools.Analysis
         internal readonly Semantic[] Semantics;
         private readonly HashSet<string> identifiers;
         internal readonly bool UniformQuery;
+        internal readonly bool VertexStreamOnly;
         internal readonly string Signature;
         private readonly byte lanes = 0xff;
 
@@ -44,6 +45,23 @@ namespace Noname.AvatarTools.Analysis
             this.lanes = lanes;
             Signature += "|components:" + lanes.ToString(CultureInfo.InvariantCulture);
         }
+
+        // COLOR and TEXCOORD names are reused across shader interfaces.
+        // A mesh attribute change can only enter through the vertex stage.
+        // Keep this inventory distinct from queries about arbitrary stages.
+        // https://docs.unity3d.com/2022.3/Documentation/Manual/SL-ShaderSemantics.html
+        private ShaderInputQuery(string stream, uint index, byte mask) : this(mask, new Semantic(stream, index))
+        {
+            VertexStreamOnly = true;
+            Signature = "vertex-stream-v2:" + Signature;
+        }
+
+        internal static ShaderInputQuery VertexStream(string name, uint index, byte mask = 15)
+        {
+            if (name != "TEXCOORD" && name != "COLOR") throw new ArgumentException(nameof(name));
+            return new ShaderInputQuery(name, index, mask);
+        }
+
         internal ShaderInputQuery(params Semantic[] semantics)
         {
             if (semantics == null || semantics.Length == 0 || semantics.Any(s => string.IsNullOrEmpty(s.Name)))

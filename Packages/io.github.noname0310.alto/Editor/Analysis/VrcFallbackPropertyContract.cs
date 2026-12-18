@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Noname.AvatarTools.Analysis
 {
@@ -99,6 +100,34 @@ namespace Noname.AvatarTools.Analysis
             var result = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < shader.GetPropertyCount(); i++) result.Add(shader.GetPropertyName(i));
             return declarations[shaderName] = result;
+        }
+
+        // Material.color and mainTexture resolve the first property carrying
+        // each attribute. Later decorations do not add more primary inputs.
+        // Standard fallback names are checked independently by MayUse.
+        // https://github.com/Unity-Technologies/UnityCsReference/blob/2022.3/Runtime/Export/Shaders/Material.bindings.cs
+        internal static bool PrimaryAttribute(Shader shader, int index)
+        {
+            var flags = shader.GetPropertyFlags(index) &
+                (ShaderPropertyFlags.MainTexture | ShaderPropertyFlags.MainColor);
+            if (flags == 0) return false;
+            for (int i = 0; i < index; ++i)
+            {
+                flags &= ~shader.GetPropertyFlags(i);
+                if (flags == 0) return false;
+            }
+            return true;
+        }
+
+        // A failed shader lookup never authorizes approximating an unknown
+        // property. The public albedo, alpha and selection contract stays common.
+        internal bool Secondary(string property)
+        {
+            if (string.IsNullOrEmpty(property) || property == "_Color" || property == "_Cutoff" ||
+                property == "_MainTex" || property.StartsWith("_MainTex_", StringComparison.Ordinal) ||
+                property.StartsWith("_ALPHA", StringComparison.Ordinal)) return false;
+            return Properties("Standard")?.Contains(property) == true ||
+                   Properties("Standard (Specular setup)")?.Contains(property) == true;
         }
 
         internal bool MayUse(Material material, string property)

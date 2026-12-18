@@ -7,7 +7,7 @@ namespace Noname.AvatarTools.Analysis
     // Duplicating a function that samples a material texture is legal only
     // when it has value semantics. Check the expanded program, including all
     // overloads of every transitive callee that could match. Do not treat an
-    // arbitrary function accepting Texture2D as equivalent to Sample().
+    // arbitrary function accepting a texture as equivalent to Sample().
     internal sealed class TextureFunctionProof
     {
         private readonly ShaderInputProgram program;
@@ -20,14 +20,16 @@ namespace Noname.AvatarTools.Analysis
             if (program.Issue != null) throw new PpException(program.Issue);
         }
 
-        internal string Verify(string name, int count, int texture = 0)
+        private static bool Image(string type) => type is "Texture2D" or "TextureCube";
+
+        internal string Verify(string name, int count, int texture = 0, string textureType = "Texture2D")
         {
             if (!program.Functions.TryGetValue(name, out var functions) || functions.Count != 1)
                 throw new PpException("Unknown or overloaded texture function " + name);
             var f = functions[0];
             if (!f.SignatureComplete || count < 1 || f.Parameters.Length != count ||
-                (uint)texture >= count || f.Parameters[texture].Type != "Texture2D" ||
-                f.Parameters.Count(p => p.Type == "Texture2D") != 1 ||
+                (uint)texture >= count || !Image(textureType) || f.Parameters[texture].Type != textureType ||
+                f.Parameters.Count(p => Image(p.Type)) != 1 ||
                 f.ReturnType != "float4" && f.ReturnType != "float3" &&
                 f.ReturnType != "float2" && f.ReturnType != "float")
                 throw new PpException("Unsupported texture signature " + name);
@@ -64,7 +66,7 @@ namespace Noname.AvatarTools.Analysis
             if (!function.SignatureComplete ||
                 !ShaderInputProgram.IsNumericType(function.ReturnType) && (root || function.ReturnType != "void") ||
                 function.Parameters.Any(p => root && p.Output || p.ArrayLength != 0 ||
-                    !ShaderInputProgram.IsNumericType(p.Type) && (!root || p.Type != "Texture2D" && p.Type != "SamplerState")))
+                    !ShaderInputProgram.IsNumericType(p.Type) && (!root || !Image(p.Type) && p.Type != "SamplerState")))
                 throw new PpException("Unsupported parameter or output write in " + function.Name);
             if (verified.Contains(function)) return;
             // Overload sets form cycles in the conservative call graph.

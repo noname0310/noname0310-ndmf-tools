@@ -175,6 +175,9 @@ MonoBehaviour:
   AllowMaterialSlotReordering: 1
   AllowRepeatedPassReordering: 0
   AllowExternalRenderQueueChanges: 0
+  AllowShaderBasedCulling: 0
+  AllowBlendedMaterialOrderChanges: 0
+  IgnoredMaterialTags: []
 --- !u!1 &2097906271171728990
 GameObject:
   m_ObjectHideFlags: 0
@@ -381,6 +384,9 @@ MonoBehaviour:
   AllowMaterialSlotReordering: 0
   AllowRepeatedPassReordering: 0
   AllowExternalRenderQueueChanges: 0
+  AllowShaderBasedCulling: 0
+  AllowBlendedMaterialOrderChanges: 0
+  IgnoredMaterialTags: []
 --- !u!114 &7828077819503909541
 MonoBehaviour:
   m_ObjectHideFlags: 0

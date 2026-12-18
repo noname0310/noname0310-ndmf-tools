@@ -78,6 +78,7 @@ namespace Noname.AvatarTools.Materials
                 internal string Name;
                 internal string[] Parameters;
                 internal PpToken[] Tokens;
+                internal int End;
             }
 
             internal List<Macro> Macros => replacements ??= ReadDefinitions();
@@ -113,7 +114,7 @@ namespace Noname.AvatarTools.Materials
                     }
                     list.Add(new Macro
                     {
-                        Name = name.Text, Parameters = parameters,
+                        Name = name.Text, Parameters = parameters, End = raw[end - 1].Offset + raw[end - 1].Length,
                         Tokens = raw.GetRange(start, end - start).ToArray()
                     });
                 }
@@ -217,6 +218,8 @@ namespace Noname.AvatarTools.Materials
         internal readonly List<Program> Programs = new();
         internal readonly string Issue;
         internal readonly bool Linked;
+        private MaterialCullState culling;
+        internal MaterialCullState Culling => culling ??= new MaterialCullState(this);
         private readonly bool captureBlocked;
 
         // Return only a sampling query. The parsed program must never
@@ -270,17 +273,19 @@ namespace Noname.AvatarTools.Materials
             return result.Append(text, previous, text.Length - previous).ToString();
         }
 
-        internal MaterialProgramSource(Shader shader, bool linked = false) : this(shader, linked, false) { }
+        internal MaterialProgramSource(Shader shader, bool linked = false, MaterialShaderSources sources = null)
+            : this(shader, linked, false, sources) { }
 
-        private MaterialProgramSource(Shader shader, bool linked, bool inspectCapture)
+        private MaterialProgramSource(Shader shader, bool linked, bool inspectCapture, MaterialShaderSources sources = null)
         {
             Linked = linked;
             ShaderName = shader != null ? shader.name : null;
             try
             {
-                if (!ShaderBuildSource.TryRead(shader, out Text, out Path))
+                sources ??= new MaterialShaderSources();
+                if (!sources.TryRead(shader, out Text, out Path))
                     throw new InvalidOperationException("shader source unavailable");
-                if (linked) Text = MaterialPassSource.Resolve(shader, Text, Path, inspectCapture);
+                if (linked) Text = MaterialPassSource.Resolve(shader, Text, Path, inspectCapture, sources);
                 var layout = ShaderVertexIdRewriter.Layout.Parse(Text, allowSharedPrograms: true, allowDependencies: linked);
                 string expanded = ExpandShared(Text, layout);
                 Layout = ReferenceEquals(expanded, Text) ? layout : ShaderVertexIdRewriter.Layout.Parse(expanded, allowDependencies: linked);

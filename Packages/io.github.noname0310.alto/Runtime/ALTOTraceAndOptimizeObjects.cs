@@ -9,7 +9,7 @@ namespace Noname.AvatarTools
     [UnityEngine.Scripting.APIUpdating.MovedFrom(true, "Noname.AvatarTools", "Noname.AdvancedAvatarOptimizer", "AdvancedTraceAndOptimizeObjects")]
     public sealed class ALTOTraceAndOptimizeObjects : ALTOOptimizationComponent
     {
-        [Tooltip("Remove unused sensor parameter declarations with a former local consumer or an explicit input-freeze policy. Network, menu, preserved and external outputs are retained. Local Expression declarations are handled jointly when Prune Unused Local Parameters is enabled.")]
+        [Tooltip("Remove unused sensor parameter declarations and disable Contact Advanced Parameters groups when every output is proven unused. Requires a former local consumer or an explicit input-freeze policy. Network, menu, preserved and external outputs are retained. Local Expression declarations are handled jointly when Prune Unused Local Parameters is enabled.")]
         public bool PruneUnusedSensorParameters = true;
 
         [Tooltip("Remove redundant Active/Enabled curves only when every reachable output equals the initial state. Initial activation and initialization side effects remain unchanged. Occlusion and mesh grouping can use the resulting constant visibility.")]

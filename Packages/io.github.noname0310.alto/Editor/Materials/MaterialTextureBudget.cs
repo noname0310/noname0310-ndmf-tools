@@ -10,7 +10,9 @@ namespace Noname.AvatarTools.Materials
 {
     internal sealed class MaterialDrawLimitException : InvalidOperationException
     {
-        internal MaterialDrawLimitException(string message) : base(message) { }
+        internal MaterialDrawLimitException(string message, int maximumRows = 0) : base(message) =>
+            MaximumRows = maximumRows;
+        internal int MaximumRows { get; }
         internal ISet<string> ActiveBindings { get; set; }
     }
 

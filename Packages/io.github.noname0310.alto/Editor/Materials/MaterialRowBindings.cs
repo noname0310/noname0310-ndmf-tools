@@ -19,6 +19,12 @@ namespace Noname.AvatarTools.Materials
         internal sealed class Resource
         {
             internal string Name;
+            internal bool RouteTexelSize;
+            internal bool Cube;
+            internal bool RouteHdr;
+            internal string HlslType => Cube ? "TextureCube" : "Texture2D";
+            internal bool Routes(string input) =>
+                RouteTexelSize && input == Name + "_TexelSize" || RouteHdr && input == Name + "_HDR";
             private string derivedPrefix, transform;
             private readonly HashSet<string> authored = new(StringComparer.Ordinal);
             internal IEnumerable<string> CompanionProperties => authored.OrderBy(n => n, StringComparer.Ordinal);
@@ -43,17 +49,28 @@ namespace Noname.AvatarTools.Materials
             }
             internal bool Derived(string symbol) => symbol.StartsWith(derivedPrefix, StringComparison.Ordinal) &&
                 symbol != transform && !authored.Contains(symbol);
-            internal Texture2D[] Images;
+            internal Texture[] Images;
+            internal IReadOnlyList<Material> IndependentReferences;
             internal string ImageIndex;
+            private uint packedIndices;
+            internal void MapDrawImages(Texture[] rows) => ImageIndex = Index(rows, Images, out packedIndices);
+
+            internal string SamplerForRow(int row, int count)
+            {
+                if (HasDecoder || count > 8 || (uint)row >= count)
+                    throw new InvalidOperationException("unsupported sampler row");
+                int index = Images.Length == count ? row : (int)(packedIndices >> (row * 3) & 7u);
+                return Sampler(index);
+            }
             // For a small table, all row-to-image indices fit in one
             // literal. Two rows using the same image must not consume two
             // bindings or introduce two identical fragment samples.
-            internal static string Index(Texture2D[] rows, Texture2D[] images)
+            private static string Index(Texture[] rows, Texture[] images, out uint indices)
             {
+                indices = 0;
                 if (images.Length == rows.Length) return Selector;
                 if (images.Length == 1) return "0u";
-                if (rows.Length > 8) throw new InvalidOperationException("texture index table exceeds eight rows");
-                uint indices = 0;
+                if (rows.Length > 8) throw new MaterialDrawLimitException("texture index table exceeds eight rows", 8);
                 for (int i = 0; i < rows.Length; i++)
                 {
                     int slot = System.Array.IndexOf(images, rows[i]);
@@ -109,12 +126,12 @@ namespace Noname.AvatarTools.Materials
                     }
                     choices.Add(new Resource
                     {
-                        Name = Name, Images = inputs, Decoder = selection.Encoding, ImageIndex = Index(logical, inputs),
+                        Name = Name, Images = inputs, Decoder = selection.Encoding, ImageIndex = Index(logical, inputs, out _),
                         suffix = choices.Count == 0 ? "" : "_Page" + choices.Count.ToString(CultureInfo.InvariantCulture)
                     });
                 }
                 Images = physical.Distinct().ToArray();
-                ImageIndex = Index(physical, Images);
+                ImageIndex = Index(physical, Images, out _);
                 pages = new Resource[Images.Length];
                 foreach (var page in choices) pages[Array.IndexOf(Images, page.Images[0])] = page;
                 SeparateFirst = true;
@@ -124,7 +141,7 @@ namespace Noname.AvatarTools.Materials
             internal string Reader => Prefix + Name + "_Reader" + suffix;
             internal string SharedSampler => Sampler(0);
             internal bool InvariantDefault => HasDefault && Images.Length == 1 && Shared(0);
-            internal bool SameSampler => InvariantDefault || !HasDefault && Images.All(t =>
+            internal bool SameSampler => InvariantDefault || !Cube && !HasDefault && Images.All(t =>
                 TexturePayload.SameSampling(Images[0], t) && (t.mipmapCount > 1) == (Images[0].mipmapCount > 1));
             // Unity pairs a separate HLSL SamplerState with its named texture.
             // A D3D11 stage has only 16 such slots. Reuse the sampler within
@@ -146,17 +163,17 @@ namespace Noname.AvatarTools.Materials
             internal string Physical(int index) => shared?[index] ?? Binding(index);
             internal void CaptureSamplers()
             {
-                if (SingleRead || Images.Length < 2) return;
+                if (Cube || SingleRead || Images.Length < 2) return;
                 samplerOwners = new int[Images.Length];
                 for (int i = 0; i < Images.Length; i++)
                 {
                     samplerOwners[i] = i;
-                    var image = Images[i];
+                    var image = (Texture2D)Images[i];
                     // The implicit ShaderLab default has no known sampler.
                     if (image == null || Encoded(i)) continue;
                     for (int j = 0; j < i; j++)
                     {
-                        var other = Images[j];
+                        var other = (Texture2D)Images[j];
                         if (samplerOwners[j] != j || other == null || Encoded(j) ||
                             !TexturePayload.SameSampling(image, other) ||
                             (image.mipmapCount > 1) != (other.mipmapCount > 1) ||
@@ -183,6 +200,44 @@ namespace Noname.AvatarTools.Materials
         private readonly Dictionary<string, (int Column, int Component)> offsets = new(StringComparer.Ordinal);
         private int scalars = 0, scalarColumn;
         private readonly List<MaterialDrawContract.Field> uniforms = new();
+        private const int NativeBindingLimit = 128;
+        private readonly Dictionary<string, int[]> uniformOwners;
+        internal bool CompactUniforms => uniformOwners != null;
+
+        // Share only within a single field. Distinct Color, HDR, Gamma and
+        // typed scalar declarations have independent Unity upload semantics.
+        // Keep the usual shader layout and cache keys when it already fits.
+        private Dictionary<string, int[]> CompactNativeRows()
+        {
+            var owners = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            var seen = new Dictionary<(int, int, int, int), int>();
+            int bindingsUsed = 0;
+            foreach (var field in uniforms)
+            {
+                seen.Clear();
+                var indices = new int[Count];
+                for (int row = 0; row < Count; row++)
+                {
+                    var value = UniformValue(field, row);
+                    var key = (BitConverter.SingleToInt32Bits(value.x), BitConverter.SingleToInt32Bits(value.y),
+                        BitConverter.SingleToInt32Bits(value.z), BitConverter.SingleToInt32Bits(value.w));
+                    if (!seen.TryGetValue(key, out int owner))
+                    {
+                        if (++bindingsUsed > NativeBindingLimit)
+                            throw new MaterialDrawLimitException("row binding budget exceeded");
+                        seen.Add(key, owner = row);
+                    }
+                    indices[row] = owner;
+                }
+                owners.Add(field.Name, indices);
+            }
+            return owners;
+        }
+
+        private Vector4 UniformValue(MaterialDrawContract.Field field, int row) =>
+            field.Native ? contract.NativeValue(field, contract.Rows[row]) : field.Read(contract.Rows[row]);
+
+        private int UniformRow(string name, int row) => uniformOwners == null ? row : uniformOwners[name][row];
         private readonly Dictionary<string, string> types = new(StringComparer.Ordinal);
 
         // ShaderLab Int and Integer have different backing types. Retain
@@ -264,21 +319,49 @@ namespace Noname.AvatarTools.Materials
                 FindTypes(source, field);
                 if (field.Texture)
                 {
-                    var originals = plan.Rows.Select(m => (Texture2D)m.GetTexture(field.Name)).ToArray();
-                    bool hasDefault = originals.Any(t => t == null);
-                    var images = originals.Distinct().ToArray();
+                    bool independent = plan.IndependentReferences.Contains(field.Name);
+                    if (field.Cube && (!linked || source?.Linked != true))
+                        throw new InvalidOperationException("cubemaps require linked programs");
+                    // Keep the native type of each image array. The optional
+                    // encoding API and sampler sharing operate on 2D rows only.
+                    (Texture[], Texture[]) Inputs<T>() where T : Texture
+                    {
+                        var rows = plan.Rows.Select(m => (T)m.GetTexture(field.Name)).ToArray();
+                        return (rows, independent ? rows : rows.Distinct().ToArray());
+                    }
+                    var (originals, images) = field.Cube ? Inputs<Cubemap>() : Inputs<Texture2D>();
+                    bool hasDefault = images.Any(t => t == null);
+                    // Preserve Unity's live texel size for each physical image.
+                    // An atlas or decoder can have different dimensions even
+                    // when the visible sample is equivalent.
+                    bool Implicit(string suffix)
+                    {
+                        string property = field.Name + suffix;
+                        if (!linked || source?.Linked != true ||
+                            !source.Programs.Any(p => p.Identifiers.Contains(property) || p.Directives.Contains(property))) return false;
+                        if (plan.First.shader.FindPropertyIndex(property) >= 0)
+                            throw new InvalidOperationException("authored texture metadata " + property);
+                        return true;
+                    }
+                    bool routeSize = Implicit("_TexelSize");
+                    bool routeHdr = field.Cube && Implicit("_HDR");
                     // Streamed images must remain ordinary Texture2D assets.
                     // Independent images can still share hardware sampling state.
-                    var request = encoder == null ? null : new MaterialSampler(images, plan, field.Name, strategy, triangles, linked);
-                    var custom = hasDefault ? null : encoder?.SelectSampling(request);
-                    if (images.Length > 1 && custom == null && (strategy != MaterialMergeStrategy.MinimizeMaterialSlots || Count > 8))
+                    var request = encoder == null || independent || field.Cube ? null :
+                        new MaterialSampler((Texture2D[])images, plan, field.Name, strategy, triangles, linked);
+                    var custom = hasDefault || routeSize || request == null ? null : encoder.SelectSampling(request);
+                    if (images.Length > 1 && custom == null && strategy != MaterialMergeStrategy.MinimizeMaterialSlots)
                         throw new InvalidOperationException("different texture layouts or sampling states require independent bindings");
-                    var resource = new Resource { Name = field.Name, Images = images, Decoder = custom,
-                        ImageIndex = Resource.Index(originals, images),
+                    if (images.Length > 1 && custom == null && Count > 8)
+                        throw new MaterialDrawLimitException("independent image selection exceeds eight rows", 8);
+                    var resource = new Resource { Name = field.Name, Images = images, Decoder = custom, RouteTexelSize = routeSize,
+                        Cube = field.Cube, RouteHdr = routeHdr,
+                        IndependentReferences = independent ? plan.Rows : null,
                         HasDefault = hasDefault, SeparateFirst = linked || plan.Encoded.Contains(field.Name) };
-                    if (custom == null && encoder != null && images.Length >= 3)
+                    resource.MapDrawImages(originals);
+                    if (!routeSize && custom == null && request != null && images.Length >= 3)
                     {
-                        resource.PackSubsets(originals, encoder.SelectSamplingSubsets(request));
+                        resource.PackSubsets((Texture2D[])originals, encoder.SelectSamplingSubsets(request));
                     }
                     resource.CollectIndependentInputs(plan.First.shader);
                     resource.CaptureSamplers();
@@ -292,7 +375,15 @@ namespace Noname.AvatarTools.Materials
                 }
                 else Pack(field);
             }
-            DeclareProperties(plan.First.shader, linked && shareBindings);
+            if (numbers.Count > 128 || Textures.Count * Count > 1024 || uniforms.Count > NativeBindingLimit)
+                throw new MaterialDrawLimitException("row binding budget exceeded");
+            if (uniforms.Count * Count > NativeBindingLimit)
+            {
+                if (strategy != MaterialMergeStrategy.MinimizeMaterialSlots)
+                    throw new MaterialDrawLimitException("row binding budget exceeded");
+                uniformOwners = CompactNativeRows();
+            }
+            DeclareProperties(plan.First.shader, linked && shareBindings, source);
             // Projection is unknown at build time. In the absence of any
             // texture selector, up to three scalar lanes are a cheap, narrow
             // varying. For a full vector, 256x256 pixels / 24 pixels per
@@ -301,11 +392,9 @@ namespace Noname.AvatarTools.Materials
             PassValues = !linked && Textures.Count == 0 && NumericColumns == 1 && (VaryingWidth <= 3 || triangles <= 2700);
             tableOffset = Properties.Length;
             if (Lookup) Property(Table, "2D", "\"black\" {}");
-            if (uniforms.Count * Count > 128 || numbers.Count > 128 || Textures.Count * Count > 1024)
-                throw new MaterialDrawLimitException("row binding budget exceeded");
         }
 
-        private void DeclareProperties(Shader shader, bool share)
+        private void DeclareProperties(Shader shader, bool share, MaterialProgramSource source)
         {
             // Equal Texture2D references have the same hardware sampling and
             // streaming state. An implicit default is identified by the exact
@@ -317,14 +406,19 @@ namespace Noname.AvatarTools.Materials
                 int id = 0;
                 foreach (var resource in Textures.Values)
                 {
-                    if (resource.SingleRead || !resource.SeparateFirst) continue;
+                    if (resource.Cube || resource.SingleRead || !resource.SeparateFirst || resource.IndependentReferences != null) continue;
+                    // A local sampler macro has an independent lifetime. Keep
+                    // this input private across passes, while other inputs
+                    // can still share their physical image and sampler.
+                    string sampler = "sampler" + resource.Name;
+                    if (source != null && source.Programs.Any(p => p.Definitions.Contains(sampler))) continue;
                     int index = shader.FindPropertyIndex(resource.Name);
                     string fallback = DefaultName(resource, index);
                     bool normal = Normal(index);
                     for (int i = 0; i < resource.Images.Length; i++)
                     {
                         if (resource.Encoded(i)) continue;
-                        var image = resource.Images[i];
+                        var image = (Texture2D)resource.Images[i];
                         if (image == null && (image is not null || string.IsNullOrEmpty(fallback))) continue;
                         // An assigned texture is immutable in the generated shader.
                         // Its unused default need not match a second declaration.
@@ -347,8 +441,11 @@ namespace Noname.AvatarTools.Materials
                     int property = shader.FindPropertyIndex(field.Name);
                     bool hdr = (shader.GetPropertyFlags(property) & ShaderPropertyFlags.HDR) != 0;
                     for (int i = 0; i < Count; i++)
+                    {
+                        if (UniformRow(field.Name, i) != i) continue;
                         if (field.Scalar) Property(ColorName(field.Name, i), "Float", "0", field.Gamma ? "[Gamma] " : "");
                         else Property(ColorName(field.Name, i), "Color", "(1,1,1,1)", hdr ? "[HDR] " : "");
+                    }
                     continue;
                 }
                 var resource = Textures[field.Name];
@@ -357,7 +454,7 @@ namespace Noname.AvatarTools.Materials
                 int index = shader.FindPropertyIndex(resource.Name);
                 for (int i = resource.FirstNewBinding; i < resource.Images.Length; i++)
                     if (!resource.Encoded(i) && emitted.Add(resource.Physical(i)))
-                        Property(resource.Physical(i), "2D", "\"" + DefaultName(resource, index) + "\" {}",
+                        Property(resource.Physical(i), resource.Cube ? "Cube" : "2D", "\"" + DefaultName(resource, index) + "\" {}",
                             Normal(index) ? "[Normal] " : "");
             }
 
@@ -413,7 +510,7 @@ namespace Noname.AvatarTools.Materials
                 {
                     if (page.Packed != null) continue;
                     var texture = page.Decoder.CreateImage();
-                    var inputs = page.Images;
+                    var inputs = (Texture2D[])page.Images;
                     if (texture == null || UnityEditor.EditorUtility.IsPersistent(texture) || owned.Contains(texture) ||
                         resource.Images.Contains(texture) || resource.Encodings.Any(p => p.Images.Contains(texture)))
                         throw new InvalidOperationException("texture decoder did not produce a new image");
@@ -453,10 +550,16 @@ namespace Noname.AvatarTools.Materials
                 if (!destination.HasProperty(pair.Name)) throw new InvalidOperationException("missing generated texture property");
                 destination.SetTexture(pair.Name, pair.Texture);
             }
+            foreach (var resource in Textures.Values)
+                if (resource.IndependentReferences != null)
+                    for (int i = 0; i < resource.IndependentReferences.Count; i++)
+                        SavedMaterialProperties.CopyEmptyTexture(resource.IndependentReferences[i],
+                            resource.Name, destination, resource.Physical(i));
             foreach (var field in uniforms)
                 for (int i = 0; i < Count; i++)
                 {
-                    var value = field.Native ? contract.NativeValue(field, contract.Rows[i]) : field.Read(contract.Rows[i]);
+                    if (UniformRow(field.Name, i) != i) continue;
+                    var value = UniformValue(field, i);
                     if (field.Scalar) destination.SetFloat(ColorName(field.Name, i), value.x);
                     else destination.SetColor(ColorName(field.Name, i), value);
                 }
@@ -492,8 +595,9 @@ namespace Noname.AvatarTools.Materials
                 result.Append("\n};\n");
             }
             foreach (var color in uniforms)
-                for (int i = 0; i < Count; i++) result.Append(InputType(color)).Append(" ")
-                    .Append(ColorName(color.Name, i)).Append(";\n");
+                for (int i = 0; i < Count; i++)
+                    if (UniformRow(color.Name, i) == i)
+                        result.Append(InputType(color)).Append(" ").Append(ColorName(color.Name, i)).Append(";\n");
             return result.ToString();
         }
 
@@ -502,9 +606,10 @@ namespace Noname.AvatarTools.Materials
             if (field.Native || types.ContainsKey(field.Name))
             {
                 var result = new StringBuilder();
+                string Binding(int row) => ColorName(field.Name, UniformRow(field.Name, row));
                 for (int i = 0; i < Count - 1; i++)
-                    result.Append(Selector).Append(" == ").Append(i).Append("u ? ").Append(ColorName(field.Name, i)).Append(" : ");
-                return "(" + result.Append(ColorName(field.Name, Count - 1)) + ")";
+                    result.Append(Selector).Append(" == ").Append(i).Append("u ? ").Append(Binding(i)).Append(" : ");
+                return "(" + result.Append(Binding(Count - 1)) + ")";
             }
             int col = offsets[field.Name].Column;
             string expr = Lookup ? Table + ".Load(int3(" + col + "," + Selector + ",0))" :

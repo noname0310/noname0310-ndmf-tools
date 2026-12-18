@@ -216,13 +216,16 @@ namespace Noname.AvatarTools.Installer
             commonMeshes.ConvertRigidMeshes = true;
             commonMeshes.enabled = draft.CommonAllowCoordinateSpaceChanges || draft.CommonAllowTransparentSortingChanges ||
                 draft.CommonAllowAnimatedMaterialDefaultChanges || draft.CommonAllowMaterialSlotReordering ||
-                draft.MergeCompatibleMaterials && draft.CommonAllowExternalRenderQueueChanges;
+                draft.MergeCompatibleMaterials && (draft.CommonAllowExternalRenderQueueChanges || draft.CommonAllowShaderBasedCulling ||
+                    draft.CommonAllowBlendedMaterialOrderChanges);
             // Independent platform choices require disjoint policies at the same scope.
             commonMeshes.ApplyOnPlatforms = draft.IncludeMobile ? OptimizationPlatforms.PC : OptimizationPlatforms.All;
             commonMeshes.AllowMaterialSlotReordering = draft.CommonAllowMaterialSlotReordering;
             commonMeshes.AllowRepeatedPassReordering = draft.CommonAllowMaterialSlotReordering &&
                 draft.MergeCompatibleMaterials && draft.CommonAllowRepeatedPassReordering;
             commonMeshes.AllowExternalRenderQueueChanges = draft.MergeCompatibleMaterials && draft.CommonAllowExternalRenderQueueChanges;
+            commonMeshes.AllowShaderBasedCulling = draft.MergeCompatibleMaterials && draft.CommonAllowShaderBasedCulling;
+            commonMeshes.AllowBlendedMaterialOrderChanges = draft.MergeCompatibleMaterials && draft.CommonAllowBlendedMaterialOrderChanges;
             var shapes = Get<ALTOTraceAndOptimizeBlendShapes>();
             shapes.PreserveMmdBlendShapes = draft.PreserveMmdBlendShapes;
             shapes.ExcludedAnimations = draft.AdditionalExcludedAnimations.Concat(draft.ExcludeAfkAnimations

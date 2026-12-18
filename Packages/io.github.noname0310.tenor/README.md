@@ -170,6 +170,13 @@ the search. Candidates must also pass checks for reconstruction error,
 isolated features, alpha coverage and data or normal map changes. A source
 shared by several materials is evaluated against all its uses.
 
+**Main Texture Minimum** and **Other Texture Minimum** set the shortest
+allowed length of the longer side when optimizing individual textures.
+For example, a 1024-pixel minimum allows a 2048 × 512 image to shrink to
+1024 × 256. A 512 × 512 original stays at its existing size. Format
+changes and shared encodings can still save memory at that resolution.
+Fallback images have their own size limit.
+
 **Advanced → Require Proven Texture Sampling** controls how TENOR handles
 incomplete shader information. By default, TENOR can infer ordinary surface
 images from the importer, texture flags, color space, sampled channels and
@@ -395,11 +402,25 @@ sets use a greedy selection to limit build time.
 | Sparse texture atlas | Small regions with the same background across mip levels |
 | Shared color basis | Related images that can be reconstructed by a small linear transform or a fitted nonlinear residual |
 
-The learned candidate fits a small model during the build. The shader pays
-for decoding only when that candidate wins. Fit quality alone cannot select
-a model. TENOR checks the result against the source texture at multiple
-mip levels and sample positions. Different shaders and content can produce
-different results.
+For two to four related color textures, TENOR tries to keep one original
+and reconstruct the others from its colors. The fit can use the smaller
+mips as well as the top level. With **Minimize Material Slots**, a merged
+draw can also use a small nonlinear correction on individual variants.
+
+Consider two versions of a garment with the same fabric and different
+trim. A color that appears in both the fabric and trim may need two
+different replacements. When lossy packing is allowed, TENOR can
+build one shared texture from channels of both versions. Each material
+recovers its colors with a single hardware sample and an affine transform.
+The encoder runs in the editor and keeps the original UVs and mip count.
+It requires a linear color project, a Direct3D 11 editor and two matching
+sRGB BC1 or BC3 textures with identical alpha.
+
+TENOR checks the reconstructed images against every original mip and
+tests filtered samples for the shared encoding. An accent that fits at
+full resolution can fail on a smaller mip. In that case TENOR discards
+the candidate. The same quality preset and memory budget apply to all
+candidates, and the shader pays for decoding only when a candidate wins.
 
 Packed samples use hardware filtering. Sparse maps retain the original
 coordinates for gradient calculation before wrapping and atlas mapping.
@@ -411,7 +432,7 @@ texture bindings win.
 
 ## VRChat Safety Fallback
 
-The settings under **Pack Textures in Merged Draws** affect how a combined draw looks when VRChat
+The **VRChat Safety Fallback** settings control how materials look when VRChat
 [replaces its shader](https://creators.vrchat.com/avatars/shader-fallback-system/).
 The generated custom shader continues to read the original surface coordinates.
 
@@ -421,10 +442,36 @@ The generated custom shader continues to read the original surface coordinates.
 | **Atlas** | Bake a shared base-color image. The default size is 256 × 256. |
 | **Color Only** | Use representative colors. Compatible surfaces can use vertex colors. Other surfaces use a small palette or an image with alpha coverage. |
 
+### Separate draws
+
+With **Allow Shader Changes Across Draws** and **Optimize Individual Textures**
+enabled, **Atlas** also lets separate materials share a decoded main texture.
+Each original image keeps its own smaller fallback in `_MainTex`. TENOR copies
+existing mip levels up to **Fallback Texture Size** and leaves the mesh,
+UVs, tiling, tint and offset intact. The default limit is 256 pixels on the
+longer side. This works with **Pack Textures in Merged Draws** off.
+
+A fallback image is charged once per original texture, even when several
+materials or swap clips use it. The shared image plus the fallback images
+must consume fewer bytes than the originals. Images that already fit the
+limit, unverified readers and excluded textures keep their bindings.
+**Preserve Original** and **Color Only** keep primary fallback textures
+intact on separate draws.
+
+### Appearance of merged draws
+
 Atlas and Color Only simplify the fallback appearance. Fine detail, tint,
 alpha edges, highlights, normal maps and emission can change. TENOR leaves
 a group separate if the original shader cannot recover its coordinates
 or ALTO cannot verify the generated draw.
+
+**Allow Secondary Fallback Changes** is on by default for Atlas and Color
+Only. It allows differences in secondary fallback properties such as
+smoothness, including values saved by a previous shader. The selected
+base-color and alpha treatment still applies. The regular shader must
+still receive its own inputs for each material. Turn this option off for
+stricter checks on secondary properties, or use **Preserve Original** to
+keep the entire fallback contract.
 
 ## Limits and troubleshooting
 

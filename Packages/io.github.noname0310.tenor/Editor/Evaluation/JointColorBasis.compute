@@ -1,0 +1,273 @@
+#pragma kernel Rank
+#pragma kernel Encode
+#pragma target 5.0
+#pragma only_renderers d3d11
+
+// The encoder runs in the editor. The output is an ordinary BC1 or BC3
+// texture using the original UVs, hardware filtering and authored mips.
+// https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression#bc1
+
+float Lane(float3 a, float3 b, int channel)
+{
+    float3 source = channel < 3 ? a : b;
+    return source[channel < 3 ? channel : channel - 3];
+}
+
+float3 SelectColor(float3 a, float3 b, int3 channels)
+{
+    return float3(Lane(a, b, channels.x), Lane(a, b, channels.y), Lane(a, b, channels.z));
+}
+
+// Each candidate consists of three input indices and six affine rows.
+// 64 threads cover one 16x16 training grid. This only ranks encodings.
+// The full image verifier makes the final decision after BC compression.
+StructuredBuffer<float4> _Training;
+float4 _Candidates[18 * 7];
+int _Grids, _Points;
+groupshared float3 errors[64];
+RWStructuredBuffer<float2> _Errors;
+
+float SampleError(float3 x, float4 sampleValue, uint row)
+{
+    float3 v = float3(dot(sampleValue, _Candidates[row]),
+                      dot(sampleValue, _Candidates[row + 1]),
+                      dot(sampleValue, _Candidates[row + 2]));
+    float3 diff = abs(sqrt(x) - sqrt(saturate(v)));
+    return max(diff.x, max(diff.y, diff.z));
+}
+
+[numthreads(64, 1, 1)]
+void Rank(uint i : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    uint row = group.y * 7;
+    uint first = group.x * 256;
+    int3 selected = (int3)_Candidates[row].xyz;
+    float3 totals = 0;
+    [loop] for (uint k = first + i; k < min(first + 256u, (uint)_Points); k += 64u)
+    {
+        float3 a = _Training[k].xyz, b = _Training[k + _Points].xyz;
+        float4 v = float4(SelectColor(a, b, selected), 1);
+        float l = SampleError(a, v, row + 1);
+        float r = SampleError(b, v, row + 4);
+        totals.xy += float2(l * l, r * r);
+        totals.z = max(totals.z, max(l, r));
+    }
+    errors[i] = totals;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint gap = 32; gap > 0; gap >>= 1)
+    {
+        if (i < gap)
+        {
+            float3 other = errors[i + gap];
+            totals.xy += other.xy;
+            totals.z = max(totals.z, other.z);
+            errors[i] = totals;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (i == 0)
+    {
+        float samples = min(256u, (uint)_Points - first);
+        _Errors[group.y * _Grids + group.x] = float2(sqrt(max(totals.x, totals.y) / samples), totals.z);
+    }
+}
+
+// One thread group searches one 4x4 block. Each of its 32 lanes tries
+// a different pair of endpoints. Optimize both decoded colors, including
+// their shared two-bit selector, in the verifier's perceptual color space.
+Texture2D<float4> _A, _B;
+float4 _Transform[6];
+int4 _Lane;
+float3 _Scale;
+int _Width, _Height, _Mip, _Start, _BaseY, _Accent;
+RWStructuredBuffer<uint> _Blocks;
+
+groupshared float3 left[16], right[16], basis[16];
+groupshared float3 lo, hi;
+groupshared float score[32];
+groupshared uint2 result[32];
+
+float3 ToGamma(float3 x)
+{
+    return x <= .0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - .055;
+}
+
+float3 ToLinear(float3 bytes)
+{
+    float3 encoded = round(bytes) / 255;
+    return encoded <= .04045 ? encoded / 12.92 : pow((encoded + .055) / 1.055, 2.4);
+}
+
+uint Pack565(float3 gamma)
+{
+    uint3 bits = (uint3)round(saturate(gamma) * float3(31, 63, 31));
+    return (bits.x << 11) | (bits.y << 5) | bits.z;
+}
+
+float3 Unpack565(uint word)
+{
+    uint3 bits = uint3((word >> 11) & 31, (word >> 5) & 63, word & 31);
+    return (bits << uint3(3, 2, 3)) | (bits >> uint3(2, 4, 2));
+}
+
+void Project(float3 bytes, out float3 a, out float3 b)
+{
+    float4 v = float4(ToLinear(bytes), 1);
+    a = sqrt(saturate(float3(dot(v, _Transform[0]), dot(v, _Transform[1]), dot(v, _Transform[2]))));
+    b = sqrt(saturate(float3(dot(v, _Transform[3]), dot(v, _Transform[4]), dot(v, _Transform[5]))));
+}
+
+float Error(float3 a, float3 b, float3 x, float3 y)
+{
+    float3 difference = max(abs(a - x), abs(b - y));
+    float error = max(difference.x, max(difference.y, difference.z));
+    // Distant mips must reproduce the authored average. In detailed
+    // mips also penalize the loss of a subtle signed color difference.
+    // The absolute error still penalizes overshoot and hue changes.
+    [branch] if (_Accent != 0 && max(_Width, _Height) > 128)
+    {
+        float3 delta = a - b;
+        float3 saved = clamp(sign(delta) * (x - y), 0, abs(delta));
+        float3 lost = abs(delta) - saved;
+        error += .5 * min(.065, max(lost.x, max(lost.y, lost.z)));
+    }
+    return error;
+}
+
+uint2 Evaluate(uint a, uint b, out float cost)
+{
+    uint lower = min(a, b), upper = max(a, b);
+    // Descending endpoints force four colors, also valid for BC3.
+    // When both endpoints are equal all four estimated colors tie.
+    // Always choose selector zero in that case, never transparent black.
+    float3 first = Unpack565(upper), second = Unpack565(lower);
+    float3 x0, y0, x1, y1, x2, y2, x3, y3;
+    Project(first, x0, y0);
+    Project(second, x1, y1);
+    Project((first * 2 + second) / 3, x2, y2);
+    Project((second * 2 + first) / 3, x3, y3);
+    uint selectors = 0;
+    float squared = 0, peak = 0, outliers = 0;
+    [loop] for (int i = 0; i < 16; i++)
+    {
+        float3 x = left[i], y = right[i];
+        float e0 = Error(x, y, x0, y0);
+        float e1 = Error(x, y, x1, y1);
+        float e2 = Error(x, y, x2, y2);
+        float e3 = Error(x, y, x3, y3);
+        float e = min(min(e0, e1), min(e2, e3));
+        uint code = e == e0 ? 0 : e == e1 ? 1 : e == e2 ? 2 : 3;
+        selectors |= code << (2 * i);
+        squared += e * e;
+        peak = max(peak, e);
+        // Leave room for hardware interpolation around the verifier's
+        // 0.075 outlier threshold. A few bad texels can dominate a small mip.
+        if (e > .073) outliers += 1;
+    }
+    float excess = max(0, peak - .09);
+    cost = squared + .5 * peak * peak + 24 * excess * excess;
+    if (max(_Width, _Height) <= 128) cost += .006 * outliers;
+    return uint2(upper | (lower << 16), selectors);
+}
+
+void Choose(uint lane, uint2 proposal, float cost)
+{
+    result[lane] = proposal;
+    score[lane] = cost;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint gap = 16; gap > 0; gap >>= 1)
+    {
+        if (lane < gap)
+        {
+            uint other = lane + gap;
+            if (score[other] < score[lane])
+            {
+                score[lane] = score[other];
+                result[lane] = result[other];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+// Try the center, six axis neighbors, eight diagonal neighbors and
+// the extra green step available in RGB565.
+float3 Neighbor(uint lane)
+{
+    float3 shift = float3(lane == 1 ? 1 : lane == 2 ? -1 : 0,
+                          lane == 3 ? 1 : lane == 4 ? -1 : 0,
+                          lane == 5 ? 1 : lane == 6 ? -1 : 0);
+    if (lane >= 7)
+    {
+        uint bits = lane - 7;
+        shift = float3(bits & 1, (bits >> 1) & 1, (bits >> 2) & 1) * 2 - 1;
+    }
+    if (lane == 15) shift = float3(0, 2, 0);
+    return shift / float3(31, 63, 31);
+}
+
+[numthreads(32, 1, 1)]
+void Encode(uint i : SV_GroupIndex, uint3 group : SV_GroupID)
+{
+    uint2 block = group.xy + uint2(0, _BaseY);
+    if (i < 16)
+    {
+        int3 p = int3(min(block * 4 + uint2(i & 3, i >> 2), uint2(_Width - 1, _Height - 1)), _Mip);
+        float3 a = _A.Load(p).rgb;
+        float3 b = _B.Load(p).rgb;
+        left[i] = sqrt(a);
+        right[i] = sqrt(b);
+        basis[i] = ToGamma(saturate(_Scale * SelectColor(a, b, _Lane.xyz)));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (i == 0)
+    {
+        float3 small = basis[0], large = small;
+        [unroll] for (int k = 1; k < 16; k++)
+        {
+            small = min(small, basis[k]);
+            large = max(large, basis[k]);
+        }
+        lo = small;
+        hi = large;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // Search the four box diagonals. Inset and extrapolated endpoints
+    // also cover blocks using only part of the palette.
+    bool3 reverse = bool3((i & 1) != 0, (i & 2) != 0, false);
+    float3 a = reverse ? hi : lo, b = reverse ? lo : hi;
+    float3 span = b - a;
+    int code = i >> 2;
+    float2 movement = code == 0 ? float2(0, 0) :
+                      code == 1 ? float2(.05, .05) :
+                      code == 2 ? float2(0, -.5) :
+                      code == 3 ? float2(-.5, 0) :
+                      code == 4 ? float2(.12, 0) :
+                      code == 5 ? float2(0, .12) :
+                      code == 6 ? float2(-.1, 0) : float2(0, -.1);
+    float cost;
+    uint2 proposal = Evaluate(Pack565(a + movement.x * span), Pack565(b - movement.y * span), cost);
+    Choose(i, proposal, cost);
+
+    // Refine each endpoint in parallel. The best previous endpoint pair
+    // remains a candidate in every round. Spend more effort on small mips.
+    float3 shift = Neighbor(i % 16);
+    int rounds = max(_Width, _Height) <= 128 ? 6 : 3;
+    [loop] for (int j = 0; j < rounds; j++)
+    {
+        uint endpoints = result[0].x;
+        float3 first = Unpack565(endpoints) / 255;
+        float3 second = Unpack565(endpoints >> 16) / 255;
+        GroupMemoryBarrierWithGroupSync();
+        proposal = Evaluate(Pack565(first + (i < 16 ? shift : 0)),
+                            Pack565(second + (i >= 16 ? shift : 0)), cost);
+        Choose(i, proposal, cost);
+    }
+    if (i == 0)
+    {
+        uint target = (uint)_Start + 2u * (block.y * (((uint)_Width + 3u) >> 2) + block.x);
+        _Blocks[target] = result[0].x;
+        _Blocks[target + 1] = result[0].y;
+    }
+}

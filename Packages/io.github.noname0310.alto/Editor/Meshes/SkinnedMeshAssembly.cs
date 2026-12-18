@@ -118,18 +118,8 @@ namespace Noname.AvatarTools.Meshes
                     }
                     foreach (int vertex in input.Vertices)
                     {
-                        var value = Vector4.zero;
-                        if (source.SourceChannel >= 0)
-                        {
-                            value = values[vertex];
-                            // Only present attributes use GPU widening's w=1 default.
-                            // Native comparisons distinguish that from an absent UV's
-                            // zero vector. Mesh.GetUVs<Vector4> alone does not do this.
-                            // Unity Manual: SL-VertexProgramInputs.html (Unity 2022.3).
-                            if (source.Dimension < 3) value.z = 0;
-                            if (source.Dimension < 4) value.w = 1;
-                        }
-                        destination.Add(value);
+                        destination.Add(source.SourceChannel < 0 ? Vector4.zero :
+                            MeshVertexCopy.ShaderUv(values[vertex], source.Dimension));
                     }
                 }
             }

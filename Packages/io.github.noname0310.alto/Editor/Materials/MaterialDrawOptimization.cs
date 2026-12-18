@@ -18,9 +18,9 @@ namespace Noname.AvatarTools.Materials
     {
         private static readonly ShaderInputQuery DrawIds = new(new ShaderInputQuery.Semantic("SV_PrimitiveID"),
             new ShaderInputQuery.Semantic("SV_InstanceID"));
-        private static readonly ShaderInputQuery OriginalColors = new(new ShaderInputQuery.Semantic("COLOR", 0));
+        private static readonly ShaderInputQuery OriginalColors = ShaderInputQuery.VertexStream("COLOR", 0);
 
-        private static readonly ShaderInputQuery ColorAlpha = new(8, new ShaderInputQuery.Semantic("COLOR", 0));
+        private static readonly ShaderInputQuery ColorAlpha = ShaderInputQuery.VertexStream("COLOR", 0, 8);
 
         private sealed class Pending : IDisposable
         {
@@ -28,6 +28,7 @@ namespace Noname.AvatarTools.Materials
             internal MaterialRowBindings Data;
             internal MaterialDrawAssets Pool;
             internal Shader Shader;
+            internal ISet<string> RequireOverwrite;
             internal string Detail;
             internal int RetainedQueue = -1;
             internal readonly HashSet<Object> Generated = new();
@@ -129,8 +130,8 @@ namespace Noname.AvatarTools.Materials
                     if (renderer is MeshRenderer && inputs.Index.ForObject(renderer.GetComponent<MeshFilter>()).Any())
                     { Retain("animated mesh filter"); continue; }
                     var original = renderer.sharedMaterials;
-                    bool reorder = meshes != null && meshes.Enabled &&
-                        (meshes.PermissionsFor(renderer) & MeshOptimizationPermissions.MaterialSlotReordering) != 0;
+                    var grant = meshes?.Enabled == true ? meshes.GrantFor(renderer) : default;
+                    bool reorder = (grant.Permissions & MeshOptimizationPermissions.MaterialSlotReordering) != 0;
                     var result = new Result { Renderer = renderer, Source = mesh }; pending.Add(result);
                     try
                     {
@@ -138,11 +139,10 @@ namespace Noname.AvatarTools.Materials
                         if (issue != null) { Retain(issue); continue; }
                         var encoder = processorScope?.Contains(renderer.transform) != false
                             ? processor?.GetDrawEncoder(view, renderer) : null;
-                        var permissions = meshes?.Enabled == true ? meshes.PermissionsFor(renderer) : default;
-                        bool externalOrder = (permissions & MeshOptimizationPermissions.ExternalRenderQueueChanges) != 0;
+                        bool externalOrder = (grant.Permissions & MeshOptimizationPermissions.ExternalRenderQueueChanges) != 0;
                         if (externalOrder) queueOrder ??= new MaterialQueueOrder(inputs, meshes);
                         Plan(inputs, strategy, renderer, writers, mesh, original, result, reorder, Retain, pool, view, encoder,
-                            permissions, externalOrder ? queueOrder : null);
+                            grant, externalOrder ? queueOrder : null);
                         if (result.Pending.Count == 0) continue;
                         var layout = new MaterialRowMesh(mesh, original, result.Pending.Select(p => p.Group).ToArray());
                         if (!result.Relocation.Prepare(layout, mesh.subMeshCount, original.Length))
@@ -185,7 +185,8 @@ namespace Noname.AvatarTools.Materials
                                 draw.Generated.Add(asset);
                             });
                             if (material.shader != draw.Shader || material.renderQueue != queue ||
-                                !VrcFallbackPropertyContract.SameSelection(original[draw.Group.Slots[0]], material))
+                                !SameDrawSelection(original[draw.Group.Slots[0]], material) ||
+                                draw.RequireOverwrite != null && !MaterialBlendState.ColorOverwrite(material, draw.RequireOverwrite))
                                 throw new InvalidOperationException("encoded material changed shader selection");
                         }
                         result.Materials = layout.Groups.Select(g => g.Material).Concat(original.Skip(result.Source.subMeshCount)).ToArray();
@@ -238,9 +239,10 @@ namespace Noname.AvatarTools.Materials
         private static void Plan(MaterialOutputInputs inputs, MaterialMergeStrategy strategy, Renderer renderer,
             MaterialOutputInputs.Writers writers, Mesh mesh, Material[] original,
             Result result, bool reorder, Action<string> retain, MaterialDrawAssets pool,
-            AvatarMaterialAnalysis view, MaterialDrawEncoder encoder, MeshOptimizationPermissions permissions,
+            AvatarMaterialAnalysis view, MaterialDrawEncoder encoder, MeshPolicyGrant grant,
             MaterialQueueOrder queueOrder)
         {
+            var permissions = grant.Permissions;
             // Unity renders surplus materials over the last submesh. Keep
             // that entire tail in place, including its original vertex IDs.
             // https://docs.unity3d.com/2022.3/Documentation/Manual/class-MeshRenderer.html
@@ -251,26 +253,31 @@ namespace Noname.AvatarTools.Materials
             bool repeatedPasses = (permissions & MeshOptimizationPermissions.RepeatedPassReordering) != 0;
             bool allowDefaults = (permissions & MeshOptimizationPermissions.AnimatedMaterialDefaultChanges) != 0;
             bool allowSorting = (permissions & MeshOptimizationPermissions.TransparentSortingChanges) != 0;
+            bool allowBlendedOrder = (permissions & MeshOptimizationPermissions.BlendedMaterialOrderChanges) != 0;
+            bool allowCulling = (permissions & MeshOptimizationPermissions.ShaderBasedCulling) != 0;
             bool hasColors = mesh.HasVertexAttribute(VertexAttribute.Color);
             bool? defaultObserved = null;
             bool MissingColorsRead() => defaultObserved ??= original.Concat(result.Relocation.SwapMaterials)
                 .Distinct().Any(m => m == null || inputs.Shaders.MeshInputs.Issue(m, renderer, inputs.Index, OriginalColors, inputs.Target) != null);
             int? extra = null;
-            int ExtraStream()
+            int ExtraStream(IReadOnlyList<int> certifiedSlots)
             {
-                if (extra.HasValue) return extra.Value;
+                if (extra.HasValue && (extra.Value != 0 || certifiedSlots == null)) return extra.Value;
                 // A new stream changes the missing attribute value on EVERY slot.
-                // Query untouched and animated materials, not just the proposed rows.
-                var materials = original.Concat(result.Relocation.SwapMaterials).Distinct().ToArray();
+                // A linked draw additionally checks the original vertex record
+                // on every preprocessed permutation. Only its own slots are
+                // covered by that proof, never another slot using the same shader.
+                var materials = original.Where((m, i) => certifiedSlots == null || !certifiedSlots.Contains(i))
+                    .Concat(result.Relocation.SwapMaterials).Distinct().ToArray();
                 for (int channel = 7; channel >= 1; channel--)
                 {
                     if (mesh.HasVertexAttribute(VertexAttribute.TexCoord0 + channel)) continue;
-                    var input = new ShaderInputQuery(new ShaderInputQuery.Semantic("TEXCOORD", (uint)channel));
+                    var input = ShaderInputQuery.VertexStream("TEXCOORD", (uint)channel);
                     if (materials.Any(m => m == null || inputs.Shaders.MeshInputs.Issue(m, renderer, inputs.Index, input, inputs.Target) != null)) continue;
-                    extra = channel;
+                    if (certifiedSlots == null) extra = channel;
                     return channel;
                 }
-                extra = 0;
+                if (certifiedSlots == null) extra = 0;
                 return 0;
             }
             bool CanShare(Material first, MaterialDrawContract.Field field, Material other)
@@ -294,23 +301,45 @@ namespace Noname.AvatarTools.Materials
                         !profile.ContainsKey(prefix + "." + "xyzw"[c])) return false;
                 return true;
             }
+            Dictionary<Material, bool> overwrites = null;
+            bool CopyOnly(Material row)
+            {
+                overwrites ??= new Dictionary<Material, bool>();
+                if (!overwrites.TryGetValue(row, out bool copy))
+                    overwrites.Add(row, copy = MaterialBlendState.ColorOverwrite(row, writers.Properties, true));
+                return copy;
+            }
+
             bool exceeded = false;
+            int rowLimit = 0;
             bool TryDraw(MaterialDrawContract contract, List<int> slots, bool useSampler, out bool retry,
                 bool orderedQueues = false, bool shareBindings = true, bool compactDefaults = true,
                 bool preferDefaults = true)
             {
                 retry = useSampler && contract.Fields.Any(field => field.Texture);
                 var first = contract.First;
-                var source = inputs.DrawSource(first.shader, strategy);
+                var source = inputs.DrawSource(first.shader, strategy, contract.NeedsLinkedProof);
                 // Interleaving with external objects is the only queue-specific
                 // relaxation. A multipass color draw cannot reproduce A0,A1,B0,B1
                 // by sorting triangles in each pass, even with slot reordering.
                 string unsupported = Eligibility(inputs, contract, renderer, source, reorder, repeatedPasses, orderedQueues);
                 if (unsupported != null) { retain(unsupported); return false; }
+                if (!allowBlendedOrder && (!contract.Rows.All(CopyOnly) || contract.Fields.Count == 0 &&
+                        !MaterialBlendState.ColorOverwrite(first, writers.Properties)))
+                {
+                    retain("color blending requires Allow Blended Material Order Changes");
+                    retry = false;
+                    return false;
+                }
                 int lastQueue = orderedQueues ? original[slots[slots.Count - 1]].renderQueue : -1;
                 string queueNote = orderedQueues ? $"queues {first.renderQueue}-{lastQueue} at {first.renderQueue}, " : "";
                 if (orderedQueues && contract.Fields.Count == 0)
                 {
+                    if (contract.NeedsLinkedProof)
+                    {
+                        retain("an unmodified queue group cannot verify saved shader inputs");
+                        return false;
+                    }
                     // No shader change or vertex selector is needed. Unlike
                     // a rewritten linked shader, the unmodified source still
                     // needs its own draw ID check.
@@ -351,6 +380,9 @@ namespace Noname.AvatarTools.Materials
                     int triangles = slots.Sum(slot => (int)mesh.GetIndexCount(slot) / 3);
                     pending.Data = new MaterialRowBindings(contract, strategy, triangles, source.Linked, useSampler ? encoder : null, source,
                         shareBindings && strategy == MaterialMergeStrategy.MinimizeMaterialSlots);
+                    // Preserve the normal split retry if a formerly over-budget
+                    // group fits the deduplicated table but fails a later check.
+                    exceeded |= pending.Data.CompactUniforms;
                     retry = pending.Data.HasDecoder;
                     if (strategy == MaterialMergeStrategy.PrioritizePerformance &&
                         (pending.Data.NumericColumns > 0 && !pending.Data.PassValues || pending.Data.Lookup ||
@@ -376,12 +408,28 @@ namespace Noname.AvatarTools.Materials
                     var carrier = default(MaterialRowShader.Carrier);
                     bool redirect = group.Encoding?.RemapPrimaryUv == true;
                     bool separate = !MaterialRowMesh.CanWrite(mesh) || VrcFallbackPropertyContract.MayUseVertexAlpha(first);
+                    bool colorUv = redirect && !separate && group.Encoding.ReplaceVertexRgb == false &&
+                        !first.HasProperty("_VertexColor") && !VrcFallbackPropertyContract.Tag(first).Contains("ToonStandard");
+                    bool CanRestoreWhite() => colorUv && !hasColors && source.Linked &&
+                        strategy == MaterialMergeStrategy.MinimizeMaterialSlots &&
+                        !result.Relocation.SwapMaterials.Any() &&
+                        mesh.GetVertexAttributeDimension(VertexAttribute.TexCoord0) >= 2 &&
+                        mesh.GetVertexAttributeFormat(VertexAttribute.TexCoord0) == VertexAttributeFormat.Float32;
+                    void RestoreWhite()
+                    {
+                        // Missing COLOR reads as white. Every original pass must
+                        // get the exact value back before any authored code runs.
+                        // Other slots keep white, including on shared vertices.
+                        var white = new[] { BitConverter.SingleToInt32Bits(1f) };
+                        group.Stream = 0;
+                        carrier = new MaterialRowShader.Carrier(white).WithOriginalRg(white, white);
+                    }
                     if (redirect)
                     {
-                        if (!separate && hasColors && group.Encoding.ReplaceVertexRgb == false &&
-                            !first.HasProperty("_VertexColor") && !VrcFallbackPropertyContract.Tag(first).Contains("ToonStandard"))
+                        if (colorUv && hasColors)
                             carrier = MaterialRowMesh.TryColorUv(mesh, colors ??= mesh.colors, slots, original, contract.Rows,
-                                strategy == MaterialMergeStrategy.MinimizeMaterialSlots);
+                                strategy == MaterialMergeStrategy.MinimizeMaterialSlots,
+                                source.Linked && !result.Relocation.SwapMaterials.Any());
                         separate = !carrier.ColorUv;
                     }
                     else if (!separate && !hasColors)
@@ -400,9 +448,11 @@ namespace Noname.AvatarTools.Materials
                     }
                     if (separate)
                     {
-                        group.Stream = ExtraStream();
-                        if (group.Stream == 0) { retain("no unobserved vertex stream"); return false; }
-                        carrier = new MaterialRowShader.Carrier(group.Stream, redirect);
+                        group.Stream = ExtraStream(null);
+                        if (group.Stream == 0 && source.Linked) group.Stream = ExtraStream(slots);
+                        if (group.Stream != 0) carrier = new MaterialRowShader.Carrier(group.Stream, redirect);
+                        else if (CanRestoreWhite()) RestoreWhite();
+                        else { retain("no unobserved vertex stream"); return false; }
                     }
                     group.Carrier = carrier;
                     pending.Data.StageImages();
@@ -413,14 +463,37 @@ namespace Noname.AvatarTools.Materials
                         bool PreferDefaults(ISet<string> active) => (alternative = contract.WithCommonDefaults(active)) != null;
                         Shader Compile()
                         {
-                            string text = MaterialRowShader.Generate(program, contract, pending.Data, carrier);
-                            var proof = program.Linked ? new MaterialRowShader.LinkedProof(contract, pending.Data, program, carrier) : null;
-                            return pool.Compile(input, text, inputs, proof, contract.Rows.Any(m => m.enableInstancing),
-                                canShare && preferDefaults ? PreferDefaults : null);
+                            MaterialRowShader.SamplerDispatch dispatch = null;
+                            while (true)
+                            {
+                                string text = MaterialRowShader.Generate(program, contract, pending.Data, carrier, dispatch);
+                                var proof = program.Linked ? new MaterialRowShader.LinkedProof(contract, pending.Data, program, carrier, dispatch) : null;
+                                try
+                                {
+                                    return pool.Compile(input, text, inputs, proof, contract.Rows.Any(m => m.enableInstancing),
+                                        canShare && preferDefaults ? PreferDefaults : null);
+                                }
+                                catch (MaterialRowShader.OccupiedVertexStream)
+                                    when (program.Linked && carrier.Separate && CanRestoreWhite())
+                                {
+                                    // A mesh channel can be absent but still declared by
+                                    // a keyword variant. Restart the full proof once with
+                                    // a different carrier, retaining all sampler checks.
+                                    RestoreWhite();
+                                    group.Carrier = carrier;
+                                }
+                                catch (MaterialRowShader.IndependentSamplerException e)
+                                    when (program.Linked && strategy == MaterialMergeStrategy.MinimizeMaterialSlots)
+                                {
+                                    dispatch ??= new MaterialRowShader.SamplerDispatch(pending.Data.Count);
+                                    if (!dispatch.TryAdd(pending.Data, e.Symbol)) throw;
+                                }
+                            }
                         }
                         try { return Compile(); }
                         catch (MaterialDrawLimitException limit)
                         {
+                            if (limit.MaximumRows > 0) throw;
                             // Prefer sharing proven immutable inputs immediately.
                             // Compiling all table layouts first is expensive on a
                             // cold cache and can only save one texture binding.
@@ -454,8 +527,14 @@ namespace Noname.AvatarTools.Materials
                         combined.renderQueue = originalMaterial.FindProperty("m_CustomRenderQueue")?.intValue ?? first.renderQueue;
                     combined.shaderKeywords = first.shaderKeywords;
                     pending.Data.Bind(combined);
+                    if (!allowBlendedOrder)
+                    {
+                        if (!MaterialBlendState.ColorOverwrite(combined, writers.Properties))
+                            throw new InvalidOperationException("color blending requires Allow Blended Material Order Changes");
+                        pending.RequireOverwrite = writers.Properties;
+                    }
                     if (combined.renderQueue != first.renderQueue || combined.passCount != first.passCount ||
-                        !VrcFallbackPropertyContract.SameSelection(first, combined))
+                        !SameDrawSelection(first, combined))
                         throw new InvalidOperationException("generated draw state changed");
                     foreach (int slot in slots)
                     {
@@ -470,10 +549,22 @@ namespace Noname.AvatarTools.Materials
                     pending = null;
                     return true;
                 }
+                catch (MaterialRowShader.ObservedSavedInput e)
+                {
+                    if (strategy == MaterialMergeStrategy.MinimizeMaterialSlots &&
+                        contract.WithIndependentReferences(e.Symbol) is { } independent)
+                    {
+                        pending.Dispose();
+                        pending = null;
+                        return TryDraw(independent, slots, useSampler, out retry, orderedQueues, shareBindings);
+                    }
+                    retain(e.Message);
+                }
                 catch (MaterialDrawLimitException e)
                 {
                     if (alternative != null) return TrySharedLayout(true, out retry);
                     exceeded = true;
+                    if (e.MaximumRows > 0) rowLimit = e.MaximumRows;
                     retain(e.Message);
                 }
                 catch (Exception e) when (Recoverable(e))
@@ -493,11 +584,14 @@ namespace Noname.AvatarTools.Materials
                 return false;
             }
 
-            (MaterialDrawContract, List<int>) Collect(int i, MaterialDrawEncoder provider, int maximumRows = 256)
+            (MaterialDrawContract, List<int>) Collect(int i, MaterialDrawEncoder provider, int maximumRows = 256,
+                bool includeCulling = true)
             {
                 var first = original[i];
                 var contract = new MaterialDrawContract(first, inputs.Shaders, writers.Properties, inputs.Fallbacks, provider,
-                    (field, next) => CanShare(first, field, next));
+                    (field, next) => CanShare(first, field, next),
+                    includeCulling && allowCulling ? () => inputs.DrawSource(first.shader, strategy, true).Culling : null,
+                    grant.IgnoredTags);
                 var slots = new List<int> { i };
                 for (int j = i + 1; j < limit && contract.Rows.Count < maximumRows; j++)
                 {
@@ -529,6 +623,7 @@ namespace Noname.AvatarTools.Materials
                     var (contract, slots) = Collect(i, encoder, maximum);
                     if (contract.Fields.Count == 0) break; // The ordinary slot pass handles exact duplicates.
                     exceeded = false;
+                    rowLimit = 0;
                     if (TryDraw(contract, slots, encoder != null, out bool retry)) break;
                     // Keep the alternate surface representation while discarding
                     // a failed texture decoder. A failed proposal owns no slots.
@@ -538,11 +633,20 @@ namespace Noname.AvatarTools.Materials
                         var (strict, subset) = Collect(i, null, maximum);
                         if (strict.Fields.Count != 0 && TryDraw(strict, subset, false, out _)) break;
                     }
+                    // Do not sacrifice an ordinary draw when an optional
+                    // face test, extra input or sampler does not fit.
+                    if (contract.CullFields.Count != 0 && contract.Rows.Count > 2)
+                    {
+                        var (plain, subset) = Collect(i, encoder, maximum, false);
+                        if (plain.Fields.Count != 0 && (TryDraw(plain, subset, true, out bool again) ||
+                            again && TryDraw(plain, subset, false, out _))) break;
+                    }
                     if (!exceeded || contract.Rows.Count <= 2) break;
                     // Retry the first half with a new contract. The outer scan
                     // visits all remaining slots, including the second half.
                     // Do not split ordered queue windows without re-proving them.
-                    maximum = (contract.Rows.Count + 1) / 2;
+                    maximum = rowLimit >= 2 && rowLimit < contract.Rows.Count
+                        ? rowLimit : (contract.Rows.Count + 1) / 2;
                 }
             }
 
@@ -555,7 +659,9 @@ namespace Noname.AvatarTools.Materials
                 if (first.enableInstancing || VrcFallbackPropertyContract.ExactName(first.shader) ||
                     first.GetTag("DisableBatching", true, "False") != "False") continue;
                 if (slots.Any(slot => original[slot].shader != first.shader)) continue;
-                var contract = new MaterialDrawContract(first, inputs.Shaders, writers.Properties, inputs.Fallbacks, encoder);
+                var contract = new MaterialDrawContract(first, inputs.Shaders, writers.Properties, inputs.Fallbacks, encoder,
+                    culling: allowCulling ? () => inputs.DrawSource(first.shader, strategy, true).Culling : null,
+                    ignoredTags: grant.IgnoredTags);
                 bool accepted = true;
                 for (int i = 1; i < slots.Count; i++)
                 {
@@ -571,11 +677,34 @@ namespace Noname.AvatarTools.Materials
         }
 
         // https://docs.unity3d.com/2022.3/Documentation/Manual/SL-PassTags.html
-        internal static bool IndependentPhases(ShaderPropertyUsage.Programs all, int programs, bool reorder = false, bool repeatedPasses = false) =>
-            CheckPhases(all, all.Passes.Select(p => p.Pass), programs, reorder, repeatedPasses);
+        // The ordering proof may depend on a disabled LightMode. Recheck
+        // the effective switches after shader assignment and after an
+        // external encoder has finished writing its fallback properties.
+        private static bool SameDrawSelection(Material original, Material output)
+        {
+            if (!VrcFallbackPropertyContract.SameSelection(original, output)) return false;
+            var data = ShaderUtil.GetShaderData(original.shader);
+            var tag = new ShaderTagId("LightMode");
+            for (int s = 0; s < data.SerializedSubshaderCount; s++)
+            {
+                var sub = data.GetSerializedSubshader(s);
+                for (int p = 0; p < sub.PassCount; p++)
+                {
+                    string mode = sub.GetPass(p).FindTagValue(tag).name;
+                    if (!string.IsNullOrEmpty(mode) && original.GetShaderPassEnabled(mode) != output.GetShaderPassEnabled(mode))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        internal static bool IndependentPhases(ShaderPropertyUsage.Programs all, int programs, bool reorder = false,
+            bool repeatedPasses = false, IReadOnlyList<Material> rows = null) =>
+            CheckPhases(all, all.Passes.Select(p => p.Pass), programs, reorder, repeatedPasses, rows: rows);
 
         private static bool CheckPhases(ShaderPropertyUsage.Programs all, IEnumerable<ShaderData.Pass> passes,
-            int programs, bool reorder, bool repeatedPasses, bool orderedQueues = false)
+            int programs, bool reorder, bool repeatedPasses, bool orderedQueues = false,
+            IReadOnlyList<Material> rows = null)
         {
             if (programs <= 0 || all.ShaderLabIdentifiers.Any(s =>
                 string.Equals(s, "GrabPass", StringComparison.OrdinalIgnoreCase) ||
@@ -588,6 +717,12 @@ namespace Noname.AvatarTools.Materials
                 if (pass.IsGrabPass || ++count > programs) return false;
                 if (programs == 1 && !orderedQueues) continue;
                 string mode = pass.FindTagValue(new ShaderTagId("LightMode")).name ?? "";
+                // Pass enablement is keyed by LightMode, not by the ShaderLab Name.
+                // Keep all stages for code generation and validation. Only omit
+                // a phase from the ordering proof when every immutable row disables it.
+                // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/Material.SetShaderPassEnabled.html
+                if (mode.Length > 0 && rows != null && rows.Count > 0 &&
+                    rows.All(row => row != null && !row.GetShaderPassEnabled(mode))) continue;
                 switch (mode.ToUpperInvariant())
                 {
                     case "": case "ALWAYS": case "FORWARDBASE":
@@ -623,13 +758,13 @@ namespace Noname.AvatarTools.Materials
                 // are never executed by this shader. Check Unity's selected
                 // passes in draw order, as certified by MaterialPassSource.
                 var sub = ShaderUtil.GetShaderData(shader).GetSerializedSubshader(0);
-                if (!CheckPhases(all, Enumerable.Range(0, sub.PassCount).Select(sub.GetPass), program.Programs.Count, reorder, repeatedPasses, orderedQueues))
+                if (!CheckPhases(all, Enumerable.Range(0, sub.PassCount).Select(sub.GetPass), program.Programs.Count, reorder, repeatedPasses, orderedQueues, plan.Rows))
                     return ordering;
                 // LinkedProof checks the actual expanded primitive semantics
                 // in every stage. This renderer does not use GPU instancing.
                 return null;
             }
-            if (!CheckPhases(all, all.Passes.Select(p => p.Pass), program.Programs.Count, reorder, repeatedPasses, orderedQueues))
+            if (!CheckPhases(all, all.Passes.Select(p => p.Pass), program.Programs.Count, reorder, repeatedPasses, orderedQueues, plan.Rows))
                 return ordering;
             foreach (var material in plan.Rows)
             {

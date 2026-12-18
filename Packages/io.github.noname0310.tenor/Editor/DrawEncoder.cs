@@ -19,9 +19,11 @@ namespace Noname.AvatarTools.Tenor
         private readonly TextureQualitySettings quality;
         private readonly bool lossy;
         private readonly ISet<Texture2D> noLossyPacking;
+        public override bool AllowSecondaryFallbackChanges { get; }
 
         internal DrawEncoder(AvatarMaterialAnalysis view, Renderer renderer, SafetyAppearance mode,
-            Func<Texture2D, bool> keep, TextureQualitySettings quality, bool lossy, ISet<Texture2D> noLossyPacking = null)
+            Func<Texture2D, bool> keep, TextureQualitySettings quality, bool lossy, ISet<Texture2D> noLossyPacking = null,
+            bool simplifyFallback = true)
         {
             this.view = view;
             this.renderer = renderer;
@@ -30,6 +32,7 @@ namespace Noname.AvatarTools.Tenor
             this.quality = quality;
             this.lossy = lossy;
             this.noLossyPacking = noLossyPacking;
+            AllowSecondaryFallbackChanges = simplifyFallback && mode != SafetyAppearance.PreserveOriginal;
         }
 
         public override MaterialSampleEncoding SelectSampling(MaterialSampler input) =>

@@ -70,8 +70,10 @@ namespace Noname.AvatarTools.Tenor
             {
                 var t = users.Key;
                 if (t.width > 8192 || t.height > 8192 || t.width < 8 || t.height < 8 ||
-                    t.filterMode == FilterMode.Point || !packing.CanPack(t)) continue;
-                var item = new Input { Texture = t, Bytes = TextureSelection.Size(t), AllowNativeAtlas = lossy,
+                    t.filterMode == FilterMode.Point) continue;
+                long available = packing.ReclaimableBytes(t);
+                if (available == 0) continue;
+                var item = new Input { Texture = t, Bytes = available, AllowNativeAtlas = lossy,
                     AllowLoss = lossy && !noLossyPacking.Contains(t) };
                 item.Activity = new TextureActivity(users.SelectMany(u => analysis.Consumers(u.Material))
                     .Select(analysis.ActivationGroup));

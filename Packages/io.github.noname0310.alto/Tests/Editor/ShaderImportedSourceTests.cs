@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Noname.AvatarTools.Analysis;
+using Noname.AvatarTools.Build;
+using Noname.AvatarTools.Materials;
+using nadena.dev.ndmf.animator;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.AssetImporters;
@@ -187,6 +190,28 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 var changed = new ShaderPropertyUsage(artifacts);
                 Assert.That(changed.NativeBuildIdentity(shader, BuildTarget.StandaloneWindows64), Is.Not.EqualTo(first));
                 Assert.That(changed.MeshInputs.Issue(shader, false, BuildTarget.StandaloneWindows64), Is.Not.Null);
+            }
+            finally { AssetDatabase.DeleteAsset(directory); }
+        }
+
+        [TestCase(true, false)] [TestCase(false, true)] [TestCase(false, false)]
+        public void VerifiedDrawSourceIsSharedBySamplingAndMergeAnalysis(bool decoy, bool readTextureFirst)
+        {
+            RequireD3DAnalysis();
+            string directory = ImportedSourceDirectory();
+            try
+            {
+                var shader = ImportedSourceAsset(directory, "Source", ImportedSourceText(decoy));
+                var facts = new OptimizationAnalysis();
+                var snapshot = facts.Avatar(root, new Dictionary<object, VirtualAnimatorController>(), null, null);
+                var inputs = new MaterialOutputInputs(root, snapshot, facts.Shaders, _ => true, null,
+                    BuildTarget.StandaloneWindows64);
+                const MaterialMergeStrategy strategy = MaterialMergeStrategy.MinimizeMaterialSlots;
+                if (readTextureFirst) Assert.That(inputs.DrawSource(shader, strategy).Issue == null, Is.EqualTo(!decoy));
+                var merge = inputs.DrawSource(shader, strategy, true);
+                Assert.That(merge.Issue == null, Is.EqualTo(!decoy), merge.Issue);
+                Assert.That(inputs.DrawSource(shader, strategy).Issue == null, Is.EqualTo(!decoy));
+                Assert.That(inputs.Source(shader).Issue == null, Is.EqualTo(!decoy));
             }
             finally { AssetDatabase.DeleteAsset(directory); }
         }

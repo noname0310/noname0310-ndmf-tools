@@ -33,8 +33,31 @@ namespace Noname.AvatarTools.Materials
             return rows.ToArray();
         }
 
+        // A generated row shader only belongs to these materials. Global
+        // keywords, Unity's own switches and dynamic branches remain variable.
+        // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/Rendering.LocalKeyword-isOverridable.html
+        private static bool MaterialLocal(LocalKeyword key) =>
+            !key.isOverridable && !key.isDynamic && key.type == ShaderKeywordType.Plugin;
+
+        internal static IReadOnlyDictionary<string, bool> FixedDrawInputs(IReadOnlyList<Material> rows)
+        {
+            if (rows.Count < 2 || rows[0] == null || rows[0].shader == null) return null;
+            var first = rows[0];
+            Dictionary<string, bool> inputs = null;
+            foreach (var key in first.shader.keywordSpace.keywords)
+            {
+                if (!MaterialLocal(key)) continue;
+                bool enabled = first.IsKeywordEnabled(key);
+                if (!rows.All(m => m != null && m.shader == first.shader && m.IsKeywordEnabled(key) == enabled))
+                    continue;
+                (inputs ??= new Dictionary<string, bool>(StringComparer.Ordinal)).Add(key.name, enabled);
+            }
+            return inputs;
+        }
+
         private static string[][] DrawVariants(Shader generated, ShaderData.Pass pass, int subshader, int index,
-            ShaderType stage, ref NativeShaderVariants native, PassType? type, AvatarShaderVariants excluded)
+            ShaderType stage, Dictionary<string, NativeShaderVariants> inventories, PassType? type,
+            AvatarShaderVariants excluded, IReadOnlyDictionary<string, bool> inputs)
         {
             // The generated program contains only explicit passes, including
             // resolved imports. Its snippet indices are now well-defined.
@@ -44,8 +67,16 @@ namespace Noname.AvatarTools.Materials
             var local = keys.Where(k => !BuiltinStereo(k) && !excluded.Excludes(k)).ToArray();
             var modes = StereoAlternatives(stereo);
             int limit = MaximumVariants / modes.Length;
-            var combinations = ShaderKeywordPlan.Create(pass.SourceCode, stage, local, null, false, limit,
-                backend: ShaderCompilerPlatform.D3D);
+            var declarations = new ShaderKeywordPlan.DeclarationSet(pass.SourceCode, stage, ShaderCompilerPlatform.D3D, false);
+            var known = new Dictionary<string, bool>(StringComparer.Ordinal);
+            if (inputs != null)
+                foreach (var key in local)
+                    if (MaterialLocal(key) && declarations.Names.Contains(key.name) &&
+                        inputs.TryGetValue(key.name, out bool enabled)) known[key.name] = enabled;
+            var combinations = ShaderKeywordPlan.Enumerate(local.Select(k => k.name).Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal).ToArray(), declarations.Groups, known, declarations.Skipped, limit);
+            if (combinations.Issue != null && !combinations.HitLimit && known.Count != 0)
+                throw new InvalidOperationException(combinations.Issue);
             var variants = combinations.Variants;
             // Project after applying the build scope even when the smaller
             // source product now fits. Mutually exclusive light types in an
@@ -56,8 +87,16 @@ namespace Noname.AvatarTools.Materials
                 // pass chosen by its position in the collection.
                 try
                 {
-                    var projected = (native ??= NativeShaderVariants.Read(generated, MaximumVariants))
-                        .Project(type, local.Select(keyword => keyword.name), limit);
+                    // Filter only on positive facts from this stage. Missing
+                    // flags and alternatives from repeated passes can add
+                    // work but cannot remove an eligible runtime alternative.
+                    var required = known.Where(p => p.Value).Select(p => p.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+                    var signature = string.Join(";", required);
+                    if (!inventories.TryGetValue(signature, out var native))
+                        inventories.Add(signature, native = NativeShaderVariants.Read(generated, MaximumVariants, required));
+                    var projected = native.Project(type, local.Select(k => k.name).Where(n => !known.ContainsKey(n)), limit);
+                    if (required.Length != 0)
+                        projected = projected.Select(row => row.Concat(required).OrderBy(n => n, StringComparer.Ordinal).ToArray()).ToArray();
                     if (combinations.Issue != null || projected.Length < variants.Length) variants = projected;
                 }
                 catch (InvalidOperationException) when (combinations.Issue == null)
@@ -120,6 +159,7 @@ namespace Noname.AvatarTools.Materials
             if (identity == null) return null;
             var parts = new List<string> { identity, ContentFactCache.TextDigest(source), proof != null ? "linked" : "direct",
                 string.Join(",", plan.Tiers), proof?.ValidationContext };
+            if (proof?.LocalInputs?.Count > 0) parts.Add("default material import v1");
             if (!string.IsNullOrEmpty(proof?.ResourceRestrictions))
                 parts.Add("row inputs " + proof.ResourceRestrictions);
             foreach (var unit in plan.Stages)
@@ -151,7 +191,7 @@ namespace Noname.AvatarTools.Materials
                 result = Import(original, source, null);
                 if (result == null || ShaderUtil.ShaderHasError(result))
                     throw new InvalidOperationException("generated row shader did not import");
-                var plan = Preflight(original, sources, null, result, source, target, scope);
+                var plan = Preflight(original, sources, null, result, source, target, scope, proof?.LocalInputs);
                 var after = ValidateLayout(plan, result);
                 var key = RowValidationKey(original, after, plan, sources, source, target, proof);
                 if (MaterialTextureBudget.PreferCachedDefaults(ContentFactCache.Shared, key, preferDefaults)) return null;
@@ -185,6 +225,7 @@ namespace Noname.AvatarTools.Materials
             // keep every Unity fallback and texture budget check intact.
             var confirmed = new Dictionary<(int, int, ShaderType), HashSet<(GraphicsTier, string)>>();
             var certificates = new Dictionary<(int, int, ShaderType), MaterialStageValidation>();
+            bool checkImport = proof?.LocalInputs?.Count > 0;
             int[] programLines = null;
             string layout = programKey == null ? null : MaterialStageValidation.SharedLayout(plan.GeneratedSource, out programLines);
             // Only project line offsets when the authored program order maps
@@ -200,6 +241,22 @@ namespace Noname.AvatarTools.Materials
                     // A requested replan must not publish a validation result.
                     if (textures.PreferObservedDefaults(programKey, preferDefaults)) return null;
                     preferDefaults = null;
+                }
+                if (sweep == 1 && checkImport)
+                {
+                    // Unity can compile the default material when a generated
+                    // shader is saved, before any local keywords are applied.
+                    // This program must compile even when no avatar draw uses
+                    // it. Query Unity directly, including on stage cache hits.
+                    // Do not add unreachable bindings to the live draw budget.
+                    foreach (var item in stages)
+                    {
+                        if (item.Keywords == null) continue;
+                        var fallback = after.GetSerializedSubshader(item.Subshader).GetPass(item.Pass);
+                        foreach (var tier in plan.Tiers)
+                            Compile(plan, fallback, item.Stage, Array.Empty<string>(), target, tier, false, null);
+                    }
+                    checkImport = false;
                 }
                 if (stage.Keywords == null) continue;
                 var pass = after.GetSerializedSubshader(stage.Subshader).GetPass(stage.Pass);

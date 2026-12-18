@@ -24,7 +24,7 @@ namespace Noname.AvatarTools.Analysis
             represented = variants.SelectMany(v => v).ToHashSet(StringComparer.Ordinal);
         }
 
-        internal static NativeShaderVariants Read(Shader shader, int maximum)
+        internal static NativeShaderVariants Read(Shader shader, int maximum, string[] required = null)
         {
             var method = typeof(ShaderUtil).GetMethod("GetShaderVariantEntriesFiltered",
                 BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null,
@@ -36,7 +36,7 @@ namespace Noname.AvatarTools.Analysis
             var exclusions = new ShaderVariantCollection();
             try
             {
-                object[] arguments = { shader, checked(maximum + 1), Array.Empty<string>(), exclusions, null, null, null };
+                object[] arguments = { shader, checked(maximum + 1), required ?? Array.Empty<string>(), exclusions, null, null, null };
                 method.Invoke(null, arguments);
                 var types = arguments[4] as int[]; var entries = arguments[5] as string[];
                 if (types == null || entries == null || types.Length != entries.Length || entries.Length == 0)

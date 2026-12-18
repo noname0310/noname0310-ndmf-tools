@@ -284,13 +284,14 @@ namespace Noname.AvatarTools.Materials
 
         private static ValidationPlan Preflight(Shader original, ShaderPropertyUsage sources, Statistics statistics,
             Shader rows = null, string rowSource = null, BuildTarget target = BuildTarget.NoTarget,
-            AvatarShaderVariants scope = default)
+            AvatarShaderVariants scope = default, IReadOnlyDictionary<string, bool> localInputs = null)
         {
             var before = ShaderUtil.GetShaderData(original);
             if (before.SerializedSubshaderCount > before.SubshaderCount)
                 throw new InvalidOperationException("original subshader layout is incomplete");
             var result = new ValidationPlan { PassCounts = new int[before.SerializedSubshaderCount], Keywords = KeywordContract(original) };
             NativeShaderVariants importedVariants = null;
+            var inventories = rows != null ? new Dictionary<string, NativeShaderVariants>(StringComparer.Ordinal) : null;
             var generated = rows == null ? default : ShaderUtil.GetShaderData(rows);
             if (rows != null)
             {
@@ -335,12 +336,12 @@ namespace Noname.AvatarTools.Materials
                     foreach (var stage in ShaderMeshInputs.Stages)
                     {
                         if (!first.HasShaderStage(stage)) { result.Stages.Add((s, p, first, stage, null)); continue; }
-                        // No per-material keyword assumptions: the replacement is
-                        // shared by every renderer and every runtime keyword state.
+                        // Only a generated draw has a closed set of owning rows.
+                        // Shared constant shaders must cover every keyword state.
                         string[][] alternatives;
                         if (rows != null)
                         {
-                            alternatives = DrawVariants(rows, current, s, p, stage, ref importedVariants, type, excluded);
+                            alternatives = DrawVariants(rows, current, s, p, stage, inventories, type, excluded, localInputs);
                         }
                         else
                         {

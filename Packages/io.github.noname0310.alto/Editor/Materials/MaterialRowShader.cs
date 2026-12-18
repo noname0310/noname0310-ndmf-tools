@@ -81,9 +81,30 @@ namespace Noname.AvatarTools.Materials
             internal string Semantic => "TEXCOORD" + Channel;
             internal string InputType => RestoreUv ? "float3" : "float2";
 
+            private const string ColorTable = Prefix + "VertexPalette";
+            private bool HasColorTable => jointPalette && savedId.Length > 8;
+
+            // The palette is indexed before interpolation. A single constant
+            // lookup avoids a long comparison chain in the vertex prologue
+            // and keeps the transport proof independent of palette size.
+            internal void DeclarePalette(StringBuilder header)
+            {
+                if (!HasColorTable) return;
+                header.Append("static const uint3 ").Append(ColorTable).Append("[").Append(savedId.Length).Append("] = {\n");
+                for (int i = 0; i < savedId.Length; i++)
+                {
+                    if (i != 0) header.Append(",\n");
+                    header.Append("uint3(0x").Append(unchecked((uint)savedU[i]).ToString("X8"))
+                        .Append("u,0x").Append(unchecked((uint)savedV[i]).ToString("X8"))
+                        .Append("u,0x").Append(unchecked((uint)savedId[i]).ToString("X8")).Append("u)");
+                }
+                header.Append("\n};\n");
+            }
+
             internal string OriginalIdComponent(string row)
             {
                 if (Packed) row = "((" + row + ") >> " + shift + "u)";
+                if (HasColorTable) return "asfloat(" + ColorTable + "[" + row + "].z)";
                 return Original(savedId, row);
             }
 
@@ -92,6 +113,7 @@ namespace Noname.AvatarTools.Materials
                 if (!ColorUv) return "";
                 if (jointPalette) selector = "((" + selector + ") >> " + shift + "u)";
                 else if (Packed) selector = "((" + selector + ") & " + ((1 << shift) - 1) + "u)";
+                if (HasColorTable) return variable + "." + Lanes.Uv + " = asfloat(" + ColorTable + "[" + selector + "].xy);\n";
                 return variable + "." + Lanes.Uv + " = float2(" + Original(savedU, selector) + ", " + Original(savedV, selector) + ");\n";
             }
 
@@ -174,13 +196,17 @@ namespace Noname.AvatarTools.Materials
             return (start, end, body);
         }
 
-        private static bool ColorSemantic(string s) => string.Equals(s, "COLOR", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(s, "COLOR0", StringComparison.OrdinalIgnoreCase);
+        // Use the same numeric semantic matching during discovery, rewriting
+        // and validation. HLSL permits case variants and zero-padded indices.
+        private static readonly ShaderInputQuery ColorInput = ShaderInputQuery.VertexStream("COLOR", 0);
+        private static readonly ShaderInputQuery[] UvInputs = Enumerable.Range(0, 8)
+            .Select(i => ShaderInputQuery.VertexStream("TEXCOORD", (uint)i)).ToArray();
+        private static bool ColorSemantic(string s) => s != null && ColorInput.MatchesToken(s);
+        private static bool UvSemantic(string s) => s != null && UvInputs[0].MatchesToken(s);
 
         private static string VertexInput(MaterialProgramSource.Program p, int start, int end, bool uv = false, bool fullColor = false)
         {
-            bool Matches(string semantic) => uv ? string.Equals(semantic, "TEXCOORD0", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(semantic, "TEXCOORD", StringComparison.OrdinalIgnoreCase) : ColorSemantic(semantic);
+            bool Matches(string semantic) => uv ? UvSemantic(semantic) : ColorSemantic(semantic);
             bool Compatible(string type) => fullColor ? type == "float4" : Four(type) || uv && (type == "float2" || type == "float3" || type == "half2" || type == "half3");
             string result = null;
             void Found(string path)
@@ -362,19 +388,24 @@ namespace Noname.AvatarTools.Materials
                 (needsId ? varying + " = " + Selector + ";\n" : "") + init +
                 (vsValues.Length > 0 ? values + " = 0;\n" + vsValues : ""));
             edits.Insert(t[ps.Body].Offset + 1, "\n" + (needsId ? Selector + " = " + varying + ";\n" : "") + psInit);
+            carrier.DeclarePalette(declarations);
             return rows.Header() + declarations + "\n" + edits.Apply(p.Body);
         }
 
-        internal static string Generate(MaterialProgramSource source, MaterialDrawContract plan, MaterialRowBindings rows, Carrier carrier)
+        internal static string Generate(MaterialProgramSource source, MaterialDrawContract plan, MaterialRowBindings rows, Carrier carrier,
+            SamplerDispatch dispatch = null)
         {
             if (source.Issue != null) throw new InvalidOperationException(source.Issue);
+            if (!source.Linked && plan.NeedsLinkedProof) throw new InvalidOperationException("draw requires expanded passes");
             if (source.Text.Contains(Prefix) || source.Layout.Properties < 0 || source.Layout.Programs.Any(b => b.Offset < source.Layout.Properties))
                 throw new InvalidOperationException("unsupported shader properties or identifier collision");
             var routed = new HashSet<string>(StringComparer.Ordinal);
-            string text = source.Text;
+            string text = plan.CullFields.Count != 0 ? source.Culling.Rewrite(source.Text, plan) : source.Text;
             foreach (var p in source.Programs.OrderByDescending(p => p.Offset))
             {
-                string program = source.Linked ? LinkedProgram(p, plan, rows, carrier) : Program(p, plan, rows, carrier, routed);
+                string face = plan.CullFields.Count != 0 ? source.Culling.ForPass(p, plan) : null;
+                string program = source.Linked ? LinkedProgram(p, plan, rows, carrier, face, dispatch?.For(p)) :
+                    Program(p, plan, rows, carrier, routed);
                 text = text.Remove(p.Offset, p.Length).Insert(p.Offset, p.Prefix + "\n" + program + "\n" + p.Suffix);
             }
             if (!source.Linked && routed.Count != plan.Fields.Count) throw new InvalidOperationException("a material value has no explicit shader declaration");

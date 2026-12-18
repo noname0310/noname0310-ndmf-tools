@@ -12,6 +12,13 @@ namespace Noname.AvatarTools.Materials
     /// </summary>
     public abstract class MaterialDrawEncoder
     {
+        /// <summary>
+        /// Permit a common secondary safety appearance. The selected shader,
+        /// primary image, color, cutout, live shader inputs and animation
+        /// writers still require their usual proofs. Opt-in for adapters.
+        /// </summary>
+        public virtual bool AllowSecondaryFallbackChanges => false;
+
         /// <summary>Reserve a static property for encoding. Called during candidate selection.</summary>
         public abstract bool CanEncode(Material material, string property);
 

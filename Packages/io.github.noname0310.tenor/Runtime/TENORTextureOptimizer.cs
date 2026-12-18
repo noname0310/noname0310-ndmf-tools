@@ -79,7 +79,10 @@ namespace Noname.AvatarTools.Tenor
         [Tooltip("Appearance when VRChat replaces the avatar shader for safety. Preserve Original keeps slots separate if their fallback images differ.")]
         public SafetyAppearance SafetyFallback = SafetyAppearance.Atlas;
 
-        [Tooltip("Resolution of the shared image for safety fallback shaders.")]
+        [Tooltip("Prioritize the main texture, tint and cutout when VRChat blocks custom shaders. Other fallback details such as smoothness and normal maps can be shared or omitted. Preserve Original always uses strict matching.")]
+        public bool AllowSecondaryFallbackChanges = true;
+
+        [Tooltip("Resolution of the shared fallback atlas. For separate draws, this caps the longer side of each fallback image.")]
         public SafetyAtlasSize AtlasSize = SafetyAtlasSize.Size256;
 
         [Tooltip("Do not encode or repack these textures. Shared textures are protected across renderers. Independently configured atlas tools use their own selection.")]

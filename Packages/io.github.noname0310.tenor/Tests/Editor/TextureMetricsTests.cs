@@ -282,15 +282,47 @@ namespace Noname.AvatarTools.Tenor.Tests
             if (type != TextureMeaning.Normal) Assert.That(e.Coverage, Is.EqualTo(1f / (512 * 512)).Within(1e-9f));
         }
 
+        [TestCase(true, 1024, 256, 512)]
+        [TestCase(true, 128, 512, 512)]
+        [TestCase(true, 128, 128, 128)]
+        [TestCase(false, 128, 512, 64)]
+        [TestCase(false, 512, 32, 256)]
+        public void GenericImageErrorCannotBypassTheSizeFloor(bool main, int width, int height, int expected)
+        {
+            var quality = TextureQualitySettings.Preset(TextureQuality.Balanced);
+            quality.MainMinimum = TextureExtent.Size512;
+            quality.OtherMinimum = TextureExtent.Size64;
+            var source = Make(width, height, (x, y) => Color.white, false);
+            var profile = new SurfaceProfile(SurfaceRole.Color, main);
+            var result = Own(TextureSelection.Select(metrics, source, quality, TextureMeaning.Color,
+                true, .5f, BuildTarget.StandaloneWindows64, out _, profile: profile));
+            var image = result != null ? result : source;
+            Assert.That(Mathf.Max(image.width, image.height), Is.EqualTo(expected));
+            Assert.That(Mathf.Min(image.width, image.height), Is.GreaterThanOrEqualTo(16));
+        }
+
+        [Test]
+        public void PrimaryReaderKeepsItsSizeBudgetEvenIfColorClassificationIsUnknown()
+        {
+            var readers = new SurfaceConsumers();
+            readers.Add(false, false, TextureChannels.All);
+            readers.Add(false, true, TextureChannels.All);
+            var texture = Own(new Texture2D(512, 256, TextureFormat.RGBA32, true, true));
+            var profile = readers.Profile(texture);
+            Assert.That(profile.Main, Is.True);
+            Assert.That(profile.SizeLimit(texture, TextureQuality.High), Is.Zero);
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void CompressionSearchRejectsAResizedCheckerAndRetainsAllMips(bool linear)
         {
-            var flat = Make(128,128,(x,y)=>new Color(.25f,.5f,.75f,1),linear);
+            // Start one octave above the preset's 128-pixel minimum.
+            var flat = Make(256,256,(x,y)=>new Color(.25f,.5f,.75f,1),linear);
             var smaller = Own(TextureSelection.Select(metrics,flat,TextureQuality.Balanced, TextureMeaning.Color,
                 true,.5f,BuildTarget.StandaloneWindows64,out var cost));
             Assert.That(smaller,Is.Not.Null);
-            Assert.That(smaller.width, Is.LessThan(flat.width));
+            Assert.That(smaller.width, Is.EqualTo(128));
             Assert.That(cost.Bytes,Is.LessThan(TextureSelection.Size(flat)));
             Assert.That(smaller.isDataSRGB, Is.EqualTo(flat.isDataSRGB));
             var sharp = Make(128,128,(x,y)=>(x+y)%2==0?Color.white:Color.black,linear);
@@ -369,8 +401,9 @@ namespace Noname.AvatarTools.Tenor.Tests
             Assert.That(ScalarBlocks.Encode(source,channel,meaning,red,firstLevel:source.mipmapCount), Is.Null);
         }
 
-        [Test]
-        public void ProvenMaskCanReduceAndReencodeInOneDecision()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ProvenMaskCanReduceAndReencodeInOneDecision(bool surfaceBudget)
         {
             var source = Make(256,256,(x,y) => new Color(1,(x%13)/13f,(y%11)/11f,1),false);
             const TextureChannels channel = TextureChannels.Red;
@@ -381,10 +414,14 @@ namespace Noname.AvatarTools.Tenor.Tests
             EditorUtility.CompressTexture(source,TextureFormat.BC7,TextureCompressionQuality.Best);
             source.Apply(false,false);
             var mask = new SurfaceProfile(SurfaceRole.Mask,false);
-            var result = Own(TextureSelection.Select(metrics,source,TextureQuality.Balanced,meaning,true,.5f,
+            var quality = TextureQualitySettings.Preset(TextureQuality.Balanced);
+            if (!surfaceBudget) quality.SmoothMipReduction = 0;
+            Assert.That(mask.Limit(source, quality, metrics.Features(source, meaning, channel)),
+                Is.EqualTo(surfaceBudget ? 1 : 0));
+            var result = Own(TextureSelection.Select(metrics,source,quality,meaning,true,.5f,
                 target,out var cost,channel,mask));
             Assert.That(result, Is.Not.Null);
-            Assert.That(result.width, Is.LessThan(source.width));
+            Assert.That(result.width, Is.EqualTo(128));
             Assert.That(result.format, Is.EqualTo(TextureFormat.DXT1));
             Assert.That(cost.Risk, Is.LessThanOrEqualTo(1));
             int offset = source.mipmapCount - result.mipmapCount;
@@ -394,12 +431,16 @@ namespace Noname.AvatarTools.Tenor.Tests
                 // The input was BC7 encoded. Variation in unrelated lanes
                 // can shift its red endpoint, even for an all-white source.
                 var error = metrics.Error(source,result,meaning,i,Math.Max(0,i-offset),.5f,channel);
-                measuredRisk = Mathf.Max(measuredRisk,error.Risk(TextureQuality.Balanced, meaning));
+                // Only the omitted level may use a surface error bound.
+                // Every BC1 block retained in the result uses the image bound.
+                float risk = error.Risk(quality, meaning);
+                if (surfaceBudget && i == 0) risk = Mathf.Min(risk, mask.Risk(quality,meaning,error,.5f));
+                measuredRisk = Mathf.Max(measuredRisk, risk);
                 Assert.That(error.LostBoundary, Is.Zero);
             }
             Assert.That(measuredRisk, Is.LessThanOrEqualTo(1));
             Assert.That(cost.Risk, Is.EqualTo(measuredRisk).Within(.0001f));
-            var uncertain = Own(TextureSelection.Select(metrics,source,TextureQuality.Balanced,meaning,true,.5f,
+            var uncertain = Own(TextureSelection.Select(metrics,source,quality,meaning,true,.5f,
                 target,out _,channel,mask,nativeOnly:true));
             Assert.That(uncertain == null || uncertain.graphicsFormat == source.graphicsFormat, Is.True);
         }

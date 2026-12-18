@@ -44,6 +44,26 @@ namespace Noname.AvatarTools.Meshes
                 if (reorder && repeated.boolValue)
                     EditorGUILayout.HelpBox("Repeating passes can now run across all merged slots. Check outlines, overlapping surfaces and shadows.", MessageType.Warning);
             }
+            var blended = serializedObject.FindProperty("AllowBlendedMaterialOrderChanges");
+            EditorGUILayout.PropertyField(blended);
+            if (blended.boolValue)
+                EditorGUILayout.HelpBox("Overlapping fabrics, glass or effects may blend in a different order. Check the avatar when materials become translucent.", MessageType.Warning);
+            var tags = serializedObject.FindProperty("IgnoredMaterialTags");
+            EditorGUILayout.PropertyField(tags, true);
+            if (tags.arraySize != 0)
+            {
+                EditorGUILayout.HelpBox("Only ignore private tags you know are metadata. Replacement shaders and later tools see the first material's value for every merged slot.", MessageType.Warning);
+                for (int i = 0; i < tags.arraySize; i++)
+                {
+                    if (MeshPolicyGrant.PrivateTag(tags.GetArrayElementAtIndex(i).stringValue)) continue;
+                    EditorGUILayout.HelpBox("Use exact names beginning with an underscore, followed by letters, digits or underscores. Invalid entries have no effect.", MessageType.Info);
+                    break;
+                }
+            }
+            var culling = serializedObject.FindProperty("AllowShaderBasedCulling");
+            EditorGUILayout.PropertyField(culling, new GUIContent("Allow Shader-Based Culling", culling.tooltip));
+            if (culling.boolValue)
+                EditorGUILayout.HelpBox("Hidden faces can cost extra GPU time. Check back faces and safety fallbacks after merging.", MessageType.Warning);
             var externalQueues = serializedObject.FindProperty("AllowExternalRenderQueueChanges");
             EditorGUILayout.PropertyField(externalQueues);
             if (externalQueues.boolValue)

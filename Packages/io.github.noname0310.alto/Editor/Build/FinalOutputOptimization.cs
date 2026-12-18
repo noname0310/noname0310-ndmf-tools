@@ -114,7 +114,7 @@ namespace Noname.AvatarTools.Build
                 if (objects.PruneUnusedSensorParameters && !expressionOwnsSensorProofs)
                 {
                     var sensors = SensorParameterPruning.ApplyChanges(avatar, controllers, objects, policy.Preserved, external,
-                        report.Messages, frozenInputs: frozen);
+                        report.Messages, frozenInputs: frozen, finalizeContacts: objects.RuntimeDependenciesOnly);
                     changes += sensors.Count;
                     facts.Invalidate(sensors.Domains);
                 }

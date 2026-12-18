@@ -104,6 +104,9 @@ namespace Noname.AvatarTools.Materials
                 }
             }
             NeedsColor = groups.Any(g => !g.OriginalMaterial && (g.Stream == 0 || g.Encoding?.ReplaceVertexRgb == true));
+            PromotesColor = source.HasVertexAttribute(VertexAttribute.Color) &&
+                source.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.UNorm8 &&
+                groups.Any(g => g.Carrier.ColorUv);
             ChangesIndexWidth = source.indexFormat == IndexFormat.UInt16 && vertices.Count > 65535;
         }
 
@@ -157,14 +160,16 @@ namespace Noname.AvatarTools.Materials
         // constant float components per row and restore their original
         // values before any artist vertex code. Do not quantize UV0.
         internal static MaterialRowShader.Carrier TryColorUv(Mesh mesh, Color[] colors, List<int> slots,
-            Material[] materials, List<Material> rows, bool allowPalette = false)
+            Material[] materials, List<Material> rows, bool allowPalette = false, bool allowExpanded = false)
         {
             if (rows.Count == 0 || rows.Count > 8 || !CanWrite(mesh) || colors == null || colors.Length != mesh.vertexCount ||
                 !mesh.HasVertexAttribute(VertexAttribute.Color) ||
-                mesh.GetVertexAttributeFormat(VertexAttribute.Color) != VertexAttributeFormat.Float32 ||
                 !mesh.HasVertexAttribute(VertexAttribute.TexCoord0) ||
                 mesh.GetVertexAttributeDimension(VertexAttribute.TexCoord0) < 2 ||
                 mesh.GetVertexAttributeFormat(VertexAttribute.TexCoord0) != VertexAttributeFormat.Float32) return default;
+            if (mesh.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.UNorm8 &&
+                (!allowExpanded || !allowPalette || materials.Length != mesh.subMeshCount ||
+                 !CanExpandOtherSlots(mesh, colors, slots))) return default;
             var carrier = CarrierFor(mesh, colors, slots, materials, rows);
             if (!carrier.Restore) return Palette();
             var indices = new List<int>();
@@ -194,18 +199,27 @@ namespace Noname.AvatarTools.Materials
             MaterialRowShader.Carrier Palette()
             {
                 if (!allowPalette) return default;
-                var layout = TryLanes(MaterialRowShader.ColorLanes.Default);
-                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(0, 1, 2));
-                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(0, 2, 3));
-                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(1, 2, 3));
+                var layout = Search(16);
+                return layout.ColorUv || !allowExpanded ? layout : Search(64);
+            }
+
+            MaterialRowShader.Carrier Search(int maximum)
+            {
+                var layout = TryLanes(MaterialRowShader.ColorLanes.Default, maximum);
+                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(0, 1, 2), maximum);
+                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(0, 2, 3), maximum);
+                if (!layout.ColorUv) layout = TryLanes(new MaterialRowShader.ColorLanes(1, 2, 3), maximum);
                 return layout;
             }
 
-            MaterialRowShader.Carrier TryLanes(MaterialRowShader.ColorLanes lanes)
+            MaterialRowShader.Carrier TryLanes(MaterialRowShader.ColorLanes lanes, int maximum)
             {
                 int bits = 1;
                 while ((1 << bits) < rows.Count) bits++;
-                int limit = Math.Min(16, 256 >> bits);
+                // The high bits are available for exact restoration up to
+                // the capacity left by the row. Reserve the larger palette
+                // for slot minimization after all small layouts failed.
+                int limit = Math.Min(maximum, 256 >> bits);
                 var palette = new List<(int U, int V, int Id)>(limit);
                 var buffer = new List<int>();
                 int used = 0;
@@ -236,17 +250,44 @@ namespace Noname.AvatarTools.Materials
             }
         }
 
+        // UVs require a Float32 stream. The selector restores colors on its
+        // own draws. On other draws only the UNorm endpoints are exactly
+        // representable as floats, independent of hardware normalization.
+        // Test indices even when a vertex is also in the candidate group.
+        private static bool CanExpandOtherSlots(Mesh mesh, Color[] colors, List<int> slots)
+        {
+            if (slots.Count == mesh.subMeshCount) return true;
+            var triangles = new List<int>();
+            for (int i = 0; i < mesh.subMeshCount; i++)
+            {
+                if (slots.Contains(i)) continue;
+                mesh.GetIndices(triangles, i);
+                foreach (int vertex in triangles)
+                {
+                    var c = colors[vertex];
+                    if (!Endpoint(c.r) || !Endpoint(c.g) || !Endpoint(c.b) || !Endpoint(c.a)) return false;
+                }
+            }
+            return true;
+
+            static bool Endpoint(float value) => value == 0f || value == 1f;
+        }
+
+        private bool PromotesColor { get; }
+
         private void WriteRows(Mesh output)
         {
             if (!NeedsColor) return;
             bool hasColors = source.HasVertexAttribute(VertexAttribute.Color);
-            if (hasColors && source.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.Float32)
+            bool colorUv = layouts.Any(g => g?.Carrier.ColorUv == true);
+            if (hasColors ? source.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.Float32 || PromotesColor : colorUv)
             {
-                var src = source.colors; var dst = new Color[vertices.Count];
-                var sourceUv = layouts.Any(g => g?.Carrier.ColorUv == true) ? source.uv : null;
+                var src = hasColors ? source.colors : null;
+                var dst = new Color[vertices.Count];
+                var sourceUv = colorUv ? source.uv : null;
                 for (int i = 0; i < dst.Length; i++)
                 {
-                    dst[i] = src[vertices[i]];
+                    dst[i] = hasColors ? src[vertices[i]] : Color.white;
                     int key = selectors[i];
                     dst[i] = EncodeColor(dst[i], key);
                     if (key >= 0 && layouts[key >> 8]?.Carrier.ColorUv == true)
@@ -297,15 +338,47 @@ namespace Noname.AvatarTools.Materials
             bool remap = layouts.Any(g => g?.Encoding?.RemapPrimaryUv == true);
             var uv = new List<Vector4>();
             if (remap) output.GetUVs(0, uv);
-            foreach (int channel in layouts.Where(g => g != null && g.Stream > 0).Select(g => g.Stream).Distinct())
+            // A missing UV aliases the nearest preceding authored channel.
+            // Changing UV0 or filling a hole can therefore also change UV1..7.
+            // Restore the old value at the first absent successor, once for
+            // the entire run. An explicit source channel ends that run.
+            int changedChannels = remap ? 1 : 0;
+            int wideChannels = 0;
+            foreach (var layout in layouts)
             {
+                if (layout == null || layout.Stream == 0) continue;
+                changedChannels |= 1 << layout.Stream;
+                if (layout.Encoding?.RemapPrimaryUv == true) wideChannels |= 1 << layout.Stream;
+            }
+            var values = new List<Vector4>();
+            int previous = source.HasVertexAttribute(VertexAttribute.TexCoord0) ? 0 : -1;
+            for (int channel = 1; channel < 8; channel++)
+            {
+                int bit = 1 << channel;
+                bool payload = (changedChannels & bit) != 0;
                 if (source.HasVertexAttribute(VertexAttribute.TexCoord0 + channel))
-                    throw new InvalidOperationException("material row stream is occupied");
-                bool wide = layouts.Any(g => g?.Stream == channel && g.Encoding?.RemapPrimaryUv == true);
-                var data = new Vector3[vertices.Count];
-                for (int i = 0; i < selectors.Count; i++)
                 {
-                    if (selectors[i] < 0) continue;
+                    if (payload) throw new InvalidOperationException("material row stream is occupied");
+                    previous = channel;
+                    continue;
+                }
+                if (!payload && (changedChannels & (bit >> 1)) == 0) continue;
+                // Read from the already split but not yet remapped input.
+                // Inserting a payload must not change another group's values,
+                // including those of vertices split off an untouched slot.
+                int width = 0;
+                if (previous >= 0)
+                {
+                    width = source.GetVertexAttributeDimension(VertexAttribute.TexCoord0 + previous);
+                    if (width < 2 || width > 4) throw new InvalidOperationException("unsupported aliased UV width");
+                    output.GetUVs(previous, values);
+                }
+                int dimension = Math.Max(width == 0 ? 4 : width, (wideChannels & bit) == 0 ? 2 : 3);
+                var data = new Vector4[vertices.Count];
+                for (int i = 0; i < data.Length; i++)
+                {
+                    if (width != 0) data[i] = MeshVertexCopy.ShaderUv(values[i], width);
+                    if (!payload || selectors[i] < 0) continue;
                     var group = layouts[selectors[i] >> 8];
                     if (group == null || group.Stream != channel) continue;
                     int row = selectors[i] & 255;
@@ -314,8 +387,9 @@ namespace Noname.AvatarTools.Materials
                     data[i].y = uv[i].x;
                     data[i].z = uv[i].y;
                 }
-                if (wide) output.SetUVs(channel, data);
-                else output.SetUVs(channel, Array.ConvertAll(data, v => (Vector2)v));
+                if (dimension == 2) output.SetUVs(channel, Array.ConvertAll(data, v => (Vector2)v));
+                else if (dimension == 3) output.SetUVs(channel, Array.ConvertAll(data, v => (Vector3)v));
+                else output.SetUVs(channel, data);
             }
             if (!remap) return;
             for (int i = 0; i < selectors.Count; i++)
@@ -353,7 +427,8 @@ namespace Noname.AvatarTools.Materials
                 WriteRows(output);
                 if (layouts.Count > 1) WriteStreams(output);
                 foreach (var attribute in source.GetVertexAttributes())
-                    if (output.GetVertexAttributeFormat(attribute.attribute) != attribute.format ||
+                    if (output.GetVertexAttributeFormat(attribute.attribute) !=
+                        (attribute.attribute == VertexAttribute.Color && PromotesColor ? VertexAttributeFormat.Float32 : attribute.format) ||
                         output.GetVertexAttributeDimension(attribute.attribute) != attribute.dimension)
                         throw new InvalidOperationException($"vertex layout conversion for {attribute.attribute} from {attribute.format}/{attribute.dimension} to {output.GetVertexAttributeFormat(attribute.attribute)}/{output.GetVertexAttributeDimension(attribute.attribute)}");
                 output.subMeshCount = Groups.Count;

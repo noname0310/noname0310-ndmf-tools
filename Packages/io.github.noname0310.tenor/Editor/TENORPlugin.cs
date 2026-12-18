@@ -45,6 +45,7 @@ namespace Noname.AvatarTools.Tenor
         private readonly HashSet<Texture2D> noLossyPacking = new();
         private readonly TextureQualitySettings quality;
         private readonly SafetyAppearance appearance;
+        private readonly bool simplifyFallback;
         private readonly SafetyAtlasSize size;
         public override int MaximumAtlasPages { get; }
         private readonly HashSet<Texture2D> kept;
@@ -68,6 +69,7 @@ namespace Noname.AvatarTools.Tenor
             DefaultAtlasMaterialConversion = component.MaterialConversion;
             ReplaceCoveredAtlases = component.ReplaceCoveredAtlases;
             appearance = component.SafetyFallback;
+            simplifyFallback = component.AllowSecondaryFallbackChanges;
             size = component.AtlasSize;
             kept = new HashSet<Texture2D>((component.PreserveTextures ?? new List<Texture2D>()).Where(t => t != null));
             references = new HashSet<ObjectReference>(kept.Select(t => ObjectRegistry.GetReference(t)));
@@ -207,6 +209,31 @@ namespace Noname.AvatarTools.Tenor
 
         public override bool UsesTextureViews => useViews;
 
+        // Independent draws retain their own UVs and texture transforms.
+        // No reliance on a replacement shader copying a private atlas transform.
+        // https://creators.vrchat.com/avatars/shader-fallback-system/
+        public override int TextureViewFallbackMip(MaterialTextureUse input) =>
+            IndependentFallbackLevel(input.Material, input.Property, input.Texture);
+
+        internal int IndependentFallbackLevel(Material material, string property, Texture texture)
+        {
+            if (!useViews || !optimize || appearance != SafetyAppearance.Atlas || property != "_MainTex" ||
+                texture is not Texture2D image || !TextureSelection.Supported(image) ||
+                !Enum.IsDefined(typeof(SafetyAtlasSize), size) || Protected(image) ||
+                PreservedSlot(material, property)) return 0;
+
+            int limit = (int)size;
+            int side = Math.Max(image.width, image.height);
+            int level = 0;
+            while (side > limit && level + 1 < image.mipmapCount)
+            {
+                side >>= 1;
+                level++;
+            }
+            // Avoid unexpectedly using a truncated chain above the chosen cap.
+            return side <= limit ? level : 0;
+        }
+
         public override void PackTextures(AvatarMaterialAnalysis analysis, MaterialTexturePacking packing)
         {
             if (useViews)
@@ -216,7 +243,7 @@ namespace Noname.AvatarTools.Tenor
         public override MaterialDrawEncoder GetDrawEncoder(AvatarMaterialAnalysis analysis, Renderer renderer)
         {
             if (!pack) return null;
-            return new DrawEncoder(analysis, renderer, appearance, Protected, quality, optimize, noLossyPacking);
+            return new DrawEncoder(analysis, renderer, appearance, Protected, quality, optimize, noLossyPacking, simplifyFallback);
         }
 
         public override void PrepareDraws(IReadOnlyList<MaterialDrawEncoding> encodings)

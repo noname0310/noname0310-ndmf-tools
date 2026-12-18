@@ -149,13 +149,15 @@ namespace Noname.AvatarTools.Materials
             }
         }
 
-        internal static string Resolve(Shader shader, string text, string path, bool inspectCapture = false)
+        internal static string Resolve(Shader shader, string text, string path, bool inspectCapture = false,
+            MaterialShaderSources catalog = null)
         {
             var main = new FileData(shader, text, path, inspectCapture);
             if (inspectCapture && (!main.Passes.Any(p => p.Capture) || main.Passes.Any(p => p.Import != null)))
                 throw new InvalidOperationException("cannot isolate framebuffer capture");
             var imports = main.Passes.Where(p => p.Import != null).OrderByDescending(p => p.Begin).ToArray();
             if (imports.Length == 0) return main.Source;
+            catalog ??= new MaterialShaderSources();
             var sources = new Dictionary<Shader, FileData>();
             var dependencies = ShaderBuildSource.Dependencies(shader);
             text = main.Source;
@@ -171,7 +173,7 @@ namespace Noname.AvatarTools.Materials
                     throw new InvalidOperationException("unresolved pass owner");
                 if (!sources.TryGetValue(target, out var data))
                 {
-                    if (!ShaderBuildSource.TryRead(target, out string asset, out string file))
+                    if (!catalog.TryRead(target, out string asset, out string file))
                         throw new InvalidOperationException("pass source unavailable");
                     sources[target] = data = new FileData(target, asset, file);
                 }

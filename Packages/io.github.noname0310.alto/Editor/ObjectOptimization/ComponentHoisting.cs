@@ -210,7 +210,11 @@ namespace Noname.AvatarTools.ObjectOptimization
                 foreach (var old in group.Reverse())
                 {
                     ObjectRegistry.RegisterReplacedObject(old, replacements[old]);
-                    if (old is Renderer r) context.GetState<MeshOptimizationState>().RecordPermissions((Renderer)replacements[old], context.GetState<MeshOptimizationState>().PermissionsFor(r));
+                    if (old is Renderer r)
+                    {
+                        var meshes = context.GetState<MeshOptimizationState>();
+                        meshes.RecordGrant((Renderer)replacements[old], meshes.GrantFor(r));
+                    }
                     Object.DestroyImmediate(old);
                 }
                 context.GetState<OptimizationBuildReport>().Messages.Add("Hoisted " + componentName + " from '" + frame.name + "' to '" + parent.name + "'; runtime targets and bindings retained.");

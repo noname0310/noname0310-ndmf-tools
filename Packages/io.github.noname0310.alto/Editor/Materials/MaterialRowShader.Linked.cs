@@ -22,6 +22,7 @@ namespace Noname.AvatarTools.Materials
         private const string EntryStart = Prefix + "EntryStart";
         private static string ReadName(int field) => Prefix + "Read" + field;
         private static string SampleName(int field) => Prefix + "Sample" + field;
+        private static string MetadataName(int field, string suffix) => Prefix + suffix.Substring(1) + field;
 
         private static List<(int Open, int Close, int Body)> Definitions(Program p, string stage)
         {
@@ -50,9 +51,6 @@ namespace Noname.AvatarTools.Materials
         }
 
         private const string HasUv = Prefix + "HasUv";
-        private static bool UvSemantic(string token) =>
-            string.Equals(token, "TEXCOORD0", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(token, "TEXCOORD", StringComparison.OrdinalIgnoreCase);
 
         private static bool UvType(string token) => Four(token) ||
             token == "float2" || token == "float3" || token == "half2" || token == "half3";
@@ -82,7 +80,7 @@ namespace Noname.AvatarTools.Materials
             return member;
         }
 
-        private static void LinkEntries(Program p, Edits edits, Carrier carrier)
+        private static void LinkEntries(Program p, Edits edits, Carrier carrier, string faceMode, SamplerDispatch dispatch)
         {
             var entries = Definitions(p, "vertex");
             var inputs = entries.Select(e => LinkedInput(p, e.Open, e.Close)).ToArray();
@@ -118,8 +116,11 @@ namespace Noname.AvatarTools.Materials
                     body = "#ifdef " + HasColor + "\n" + Read(field) + carrier.RestoreUvComponents(field, Selector) +
                         field + carrier.Lanes.Member + " = " + carrier.OriginalIdComponent(Selector) + ";\n#else\n" + body + "#endif\n";
                 }
-                edits.Insert(p.Tokens[entry.Body].Offset + 1, EntryCode(body + carrier.Unpack + RowIndex + " = " + Selector + ";\n"));
+                edits.Insert(p.Tokens[entry.Body].Offset + 1, EntryCode(body + carrier.Unpack + RowIndex + " = " + Selector + ";\n") +
+                    dispatch?.Start());
+                if (dispatch != null) SamplerDispatch.Close(p, entry.Open, entry.Body, edits.Insert);
             }
+            var faceMacros = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in Definitions(p, "fragment"))
             {
                 // D3D requires interpolants before system-generated inputs such
@@ -130,8 +131,17 @@ namespace Noname.AvatarTools.Materials
                     p.Tokens[first + 1].Kind != PpTokenKind.Identifier || p.At(first + 2) == ":")
                     throw new InvalidOperationException("unsupported fragment signature");
                 var argument = p.Tokens[first + 1];
-                edits.Insert(argument.Offset + argument.Length, ", nointerpolation uint " + RowIndex + " : " + SlotSemantic + " ");
-                edits.Insert(p.Tokens[entry.Body].Offset + 1, EntryCode(Selector + " = " + RowIndex + ";\n"));
+                string parameter = "", gate = "";
+                if (faceMode != null)
+                {
+                    var face = FrontFacing(p, first + 2, entry.Close, edits, faceMacros, out parameter);
+                    gate = "bool " + Front + " = " + face + ";\nif ((uint)(" + faceMode + ") == (" +
+                        Front + " ? 1u : 2u)) discard;\n";
+                }
+                edits.Insert(argument.Offset + argument.Length, ", nointerpolation uint " + RowIndex + " : " + SlotSemantic + parameter + " ");
+                edits.Insert(p.Tokens[entry.Body].Offset + 1, EntryCode(Selector + " = " + RowIndex + ";\n" + gate) +
+                    dispatch?.Start());
+                if (dispatch != null) SamplerDispatch.Close(p, entry.Open, entry.Body, edits.Insert);
             }
         }
 
@@ -207,7 +217,7 @@ namespace Noname.AvatarTools.Materials
                     // before the independent transform is selected.
                     header.Append("static const Texture2D ").Append(image).Append(" = ").Append(physical).Append(";\n");
                 }
-                else header.Append("Texture2D ").Append(image).Append(";\n");
+                else header.Append(resource.HlslType).Append(' ').Append(image).Append(";\n");
                 AliasInputs(image);
                 if (p.Identifiers.Contains(sampler) || p.Directives.Contains(sampler) || p.Body.Contains("##"))
                 {
@@ -358,15 +368,68 @@ namespace Noname.AvatarTools.Materials
             return Finish(source, text, properties.ToString(), "Textures");
         }
 
-        private static string LinkedProgram(Program p, MaterialDrawContract plan, MaterialRowBindings rows, Carrier carrier)
+        // Unity supplies dimensions and HDR decoding information for the
+        // physical binding. Do not bake them from the editor import settings.
+        // https://docs.unity3d.com/2022.3/Documentation/Manual/SL-PropertiesInPrograms.html
+        private static void RouteMetadata(Program p, Resource resource, int index, string suffix, Edits edits,
+            StringBuilder header, HashSet<string> shared)
+        {
+            if (resource.HasDecoder || !resource.SeparateFirst)
+                throw new InvalidOperationException("missing independent texture metadata");
+            for (int i = 0; i < resource.Images.Length; i++)
+            {
+                string property = resource.Physical(i) + suffix;
+                if (shared == null || shared.Add(property)) header.Append("float4 ").Append(property).Append(";\n");
+            }
+            string read = MetadataName(index, suffix);
+            header.Append("float4 ").Append(read).Append("() { return ");
+            for (int i = 0; i < resource.Images.Length; i++)
+            {
+                if (i + 1 < resource.Images.Length)
+                    header.Append(resource.ImageIndex).Append(" == ").Append(i).Append("u ? ");
+                header.Append(resource.Physical(i)).Append(suffix);
+                if (i + 1 < resource.Images.Length) header.Append(" : ");
+            }
+            header.Append("; }\n");
+            ReplaceNumericReads(p, resource.Name + suffix, "float4", read, edits);
+        }
+
+        private static void ReplaceNumericReads(Program p, string name, string type, string read, Edits edits)
+        {
+            foreach (var tokens in p.Expressions(name))
+            {
+                string At(int i) => (uint)i < tokens.Length ? tokens[i].Text : "";
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    if (At(i) != name) continue;
+                    if (At(i + 1) == ";" && (At(i - 1) == type || p.Definitions.Contains(At(i - 1)))) continue;
+                    // Inactive branches may declare their own local default.
+                    // The expanded proof still rejects active shadows or writes.
+                    if (At(i + 1) == "=" && ShaderInputProgram.IsNumericType(At(i - 1))) continue;
+                    if (At(i - 1) == "." || At(i + 1) == "=")
+                        throw new InvalidOperationException("scoped or writable field " + name);
+                    edits.Replace(tokens[i], tokens[i], read + "()");
+                }
+            }
+        }
+
+        private static string LinkedProgram(Program p, MaterialDrawContract plan, MaterialRowBindings rows, Carrier carrier,
+            string face, SamplerDispatch dispatch)
         {
             var edits = new Edits();
-            LinkEntries(p, edits, carrier);
+            LinkEntries(p, edits, carrier, face == null ? null : rows.Value(plan.Fields.Single(f => f.Name == face)), dispatch);
             var sharedBindings = rows.SharesBindings ? new HashSet<string>(StringComparer.Ordinal) : null;
             var header = new StringBuilder("\nstatic uint " + HeaderStart + ";\n").Append(rows.Header());
+            carrier.DeclarePalette(header);
             for (int f = 0; f < plan.Fields.Count; f++)
             {
                 var field = plan.Fields[f];
+                if (field.Texture)
+                {
+                    var resource = rows.Textures[field.Name];
+                    if (resource.RouteTexelSize) RouteMetadata(p, resource, f, "_TexelSize", edits, header, sharedBindings);
+                    if (resource.RouteHdr) RouteMetadata(p, resource, f, "_HDR", edits, header, sharedBindings);
+                }
                 if (!p.Identifiers.Contains(field.Name) && !p.Directives.Contains(field.Name)) continue;
                 if (field.Texture)
                 {
@@ -375,28 +438,14 @@ namespace Noname.AvatarTools.Materials
                 }
                 string type = rows.InputType(field);
                 header.Append(type).Append(' ').Append(ReadName(f)).Append("() { return ").Append(rows.Value(field)).Append("; }\n");
-                foreach (var tokens in p.Expressions(field.Name))
-                {
-                    string At(int i) => (uint)i < tokens.Length ? tokens[i].Text : "";
-                    for (int i = 0; i < tokens.Length; i++)
-                    {
-                        if (At(i) != field.Name) continue;
-                        if (At(i + 1) == ";" && (At(i - 1) == type || p.Definitions.Contains(At(i - 1)))) continue;
-                        // An inactive branch may declare its own local default.
-                        // Leave it intact. An active shadow or write still
-                        // fails the per-variant declaration and read proof.
-                        if (At(i + 1) == "=" && ShaderInputProgram.IsNumericType(At(i - 1))) continue;
-                        if (At(i - 1) == "." || At(i + 1) == "=")
-                            throw new InvalidOperationException("scoped or writable field " + field.Name);
-                        edits.Replace(tokens[i], tokens[i], ReadName(f) + "()");
-                    }
-                }
+                ReplaceNumericReads(p, field.Name, type, ReadName(f), edits);
             }
+            dispatch?.Declare(header);
             header.Append("static uint ").Append(HeaderEnd).Append(";\n");
-            return header + RouteSamplers(edits.Apply(p.Body), rows.Textures.Values);
+            return header + RouteSamplers(edits.Apply(p.Body), rows.Textures.Values, dispatch);
         }
 
-        private static string RouteSamplers(string body, IEnumerable<Resource> resources)
+        private static string RouteSamplers(string body, IEnumerable<Resource> resources, SamplerDispatch dispatch = null)
         {
             // Re-route external sampler uses only when all source rows have
             // the same hardware state. Do this after expansion so references
@@ -448,9 +497,11 @@ namespace Noname.AvatarTools.Materials
                     fixups.Insert(t.Offset, mirror.ToString());
                     continue;
                 }
-                if (sources.TryGetValue(t.Text, out var alias) && alias.SameSampler &&
-                    !IsDeclaration(tokensWithMacros, i))
-                    fixups.Replace(t, t, alias.SharedSampler);
+                if (sources.TryGetValue(t.Text, out var alias) && !IsDeclaration(tokensWithMacros, i))
+                {
+                    if (alias.SameSampler) fixups.Replace(t, t, alias.SharedSampler);
+                    else if (dispatch?.Contains(t.Text) == true) fixups.Replace(t, t, SamplerDispatch.Alias(t.Text));
+                }
             }
             return fixups.Apply(body);
         }

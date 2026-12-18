@@ -32,11 +32,20 @@ namespace Noname.AvatarTools.Analysis
 
         internal NativeFaceTracking(GameObject avatar) : this(avatar.GetComponent<Descriptor>()) { }
 
+        // FaceTrackingMappingValidator.GetValidMeshes limits slots BEFORE filtering.
+        // Compacting the entire list first would activate ignored renderers.
+        // https://creators.vrchat.com/avatars/face-tracking/#face-tracking-meshes
+        private const int MaxMeshSlots = 16;
+
+        internal static IEnumerable<SkinnedMeshRenderer> MeshSlots(Descriptor descriptor)
+            => descriptor.enableFaceTracking
+                ? descriptor.faceTrackingMeshes.Take(MaxMeshSlots) : descriptor.faceTrackingMeshes;
+
         internal NativeFaceTracking(Descriptor descriptor)
         {
             Descriptor = descriptor;
-            Meshes = descriptor != null && descriptor.enableFaceTracking
-                ? (descriptor.faceTrackingMeshes ?? new()).Where(m => m != null).Distinct().ToArray() : Array.Empty<SkinnedMeshRenderer>();
+            Meshes = descriptor != null && descriptor.enableFaceTracking && descriptor.faceTrackingMeshes != null
+                ? MeshSlots(descriptor).Where(m => m != null).Distinct().ToArray() : Array.Empty<SkinnedMeshRenderer>();
             if (descriptor == null || !descriptor.enableFaceTracking) return;
             foreach (var set in descriptor.faceTrackingBlendshapesSetList ?? new())
             {
@@ -194,8 +203,12 @@ namespace Noname.AvatarTools.Analysis
         internal int CleanupRemovedOutputs()
         {
             int changes = ClearMissingShapes();
-            if (Descriptor?.faceTrackingMeshes != null)
-                changes += Descriptor.faceTrackingMeshes.RemoveAll(m => m == null);
+            if (Descriptor?.faceTrackingMeshes != null && Descriptor.faceTrackingMeshes.Any(m => m == null))
+            {
+                int before = Descriptor.faceTrackingMeshes.Count;
+                Descriptor.faceTrackingMeshes = MeshSlots(Descriptor).Where(m => m != null).ToList();
+                changes += before - Descriptor.faceTrackingMeshes.Count;
+            }
             return changes;
         }
     }

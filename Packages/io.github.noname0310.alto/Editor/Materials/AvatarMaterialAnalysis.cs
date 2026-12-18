@@ -133,7 +133,7 @@ namespace Noname.AvatarTools.Materials
             if (VrcFallbackPropertyContract.Tag(material) == "Hidden") return false;
             int index = material.shader.FindPropertyIndex(name);
             return Inputs.Fallbacks.MayUse(material, name) || index >= 0 &&
-                (material.shader.GetPropertyFlags(index) & (ShaderPropertyFlags.MainTexture | ShaderPropertyFlags.MainColor)) != 0;
+                VrcFallbackPropertyContract.PrimaryAttribute(material.shader, index);
         }
 
         public bool MayControlRenderState(Material material, string name)

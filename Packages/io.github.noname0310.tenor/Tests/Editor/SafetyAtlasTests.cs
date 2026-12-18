@@ -8,6 +8,83 @@ namespace Noname.AvatarTools.Tenor.Tests
 {
     internal sealed partial class TextureMetricsTests
     {
+        [TestCase(SafetyAppearance.Atlas, true, true, true, 2)]
+        [TestCase(SafetyAppearance.PreserveOriginal, true, true, true, 0)]
+        [TestCase(SafetyAppearance.ColorOnly, true, true, true, 0)]
+        [TestCase(SafetyAppearance.Atlas, false, true, true, 0)]
+        [TestCase(SafetyAppearance.Atlas, true, false, true, 0)]
+        [TestCase(SafetyAppearance.Atlas, true, true, false, 0)]
+        public void IndependentFallbackRequiresExplicitSharingAndImageChanges(
+            SafetyAppearance mode, bool resize, bool share, bool decoders, int expected)
+        {
+            var root = Own(new GameObject("Separate draws"));
+            var settings = root.AddComponent<TENORTextureOptimizer>();
+            settings.ShareTextures = share;
+            settings.ShareWithShaderDecoders = decoders;
+            settings.OptimizeTextures = resize;
+            settings.PackMaterialTextures = false;
+            settings.SafetyFallback = mode;
+            settings.AtlasSize = SafetyAtlasSize.Size256;
+            var processor = new TextureProcessor(settings);
+            var image = Own(new Texture2D(128, 1024, TextureFormat.RGBA32, true, false));
+            Assert.That(processor.IndependentFallbackLevel(null, "_MainTex", image), Is.EqualTo(expected));
+            Assert.That(processor.IndependentFallbackLevel(null, "_EmissionMap", image), Is.Zero);
+            image.filterMode = FilterMode.Point;
+            Assert.That(processor.IndependentFallbackLevel(null, "_MainTex", image), Is.Zero);
+        }
+
+        [TestCase(1024, 64, 0, SafetyAtlasSize.Size128, 3)]
+        [TestCase(64, 1024, 0, SafetyAtlasSize.Size512, 1)]
+        [TestCase(256, 256, 0, SafetyAtlasSize.Size256, 0)]
+        [TestCase(128, 64, 0, SafetyAtlasSize.Size256, 0)]
+        [TestCase(1000, 499, 0, SafetyAtlasSize.Size256, 2)]
+        [TestCase(1024, 128, 1, SafetyAtlasSize.Size256, 0)]
+        [TestCase(1024, 64, 2, SafetyAtlasSize.Size256, 0)]
+        [TestCase(1024, 64, 0, (SafetyAtlasSize)0, 0)]
+        public void IndependentFallbackUsesAnExistingMipWithinTheRequestedLimit(
+            int width, int height, int levels, SafetyAtlasSize limit, int expected)
+        {
+            var root = Own(new GameObject("Native mip chain"));
+            var settings = root.AddComponent<TENORTextureOptimizer>();
+            settings.OptimizeTextures = settings.ShareTextures = settings.ShareWithShaderDecoders = true;
+            settings.SafetyFallback = SafetyAppearance.Atlas;
+            settings.AtlasSize = limit;
+            var image = Own(new Texture2D(width, height, TextureFormat.RGBA32,
+                levels == 0 ? Texture.GenerateAllMips : levels, false));
+            var processor = new TextureProcessor(settings);
+            Assert.That(processor.IndependentFallbackLevel(null, "_MainTex", image), Is.EqualTo(expected));
+            settings.PreserveTextures = new List<Texture2D> { image };
+            Assert.That(new TextureProcessor(settings).IndependentFallbackLevel(null, "_MainTex", image), Is.Zero);
+        }
+
+        [Test]
+        public void FallbackPolicyDefaultsToPrioritizingThePrimaryAppearance()
+        {
+            var template = AssetDatabase.LoadAssetAtPath<GameObject>(TENORTextureOptimizer.SettingsTemplatePath);
+            var entries = template.GetComponentsInChildren<TENORTextureOptimizer>(true);
+            Assert.That(entries, Is.Not.Empty);
+            foreach (var entry in entries)
+            {
+                Assert.That(entry.AllowSecondaryFallbackChanges, Is.True);
+                Assert.That(entry.SafetyFallback, Is.EqualTo(SafetyAppearance.Atlas));
+            }
+            var root = new GameObject("Independent optimizer");
+            try { Assert.That(root.AddComponent<TENORTextureOptimizer>().AllowSecondaryFallbackChanges, Is.True); }
+            finally { Object.DestroyImmediate(root); }
+        }
+
+        [TestCase(SafetyAppearance.PreserveOriginal, true, false)]
+        [TestCase(SafetyAppearance.Atlas, true, true)]
+        [TestCase(SafetyAppearance.Atlas, false, false)]
+        [TestCase(SafetyAppearance.ColorOnly, true, true)]
+        [TestCase(SafetyAppearance.ColorOnly, false, false)]
+        public void FallbackRelaxationRequiresAnAlternateAppearance(SafetyAppearance mode, bool simplify, bool expected)
+        {
+            var encoder = new DrawEncoder(null, null, mode, _ => false, new TextureQualitySettings(), false,
+                simplifyFallback: simplify);
+            Assert.That(encoder.AllowSecondaryFallbackChanges, Is.EqualTo(expected));
+        }
+
         [TestCase(SafetyAppearance.Atlas, false, 2)]
         [TestCase(SafetyAppearance.Atlas, false, 7)]
         [TestCase(SafetyAppearance.Atlas, true, 5)]

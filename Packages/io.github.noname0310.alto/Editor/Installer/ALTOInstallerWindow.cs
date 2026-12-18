@@ -481,6 +481,18 @@ namespace Noname.AvatarTools.Installer
                 }
                 if (draft.MergeCompatibleMaterials)
                 {
+                    draft.CommonAllowBlendedMaterialOrderChanges = EditorGUILayout.ToggleLeft(
+                        new GUIContent("Combine materials that blend with layers behind them",
+                            "Let blended surfaces share a draw, including clothing that becomes translucent during animation."),
+                        draft.CommonAllowBlendedMaterialOrderChanges);
+                    if (draft.CommonAllowBlendedMaterialOrderChanges)
+                        Text("Check how overlapping surfaces look when see-through effects are active.");
+                    draft.CommonAllowShaderBasedCulling = EditorGUILayout.ToggleLeft(
+                        new GUIContent("Combine single-sided and double-sided materials",
+                            "Let the shader hide faces that were previously culled before shading. Requires compatible shaders."),
+                        draft.CommonAllowShaderBasedCulling);
+                    if (draft.CommonAllowShaderBasedCulling)
+                        Text("This can reduce material slots but increase GPU work. Check the avatar with custom shaders blocked.");
                     draft.CommonAllowExternalRenderQueueChanges = EditorGUILayout.ToggleLeft(
                         new GUIContent("Combine nearby render queues on PC",
                             "Keep the avatar's draw order. World surfaces and other avatars may appear in a different order at intersections."),
@@ -686,6 +698,11 @@ namespace Noname.AvatarTools.Installer
                     Text("Mesh combination (" + CommonMeshPlatforms + "):");
                     Text("Combine meshes across attachment points: " + YesNo(draft.CommonAllowCoordinateSpaceChanges));
                     Text("Combine transparent meshes: " + YesNo(draft.CommonAllowTransparentSortingChanges));
+                    if (draft.MergeCompatibleMaterials)
+                    {
+                        Text("Combine blended layers: " + YesNo(draft.CommonAllowBlendedMaterialOrderChanges));
+                        Text("Combine single-sided and double-sided materials: " + YesNo(draft.CommonAllowShaderBasedCulling));
+                    }
                     Text("Allow animated material starting values to change: " + YesNo(draft.CommonAllowAnimatedMaterialDefaultChanges));
                 }
                 Text("Keep expressions used by MMD worlds: " + YesNo(draft.PreserveMmdBlendShapes));

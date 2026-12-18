@@ -10,6 +10,7 @@ using nadena.dev.ndmf.animator;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace Noname.AvatarTools.BlendShapeOptimization.Tests
@@ -676,6 +677,133 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             CollectionAssert.AreEqual(reference, Pixels(renderer.sharedMesh, false, renderer.sharedMaterial));
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void MaterialApiTestsExpandedPaletteRestoresEveryVertexAndSample(bool normalized, bool readColors)
+        {
+            RequireD3D();
+            var shader = LinkedShader("READ_MASK", "\n#define READ_MASK SAMPLE(_MaskTex, sampler_MaskTex, input.uv).r\n",
+                albedo: true, readColorUv: true);
+            var root = Own(new GameObject("Expanded palette"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var renderer = root.AddComponent<SkinnedMeshRenderer>();
+            var mesh = renderer.sharedMesh = TwoQuads();
+            var xyz = mesh.vertices;
+            var uv = mesh.uv;
+            var triangles = new[] { mesh.GetTriangles(0), mesh.GetTriangles(1) };
+            mesh.vertices = Enumerable.Range(0, 64).Select(i =>
+                new Vector3(xyz[i%8].x, (xyz[i%8].y + 2 * (i/8) - 7) / 8, .5f)).ToArray();
+            mesh.uv = Enumerable.Range(0, 64).Select(i => uv[i%8]).ToArray();
+            for (int row = 0; row < 2; row++)
+                mesh.SetTriangles(Enumerable.Range(0,8).SelectMany(j => triangles[row].Select(i => i + 8*j)).ToArray(), row);
+            if (normalized) mesh.colors32 = Enumerable.Range(0, 64).Select(i =>
+                new Color32((byte)(2*i), (byte)(255-i), (byte)(i+42), 255)).ToArray();
+            else mesh.colors = Enumerable.Range(0, 64).Select(i =>
+                new Color(i / 211f, i / 113f, i / 67f, 1)).ToArray();
+            var a = Own(new Material(shader));
+            if (readColors) a.EnableKeyword("PROBE_FEATURE");
+            var b = Own(new Material(a));
+            a.SetTexture("_MainTex", Image(16, 75));
+            b.SetTexture("_MainTex", Image(32, 135));
+            renderer.sharedMaterials = new[] { a, b };
+            var reference = Pixels(mesh, false, a, b);
+            var settings = new MeshOptimizationState { Scope = new OptimizationBuildScope { Root = root.transform }, MergeSlots = true };
+            settings.RecordPermissions(renderer, MeshOptimizationPermissions.MaterialSlotReordering);
+            var log = new List<string>();
+            var result = MaterialDrawOptimization.Apply(Observe(root), MaterialMergeStrategy.MinimizeMaterialSlots,
+                settings, null, o => Own(o), log, new RowAdapter());
+            Assert.That(result.Count, Is.EqualTo(1), string.Join("\n", log));
+            Assert.That(renderer.sharedMaterials.Length, Is.EqualTo(1));
+            var colors = renderer.sharedMesh.colors;
+            var original = mesh.uv;
+            for (int i = 0; i < colors.Length; i++)
+                Assert.That(new Vector2(colors[i].r, colors[i].g), Is.EqualTo(original[i]));
+            CollectionAssert.AreEqual(reference, Pixels(renderer.sharedMesh, false, renderer.sharedMaterial));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void MaterialApiTestsRestoreAbsentColorAcrossAllLinkedEntries(bool readColor, bool readSparseUv)
+        {
+            RequireD3D();
+            var shader = LinkedShader("SAMPLE(_MaskTex, sampler_MaskTex, input.uv).r",
+                albedo: true, readColorUv: true, readSparseUv: readSparseUv);
+            var root = Own(new GameObject("Full UV layout"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var renderer = root.AddComponent<SkinnedMeshRenderer>();
+            var mesh = renderer.sharedMesh = TwoQuads();
+            // TEXCOORD7 is either already stored or absent and observed through
+            // a keyword. In both cases the authored UV must survive the merge.
+            for (int k = 1; k < (readSparseUv ? 7 : 8); k++)
+                mesh.SetUVs(k, mesh.uv.Select(v => k * v).ToArray());
+            var a = Own(new Material(shader));
+            if (readColor) a.EnableKeyword("PROBE_FEATURE");
+            var b = Own(new Material(a));
+            a.SetTexture("_MainTex", Image(16, 75));
+            b.SetTexture("_MainTex", Image(32, 135));
+            renderer.sharedMaterials = new[] { a, b };
+            var before = Pixels(mesh, false, a, b);
+            var settings = new MeshOptimizationState { Scope = new OptimizationBuildScope { Root = root.transform }, MergeSlots = true };
+            settings.RecordPermissions(renderer, MeshOptimizationPermissions.MaterialSlotReordering);
+            var log = new List<string>();
+            var result = MaterialDrawOptimization.Apply(Observe(root), MaterialMergeStrategy.MinimizeMaterialSlots,
+                settings, null, o => Own(o), log, new RowAdapter());
+            Assert.AreEqual(1, result.Count, string.Join("\n", log));
+            Assert.AreEqual(1, renderer.sharedMaterials.Length);
+            Assert.IsFalse(mesh.HasVertexAttribute(VertexAttribute.Color));
+            Assert.AreEqual(VertexAttributeFormat.Float32, renderer.sharedMesh.GetVertexAttributeFormat(VertexAttribute.Color));
+            CollectionAssert.AreEqual(before, Pixels(renderer.sharedMesh, false, renderer.sharedMaterial));
+        }
+
+        [TestCase(-1)]
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
+        public void MaterialApiTestsRestoreAbsentAndUnchangedSlotsAfterColorExpansion(int fractionalLane)
+        {
+            RequireD3D();
+            var shader = LinkedShader("SAMPLE(_MaskTex, sampler_MaskTex, input.uv).r",
+                albedo: true, readColorUv: true);
+            var root = Own(new GameObject("Partial color expansion"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var renderer = root.AddComponent<SkinnedMeshRenderer>();
+            var mesh = renderer.sharedMesh = TwoQuads();
+            mesh.subMeshCount = 3;
+            mesh.SetTriangles(new[] { 0, 1, 2 }, 0);
+            mesh.SetTriangles(new[] { 0, 2, 3 }, 2);
+            for (int i = 1; i < 8; ++i) mesh.SetUVs(i, mesh.uv);
+            var colors = Enumerable.Repeat(new Color32(0, 255, 0, 255), mesh.vertexCount).ToArray();
+            colors[1] = new Color32(65, 100, 222, 48);
+            if (fractionalLane >= 0) colors[2][fractionalLane] = 128;
+            mesh.colors32 = colors;
+            var a = Own(new Material(shader));
+            a.EnableKeyword("PROBE_FEATURE");
+            var b = Own(new Material(a));
+            var other = Own(new Material(LinkedShader("SAMPLE(_MaskTex, sampler_MaskTex, input.uv).r", readColorUv: true)));
+            other.EnableKeyword("PROBE_FEATURE");
+            a.SetTexture("_MainTex", Image(16, 75));
+            b.SetTexture("_MainTex", Image(32, 135));
+            other.SetTexture("_MaskTex", Image(32, 157));
+            renderer.sharedMaterials = new[] { a, b, other };
+            var before = Pixels(mesh, false, renderer.sharedMaterials);
+            var settings = new MeshOptimizationState { Scope = new OptimizationBuildScope { Root = root.transform }, MergeSlots = true };
+            settings.RecordPermissions(renderer, MeshOptimizationPermissions.MaterialSlotReordering);
+            var log = new List<string>();
+            var result = MaterialDrawOptimization.Apply(Observe(root), MaterialMergeStrategy.MinimizeMaterialSlots,
+                settings, null, o => Own(o), log, new RowAdapter());
+            bool allowed = fractionalLane < 0;
+            Assert.AreEqual(allowed ? 1 : 0, result.Count, string.Join("\n", log));
+            Assert.AreEqual(allowed ? 2 : 3, renderer.sharedMaterials.Length);
+            Assert.AreEqual(other, renderer.sharedMaterials.Last());
+            Assert.AreEqual(allowed ? VertexAttributeFormat.Float32 : VertexAttributeFormat.UNorm8,
+                renderer.sharedMesh.GetVertexAttributeFormat(VertexAttribute.Color));
+            CollectionAssert.AreEqual(before, Pixels(renderer.sharedMesh, false, renderer.sharedMaterials));
+        }
+
         [Test]
         public void MaterialApiTestsRequireExactEncodingAndExplicitPermissionForColorPalettes()
         {
@@ -887,9 +1015,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             internal Texture2D[] Subset;
             internal Texture2D[][] Pages;
             internal bool ExpectProtected;
+            internal Func<MaterialTextureUse, int> Level;
+            internal long[] Budgets;
+            public override int TextureViewFallbackMip(MaterialTextureUse input) => Level?.Invoke(input) ?? 0;
             public override bool UsesTextureViews => Global != null;
             public override void PackTextures(AvatarMaterialAnalysis view, MaterialTexturePacking packing)
             {
+                Budgets = Global.Select(packing.ReclaimableBytes).ToArray();
                 if (ExpectProtected)
                 {
                     Assert.That(packing.CanPack(Global[0]), Is.True);
@@ -938,6 +1070,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 {
                     if (owner.Failure == 1) return null;
                     var a = input[0];
+                    if (owner.Failure == 4)
+                    {
+                        var large = new Texture2D(a.width * 2, a.height, a.format, a.mipmapCount, true);
+                        TexturePayload.CopySampling(a, large);
+                        large.Apply(false, false);
+                        Assert.That(TextureMipChain.EnableStreaming(large, a.streamingMipmapsPriority), Is.True);
+                        return owner.Result = large;
+                    }
                     var original = a.GetRawTextureData();
                     var other = input[1].GetRawTextureData();
                     for (int i = 0; i < original.Length; i += 4) original[i + 1] = other[i];
@@ -959,6 +1099,117 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                     return Body("Sample","","") + Body("SampleLevel",",float l",",l");
                 }
             }
+        }
+
+        [TestCase(false, 0)]
+        [TestCase(true, 0)]
+        [TestCase(true, 2)]
+        [TestCase(false, 4)]
+        public void MaterialApiTestsIndependentFallbackRetainsNativeMipsAndDrawState(bool alias, int failure)
+        {
+            if (!SharedShaderConstantSource.SupportedTarget(BuildTarget.StandaloneWindows64)) Assert.Ignore("Requires D3D.");
+            var root = Own(new GameObject("Different draws"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var shader = Fixture(Source.Replace("_MainTex", "_Mirror").Replace("_MaskTex", "_MainTex"));
+            var mesh = TwoQuads();
+            var left = Image(32, 23, mips: true);
+            var right = Image(32, 161, mips: true);
+            var originals = new[] { left, right, left };
+            var renderers = new List<SkinnedMeshRenderer>();
+            var materials = new List<Material>();
+            for (int i = 0; i < originals.Length; i++)
+            {
+                var child = new GameObject("Part" + i);
+                child.transform.SetParent(root.transform);
+                var part = child.AddComponent<SkinnedMeshRenderer>();
+                part.sharedMesh = mesh;
+                var material = Own(new Material(shader));
+                material.SetTexture("_MainTex", originals[i]);
+                if (alias) material.SetTexture("_Mirror", originals[i]);
+                material.SetTextureScale("_MainTex", new Vector2(2, -1));
+                material.SetTextureOffset("_MainTex", new Vector2(.2f, i * .125f));
+                material.renderQueue = 2001 + 500 * i;
+                material.SetFloat("_S", i);
+                part.sharedMaterial = material;
+                materials.Add(material);
+                renderers.Add(part);
+            }
+            var processor = new PackedMasks
+            {
+                Global = new[] { left, right },
+                Level = reference => reference.Material == materials[2] ? 1 : 2,
+                Failure = failure
+            };
+            var saved = new List<Object>();
+            var log = new List<string>();
+            var result = MaterialTexturePacking.Apply(processor, Observe(root), o => saved.Add(Own(o)), log);
+            // The left image has two readers. Both must receive mip 1 and
+            // the original smaller levels, with a single charge to the budget.
+            Assert.That(processor.Budgets, Is.EqualTo(new long[] { 4096, 5120 }));
+            Assert.That(result.Count, Is.EqualTo(failure == 0 ? 3 : 0), string.Join("\n", log));
+            if (failure != 0)
+            {
+                Assert.That(saved, Is.Empty);
+                Assert.That(renderers.Select(r => r.sharedMaterial), Is.EqualTo(materials));
+                if (failure == 4) Assert.That(string.Join("\n", log), Does.Contain("would not save memory"));
+                return;
+            }
+
+            Assert.That(saved.OfType<Texture2D>().Count(), Is.EqualTo(3));
+            for (int i = 0; i < originals.Length; i++)
+            {
+                var part = renderers[i];
+                var copy = part.sharedMaterial;
+                var small = (Texture2D)copy.GetTexture("_MainTex");
+                var level = i == 1 ? 2 : 1;
+                Assert.That(part.sharedMesh, Is.SameAs(mesh));
+                Assert.That(copy, Is.Not.SameAs(materials[i]));
+                Assert.That(copy.renderQueue, Is.EqualTo(materials[i].renderQueue));
+                Assert.That(copy.GetFloat("_S"), Is.EqualTo(i));
+                Assert.That(materials[i].GetTexture("_MainTex"), Is.SameAs(originals[i]));
+                Assert.That(copy.GetTextureScale("_MainTex"), Is.EqualTo(materials[i].GetTextureScale("_MainTex")));
+                Assert.That(copy.GetTextureOffset("_MainTex"), Is.EqualTo(materials[i].GetTextureOffset("_MainTex")));
+                Assert.That(copy.GetTexture("ALTO_Row__MainTex_Data"), Is.SameAs(processor.Result));
+                Assert.That(small.streamingMipmaps, Is.True);
+                Assert.That(TexturePayload.SameSampling(small, originals[i]), Is.True);
+                if (alias) Assert.That(copy.GetTexture("_Mirror"), Is.SameAs(small));
+                Assert.That(small.mipmapCount, Is.EqualTo(originals[i].mipmapCount - level));
+                var src = TextureMipChain.Read(originals[i]);
+                var dst = TextureMipChain.Read(small);
+                for (int j = 0; j < dst.Levels; j++)
+                    Assert.That(src.Level(j + level).SequenceEqual(dst.Level(j)), Is.True);
+            }
+            Assert.That(renderers[0].sharedMaterial.GetTexture("_MainTex"),
+                Is.SameAs(renderers[2].sharedMaterial.GetTexture("_MainTex")));
+        }
+
+        [TestCase(0, false)]
+        [TestCase(6, false)]
+        [TestCase(-1, false)]
+        [TestCase(1, true)]
+        public void MaterialApiTestsIndependentFallbackVetoRetainsEveryReader(int level, bool integerLoad)
+        {
+            if (!SharedShaderConstantSource.SupportedTarget(BuildTarget.StandaloneWindows64)) Assert.Ignore("Requires D3D.");
+            var root = Own(new GameObject("Retain"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var left = Image(32, 1, mips: true);
+            var right = Image(32, 2, mips: true);
+            var a = Own(new Material(Fixture()));
+            a.SetTexture("_MaskTex", left);
+            var code = Source.Replace("_MainTex", "_Mirror").Replace("_MaskTex", "_MainTex");
+            if (integerLoad)
+                code = code.Replace("Texture2D _MainTex;", "Texture2D _MainTex, _Mirror;")
+                    .Replace("return _Power *", "return _Mirror.Load(int3(0,0,0)).r + _Power *");
+            var b = Own(new Material(Fixture(code)));
+            b.SetTexture("_MainTex", right);
+            if (integerLoad) b.SetTexture("_Mirror", right);
+            var r = root.AddComponent<SkinnedMeshRenderer>();
+            r.sharedMesh = TwoQuads();
+            r.sharedMaterials = new[] { a, b };
+            var processor = new PackedMasks { Global = new[] { left,right }, Level = _ => level, ExpectProtected = true };
+            var result = MaterialTexturePacking.Apply(processor, Observe(root), _ => Assert.Fail("Published an unsafe pack"), null);
+            Assert.That(result.Count, Is.Zero);
+            Assert.That(r.sharedMaterials, Is.EqualTo(new[] { a, b }));
         }
 
         [TestCase(true)]

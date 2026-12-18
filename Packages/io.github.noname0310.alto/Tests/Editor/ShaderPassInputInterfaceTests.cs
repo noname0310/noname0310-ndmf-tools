@@ -39,9 +39,14 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         private static ShaderInputVariantProof.Result InterfaceVariants(string code, params string[] keywords)
+            => InterfaceVariants(code, ShaderInputQuery.MeshIndices, keywords);
+
+        private static ShaderInputVariantProof.Result InterfaceVariants(string code, ShaderInputQuery query, params string[] keywords)
         {
             const string file = "interface.hlsl";
-            var query = ShaderInputQuery.MeshIndices;
+            var entries = query.VertexStreamOnly
+                ? new Dictionary<ShaderType, string> { [ShaderType.Vertex] = "vert" }
+                : InterfaceEntries;
             ShaderInputUseSlice slice = null;
             return ShaderInputVariantProof.Analyze(query, "vert", enabled =>
             {
@@ -51,13 +56,29 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 interpreter.Run(program.Parse(new ShaderPreprocessorGraph.Source(file, code)), state);
                 string concrete = string.Join("\n", interpreter.Output.Where(t => t.Length != 0)
                     .Select(t => "#line " + t[0].Line + " \"" + file + "\"\n" + PpLexer.Spell(t)));
-                slice = ShaderPassInputInterface.Analyze(concrete, file, InterfaceEntries, query);
+                slice = ShaderPassInputInterface.Analyze(concrete, file, entries, query);
                 return new ShaderInputVariantProof.Sample { Original = concrete, Specialized = concrete,
                     InputLive = slice.Issue == ShaderProgramInspection.InputIssue, Issue = slice.Complete ? null : slice.Issue };
             }, demand => ShaderPreprocessorGraph.AnalyzeDemand(new ShaderPreprocessorGraph.Source(file, code), null, demand, keywords),
                 (graph, representative) => ShaderKeywordPlan.Enumerate(keywords, Array.Empty<string[]>(),
                     keywords.Where(representative).ToDictionary(k => k, k => false), new HashSet<string>(), 256), null,
                 _ => slice, validateDependencies: ShaderPassInputInterface.ValidateDependencies);
+        }
+
+        [TestCase("float4 uv : TEXCOORD0;", true)]
+        [TestCase("float4 uv : TEXCOORD7;", false)]
+        [TestCase("float4 uv[2] : TEXCOORD6;", false)]
+        [TestCase("float4x4 uv : TEXCOORD4;", false)]
+        [TestCase("double4 uv : TEXCOORD6;", false)]
+        [TestCase("float2 uv : TEXCOORD0;\n#if DETAIL\nfloat4 channel : TEXCOORD7;\n#endif\n", false)]
+        [TestCase("\n#if DETAIL\nfloat4x4\n#else\nfloat2\n#endif\nuv : TEXCOORD4;", false)]
+        [TestCase("\n#if DETAIL\nfloat2 uv : TEXCOORD2;\n#else\nfloat2 uv : TEXCOORD4;\n#endif\n", true)]
+        public void VertexStreamInterfaceCoversEveryConditionalInputDeclaration(string fields, bool safe)
+        {
+            string source = InterfaceShader.Replace("float4 p:POSITION;", "float4 p:POSITION;\n" + fields + "\n")
+                .Replace("BLENDINDICES0", "TEXCOORD7");
+            var result = InterfaceVariants(source, ShaderInputQuery.VertexStream("TEXCOORD", 7), "DETAIL");
+            Assert.That(result.Complete && !result.InputLive, Is.EqualTo(safe), result.Issue);
         }
 
         [TestCase("min16float4")] [TestCase("min10float4")] [TestCase("min16int4")]

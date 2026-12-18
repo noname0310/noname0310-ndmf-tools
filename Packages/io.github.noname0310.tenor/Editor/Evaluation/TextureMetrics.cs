@@ -163,7 +163,7 @@ namespace Noname.AvatarTools.Tenor
         private uint[] maskPixels;
         // Only immutable inputs from a single planning pass are memoized.
         // A later build or an edited texture always starts with fresh samples.
-        private readonly Dictionary<Texture2D,Vector4[]> inputSamples;
+        private readonly Dictionary<Texture2D,Vector4[]> inputSamples, mipSamples;
 
         internal static TextureMetrics Create(bool cacheInputSamples = false)
         {
@@ -177,7 +177,11 @@ namespace Noname.AvatarTools.Tenor
 
         private TextureMetrics(ComputeShader source, bool cacheInputSamples)
         {
-            if (cacheInputSamples) inputSamples = new Dictionary<Texture2D,Vector4[]>();
+            if (cacheInputSamples)
+            {
+                inputSamples = new Dictionary<Texture2D,Vector4[]>();
+                mipSamples = new Dictionary<Texture2D,Vector4[]>();
+            }
             shader = UnityEngine.Object.Instantiate(source);
             int Optional(string name)
             {
@@ -242,19 +246,30 @@ namespace Noname.AvatarTools.Tenor
             return result.ToArray();
         }
 
-        internal Vector4[] Samples(Texture2D source)
+        internal Vector4[] Samples(Texture2D source) => SampleGrid(source, false, inputSamples);
+
+        // All smaller mips together fit the same buffer as the level zero
+        // signature. Only promising color families request this second read.
+        internal Vector4[] SmallerMipSamples(Texture2D source) => source.mipmapCount <= 1
+            ? Array.Empty<Vector4>() : SampleGrid(source, true, mipSamples);
+
+        private Vector4[] SampleGrid(Texture2D source, bool smaller, Dictionary<Texture2D,Vector4[]> cache)
         {
-            if (inputSamples != null && inputSamples.TryGetValue(source, out var snapshot)) return snapshot;
-            const int count = 64 * 64;
-            samples ??= new ComputeBuffer(count, 16);
+            if (cache != null && cache.TryGetValue(source, out var snapshot)) return snapshot;
+            int side = smaller ? 16 : 64;
+            int levels = smaller ? source.mipmapCount - 1 : 1;
+            int count = side * side * levels;
+            if (count > 4096) throw new NotSupportedException("Unexpected mip count for texture sampling.");
+            samples ??= new ComputeBuffer(4096, 16);
             shader.SetInt("_Width", source.width);
             shader.SetInt("_Height", source.height);
+            shader.SetInt("_OriginalLevel", smaller ? 1 : 0);
             shader.SetTexture(trainingSamples, "_Original", source);
             shader.SetBuffer(trainingSamples, "_Samples", samples);
-            shader.Dispatch(trainingSamples, 8, 8, 1);
+            shader.Dispatch(trainingSamples, side / 8, side / 8, levels);
             var points = new Vector4[count];
-            samples.GetData(points);
-            if (inputSamples != null && inputSamples.Count < 128) inputSamples.Add(source, points);
+            samples.GetData(points, 0, 0, count);
+            if (cache != null && cache.Count < 128) cache.Add(source, points);
             return points;
         }
 
@@ -346,14 +361,14 @@ namespace Noname.AvatarTools.Tenor
         }
 
         internal TextureError Reconstructed(Texture2D source, Texture2D basis, ColorModel model,
-            int mip, Vector4 offset)
+            int mip, Vector4 offset, int encodedMip = -1)
         {
             shader.SetInt("_Decoder", model.Nonlinear ? 2 : 1);
             shader.SetVectorArray("_Column", model.Columns);
             shader.SetVector("_Direction", model.Direction);
             shader.SetVector("_Knot", model.Knots);
             shader.SetVector("_Offset", offset);
-            var stats = Run(source, basis, TextureMeaning.Color, mip, mip, .5f);
+            var stats = Run(source, basis, TextureMeaning.Color, mip, encodedMip < 0 ? mip : encodedMip, .5f);
             return new TextureError(stats.Sums, stats.Spatial, stats.Peaks, stats.Above, stats.Strong, stats.Occupancy, stats.Crossings,
                 smallDetailLoss: stats.Peaks.w);
         }

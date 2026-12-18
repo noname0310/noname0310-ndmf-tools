@@ -48,6 +48,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [TestCase(false, false, false)]
+        [TestCase(false, false, true)]
         [TestCase(false, true, true)]
         [TestCase(true, false, true)]
         [TestCase(true, true, false)]
@@ -56,19 +57,25 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             var draft = InstallerChoices();
             Assert.That(draft.CommonAllowMaterialSlotReordering || draft.CommonAllowRepeatedPassReordering ||
-                draft.CommonAllowExternalRenderQueueChanges, Is.False);
+                draft.CommonAllowExternalRenderQueueChanges || draft.CommonAllowShaderBasedCulling ||
+                draft.CommonAllowBlendedMaterialOrderChanges, Is.False);
             draft.CommonAllowMaterialSlotReordering = slots;
             draft.CommonAllowRepeatedPassReordering = repeated;
             draft.CommonAllowExternalRenderQueueChanges = repeated;
+            draft.CommonAllowShaderBasedCulling = slots && !repeated;
+            draft.CommonAllowBlendedMaterialOrderChanges = !slots && !repeated;
             draft.MergeCompatibleMaterials = merge;
             var settings = InstallerSettings(draft);
             var policy = settings.transform.Find("Common/Policies").GetComponent<ALTOMeshOptimizationPolicy>();
             Assert.That(policy.AllowMaterialSlotReordering, Is.EqualTo(slots));
             Assert.That(policy.AllowRepeatedPassReordering, Is.EqualTo(slots && repeated && merge));
             Assert.That(policy.AllowExternalRenderQueueChanges, Is.EqualTo(repeated && merge));
-            if (slots || repeated && merge) Assert.That(policy.enabled, Is.True);
+            Assert.That(policy.AllowShaderBasedCulling, Is.EqualTo(slots && !repeated && merge));
+            Assert.That(policy.AllowBlendedMaterialOrderChanges, Is.EqualTo(!slots && !repeated && merge));
+            if (slots || merge) Assert.That(policy.enabled, Is.True);
             Assert.That(AssetDatabase.LoadAssetAtPath<GameObject>(AvatarInstaller.TemplatePath)
-                .GetComponentsInChildren<ALTOMeshOptimizationPolicy>(true).All(p => !p.AllowRepeatedPassReordering && !p.AllowExternalRenderQueueChanges), Is.True);
+                .GetComponentsInChildren<ALTOMeshOptimizationPolicy>(true).All(p => !p.AllowRepeatedPassReordering &&
+                    !p.AllowExternalRenderQueueChanges && !p.AllowShaderBasedCulling && !p.AllowBlendedMaterialOrderChanges), Is.True);
         }
 
         [Test, Category("Installer")]

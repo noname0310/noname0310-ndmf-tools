@@ -7,7 +7,8 @@ namespace Noname.AvatarTools.Analysis
 {
     internal static class SerializedValueEquality
     {
-        internal static bool Matches(Object first, Object second, ISet<string> ignored)
+        internal static bool Matches(Object first, Object second, ISet<string> ignored,
+            Func<SerializedProperty, SerializedProperty, bool> acceptDifference = null)
         {
             if (first == second) return true;
             if (first == null || second == null || first.GetType() != second.GetType()) return false;
@@ -17,7 +18,8 @@ namespace Noname.AvatarTools.Analysis
             while (hasLeft && hasRight)
             {
                 if (left.propertyPath != right.propertyPath) return false;
-                if (!ignored.Contains(left.propertyPath) && !SerializedProperty.DataEquals(left, right)) return false;
+                if (!ignored.Contains(left.propertyPath) && !SerializedProperty.DataEquals(left, right) &&
+                    (acceptDifference == null || !acceptDifference(left, right))) return false;
                 hasLeft = left.Next(false); hasRight = right.Next(false);
             }
             return hasLeft == hasRight;

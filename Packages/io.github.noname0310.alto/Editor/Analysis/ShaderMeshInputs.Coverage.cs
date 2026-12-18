@@ -31,11 +31,12 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private string InspectCached(Shader shader, BuildTarget target, ShaderInputQuery query, string signature,
-            IReadOnlyDictionary<string, float> constants, Material material, out HashSet<string> observed)
+            IReadOnlyDictionary<string, float> constants, Material material, out HashSet<string> observed,
+            HashSet<ShaderData.Pass> disabled = null)
         {
             observed = null;
             string coverage = CoverageKey(shader, target, query, signature);
-            if (coverage == null) return Inspect(shader, target, query, constants, material, out observed, out _);
+            if (coverage == null) return Inspect(shader, target, query, constants, material, out observed, out _, disabled);
             if (HasCoverage(coverage)) return null;
             if (HasRetainedInput(coverage)) return IndexIssue;
             var cache = ContentFactCache.Shared;
@@ -48,7 +49,7 @@ namespace Noname.AvatarTools.Analysis
                 return reason;
             }
 
-            string issue = Inspect(shader, target, query, constants, material, out observed, out bool hitLimit);
+            string issue = Inspect(shader, target, query, constants, material, out observed, out bool hitLimit, disabled);
             switch (Classify(issue, hitLimit))
             {
                 case InspectionOutcome.ProvenUnused:

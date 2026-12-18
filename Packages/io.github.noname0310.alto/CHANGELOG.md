@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.41
+
+- Add **Allow Shader-Based Culling** and **Allow Blended Material Order Changes** to the Mesh Optimization Policy. Both are off by default. Enable them separately when fewer material slots justify extra GPU work or changes where surfaces overlap.
+- Add **Ignored Material Tags** for specific private override tags. Standard render and fallback tags remain protected. Merged renderers keep only the permissions shared by their inputs.
+- Improve shader analysis for imported passes, sampler access and vertex colors. **Minimize Material Slots** can now route compatible static cubemaps through one draw while preserving each material's sampling and HDR decoding.
+- Let texture processors reserve smaller native fallback images when sharing textures across separate draws. Count each fallback once and retain the original texture if any reader still needs it.
+- Track Contact Advanced Parameters for Constant, OnEnter and Proximity receivers. Disable an output group only after proving every channel unused. Keep Material Contacts independent.
+- Apply the native face tracking limit to the first 16 mesh slots before filtering invalid or duplicate entries, so cleanup cannot activate a previously ignored mesh.
+
 ## 0.0.40
 
 - Add opt-in **Merge Compatible Materials** for Windows avatars using Direct3D 11. Choose whether to prioritize performance or minimize material slots. ALTO checks render state, animation, shader inputs and VRChat fallback properties before combining draws.

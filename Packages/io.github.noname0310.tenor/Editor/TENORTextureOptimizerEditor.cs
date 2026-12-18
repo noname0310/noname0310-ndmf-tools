@@ -182,7 +182,8 @@ namespace Noname.AvatarTools.Tenor
                             EditorGUILayout.HelpBox("Choose Before Generators if build tools discard unsupported shaders. " +
                                 "UV packing still uses the final mesh. Replacement requires all users of an existing TexTransTool UV0 atlas to be included.", MessageType.Info);
                         }
-                        if (Shown(Field(nameof(TENORTextureOptimizer.OptimizeTextures), "Optimize Individual Textures")))
+                        bool optimize = Shown(Field(nameof(TENORTextureOptimizer.OptimizeTextures), "Optimize Individual Textures"));
+                        if (optimize)
                         {
                             using (new EditorGUI.IndentLevelScope())
                                 Field(nameof(TENORTextureOptimizer.StrictTextureSampling), "Require Proven Texture Sampling");
@@ -190,15 +191,25 @@ namespace Noname.AvatarTools.Tenor
                         var rules = Field(nameof(TENORTextureOptimizer.TextureRuleSets), "Texture Rule Presets");
                         if (rules.isExpanded)
                             EditorGUILayout.HelpBox("Create a preset via Assets > Create > TENOR > Texture Rules and add it here. All matching presets apply. Preserve protects a texture across all its slots.", MessageType.Info);
-                        if (Shown(Field(nameof(TENORTextureOptimizer.ShareTextures), "Share Across Materials")) &&
-                            Shown(Field(nameof(TENORTextureOptimizer.ShareWithShaderDecoders), "Allow Shader Changes Across Draws")))
+                        bool views = Shown(Field(nameof(TENORTextureOptimizer.ShareTextures), "Share Across Materials")) &&
+                            Shown(Field(nameof(TENORTextureOptimizer.ShareWithShaderDecoders), "Allow Shader Changes Across Draws"));
+                        if (views)
                             EditorGUILayout.HelpBox("Separate draws can read different parts of a shared image. Validating a new shader can take tens of minutes. Successful checks are cached.", MessageType.Info);
-                        if (Shown(Field(nameof(TENORTextureOptimizer.PackMaterialTextures), "Pack Textures in Merged Draws")))
+                        bool merge = Shown(Field(nameof(TENORTextureOptimizer.PackMaterialTextures), "Pack Textures in Merged Draws"));
+                        if (merge || views && optimize)
                         {
                             var fallback = Field(nameof(TENORTextureOptimizer.SafetyFallback), "VRChat Safety Fallback");
-                            if (fallback.hasMultipleDifferentValues || fallback.enumValueIndex == (int)SafetyAppearance.Atlas)
-                                Field(nameof(TENORTextureOptimizer.AtlasSize), "Fallback Atlas Size");
-                            EditorGUILayout.HelpBox("Enable Merge Compatible Materials in ALTO to combine slots. Atlas and Color Only can change the appearance when custom shaders are blocked.", MessageType.Info);
+                            bool atlas = fallback.hasMultipleDifferentValues || fallback.enumValueIndex == (int)SafetyAppearance.Atlas;
+                            if (atlas)
+                                Field(nameof(TENORTextureOptimizer.AtlasSize), views && optimize ? "Fallback Texture Size" : "Fallback Atlas Size");
+                            if (merge && (fallback.hasMultipleDifferentValues || fallback.enumValueIndex != (int)SafetyAppearance.PreserveOriginal))
+                                Field(nameof(TENORTextureOptimizer.AllowSecondaryFallbackChanges), "Allow Secondary Fallback Changes");
+                            if (views && optimize)
+                                EditorGUILayout.HelpBox(atlas
+                                    ? "Separate draws can share a main texture and keep smaller fallback images up to this size. TENOR includes these images in the memory cost."
+                                    : "Separate draws keep the original main texture for safety fallback. Select Atlas to allow smaller fallback images.", MessageType.Info);
+                            if (merge)
+                                EditorGUILayout.HelpBox("Enable Merge Compatible Materials in ALTO to combine slots. Atlas and Color Only can change the appearance when custom shaders are blocked.", MessageType.Info);
                         }
                         EditorGUILayout.LabelField("Shader changes require a supported graphics API. Use an ALTO Optimization Platform Filter to limit where these settings apply.", EditorStyles.wordWrappedMiniLabel);
                     }

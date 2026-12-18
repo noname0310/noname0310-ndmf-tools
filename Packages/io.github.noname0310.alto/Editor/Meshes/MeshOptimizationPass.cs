@@ -31,37 +31,43 @@ namespace Noname.AvatarTools.Meshes
         internal bool Changed;
         internal readonly HashSet<ObjectReference> Preserved = new();
         internal readonly List<(Renderer Original, bool InScope, bool Preserved)> Inputs = new();
-        internal readonly List<MeshOptimizationPermissions> InputPermissions = new();
+        internal readonly List<MeshPolicyGrant> InputPermissions = new();
         internal readonly List<ObjectReference> InputReferences = new();
-        private readonly Dictionary<ObjectReference, MeshOptimizationPermissions> rewrittenPermissions = new();
+        private readonly Dictionary<ObjectReference, MeshPolicyGrant> rewrittenPermissions = new();
         internal bool Enabled => Scope != null && (MergeRenderers || MergeSlots || RemoveUnusedData || RebindStaticBones || RemoveHiddenGeometry);
 
         internal Renderer MappedInput(int index) => Component != null && Component.BuildInputRenderers.Length == Inputs.Count
             ? Component.BuildInputRenderers[index] : Inputs[index].Original;
 
-        internal MeshOptimizationPermissions PermissionsFor(Renderer renderer)
+        internal MeshOptimizationPermissions PermissionsFor(Renderer renderer) => GrantFor(renderer).Permissions;
+
+        internal MeshPolicyGrant GrantFor(Renderer renderer)
         {
             var reference = ObjectRegistry.GetReference(renderer);
-            bool found = rewrittenPermissions.TryGetValue(reference, out var permissions);
-            if (!found) permissions = MeshOptimizationPermissions.All;
+            bool found = rewrittenPermissions.TryGetValue(reference, out var grant);
             for (int i = 0; i < Inputs.Count; i++)
             {
                 if (MappedInput(i) != renderer && (i >= InputReferences.Count || !Equals(InputReferences[i], reference))) continue;
                 // A merged output inherits only permissions granted to every input.
                 // Missing provenance cannot grant a visual relaxation.
-                permissions &= i < InputPermissions.Count ? InputPermissions[i] : MeshOptimizationPermissions.None;
+                var input = i < InputPermissions.Count ? InputPermissions[i] : default;
+                grant = found ? grant.Intersect(input) : input;
                 found = true;
             }
-            if (!found) permissions = Policies.Resolve(renderer.transform);
+            if (!found) grant = Policies.Resolve(renderer.transform);
+            var permissions = grant.Permissions;
             if (!MergeRenderers) permissions &= ~MeshOptimizationPermissions.RigidConversion;
             if (!MergeSlots)
                 permissions &= ~(MeshOptimizationPermissions.MaterialSlotReordering | MeshOptimizationPermissions.RepeatedPassReordering |
                     MeshOptimizationPermissions.ExternalRenderQueueChanges);
-            return permissions;
+            return grant.WithPermissions(permissions);
         }
 
         internal void RecordPermissions(Renderer renderer, MeshOptimizationPermissions permissions) =>
-            rewrittenPermissions[ObjectRegistry.GetReference(renderer)] = permissions;
+            RecordGrant(renderer, new MeshPolicyGrant(permissions));
+
+        internal void RecordGrant(Renderer renderer, MeshPolicyGrant grant) =>
+            rewrittenPermissions[ObjectRegistry.GetReference(renderer)] = grant;
     }
 
     internal static class MeshOptimizationPass
@@ -221,7 +227,8 @@ namespace Noname.AvatarTools.Meshes
             {
                 foreach (var renderer in avatar.GetComponentsInChildren<MeshRenderer>(true).Where(r => settings.Scope.Contains(r.transform)))
                 {
-                    var permissions = settings.PermissionsFor(renderer);
+                    var grant = settings.GrantFor(renderer);
+                    var permissions = grant.Permissions;
                     if ((permissions & MeshOptimizationPermissions.RigidConversion) == 0) continue;
                     if (settings.Preserved.Contains(ObjectRegistry.GetReference(renderer)) || objectSettings.Protected(renderer) || InputProtected(settings, renderer, out _)) continue;
                     string issue = RigidMeshConversion.ValidateExplicitConversion(renderer, animations, references,
@@ -232,7 +239,7 @@ namespace Noname.AvatarTools.Meshes
                         context.GetState<OptimizationPolicy>().AllowsSmallNumericalDifferences(renderer.transform, NumericalOptimization.Skinning));
                     if (issue != null) { report.Messages.Add("Rigid renderer retained '" + renderer.name + "': " + issue + "."); continue; }
                     var convertedRenderer = RigidMeshConversion.Convert(renderer, animations, save);
-                    settings.RecordPermissions(convertedRenderer, permissions); converted++;
+                    settings.RecordGrant(convertedRenderer, grant); converted++;
                 }
                 if (converted > 0)
                 {
@@ -263,13 +270,13 @@ namespace Noname.AvatarTools.Meshes
                 animations, references, staticProof, save, shapeProvenance);
             double skinningMilliseconds = phaseWatch.Elapsed.TotalMilliseconds;
             phaseWatch.Restart();
-            var permissionsByRenderer = renderers.ToDictionary(r => (Renderer)r, settings.PermissionsFor);
+            var permissionsByRenderer = renderers.ToDictionary(r => (Renderer)r, settings.GrantFor);
             var mergePolicy = new MeshMergePolicy { ExpandBounds = settings.ExpandBounds,
                 NumericalPolicy = context.GetState<OptimizationPolicy>(),
                 Target = context.GetState<OptimizationBuildEnvironment>().Target,
                 PreserveVertexIds = settings.PreserveVertexIds && runtimeDependenciesOnly,
                 PreserveParticleRandomSequence = settings.PreserveParticleRandomSequence,
-                PermissionsFor = renderer => permissionsByRenderer[renderer], Mutations = mutations };
+                PermissionsFor = renderer => permissionsByRenderer[renderer].Permissions, Mutations = mutations };
             var candidates = new List<MeshMergeCandidate>();
             var memo = context.GetState<OptimizationAnalysis>().Get(typeof(MeshPlanningCache), AnalysisDomain.All, () => new MeshPlanningCache());
             memo.Begin(animations, shaderSources, mergePolicy, reset: converted != 0 || hiddenTriangles != 0 || independentlyRebound != 0);
@@ -319,8 +326,10 @@ namespace Noname.AvatarTools.Meshes
             var pendingVisibility = new MeshMergeAnalysis.PendingVisibility();
             void Assemble(List<MeshMergeCandidate> group)
             {
-                var permissions = group.Aggregate(MeshOptimizationPermissions.All,
-                    (allowed, candidate) => allowed & permissionsByRenderer[candidate.Renderer]);
+                var grant = permissionsByRenderer[group[0].Renderer];
+                for (int i = 1; i < group.Count; ++i)
+                    grant = grant.Intersect(permissionsByRenderer[group[i].Renderer]);
+                var permissions = grant.Permissions;
                 bool reorderSlots = (permissions & MeshOptimizationPermissions.MaterialSlotReordering) != 0;
                 int before = group.Sum(c => c.Renderer.sharedMaterials.Length);
                 bool sameMaterials = MeshMergeAnalysis.HasMergeableMaterialSlots(group, reorderSlots);
@@ -369,7 +378,7 @@ namespace Noname.AvatarTools.Meshes
                         vertexIds.UniformShaders + " uniform shader adapters.");
                 }
                 pendingVisibility.Record(group[0]);
-                settings.RecordPermissions(destination, permissions);
+                settings.RecordGrant(destination, grant);
                 removed += group.Count - 1; slots += before - destination.sharedMaterials.Length; groups++;
                 vertices += oldVertices - destination.sharedMesh.vertexCount; palette += oldPalette - destination.bones.Length;
                 rebound += reboundCount;
@@ -415,7 +424,7 @@ namespace Noname.AvatarTools.Meshes
                 vertices + " unused vertices and " + palette + " unused or duplicate bone-palette entries removed; " +
                 rebound + " static skin-bone entries rebound; " + converted + " rigid renderers converted and " + weighted +
                 " unweighted meshes assigned rigid skinning; material-slot reordering permitted for " +
-                permissionsByRenderer.Values.Count(p => (p & MeshOptimizationPermissions.MaterialSlotReordering) != 0) + " inspected renderers" +
+                permissionsByRenderer.Values.Count(p => (p.Permissions & MeshOptimizationPermissions.MaterialSlotReordering) != 0) + " inspected renderers" +
                 "; " + equivalentVisibility + " groups use equivalent Animator visibility outputs; " + watch.ElapsedMilliseconds + " ms.");
             int changes = groups + converted + weighted + independentlyRebound + hiddenTriangles;
             context.GetState<OptimizationAnalysis>().Invalidate(OptimizationChanges.From(changes,
@@ -548,8 +557,10 @@ namespace Noname.AvatarTools.Meshes
             if (group[0].Avatar != null)
             {
                 var descriptor = group[0].Avatar.GetComponent<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
-                if (descriptor != null && descriptor.faceTrackingMeshes != null)
-                    descriptor.faceTrackingMeshes = descriptor.faceTrackingMeshes.Select(r => r != null && sources.Contains(r) ? destination : r).Distinct().ToList();
+                if (descriptor != null && descriptor.faceTrackingMeshes != null &&
+                    descriptor.faceTrackingMeshes.Any(r => r != null && sources.Contains(r)))
+                    descriptor.faceTrackingMeshes = NativeFaceTracking.MeshSlots(descriptor)
+                        .Select(r => r != null && sources.Contains(r) ? destination : r).Distinct().ToList();
             }
             numericalPolicy?.InheritNumericalConstraints(destination.transform, sources.Select(source => source.transform));
             foreach (var source in sources.Skip(1)) Object.DestroyImmediate(source);

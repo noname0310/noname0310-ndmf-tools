@@ -104,6 +104,45 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void MaterialTagPolicyIntersectsExactNamesAcrossMergedInputs()
+        {
+            var pair = MergePair(); MaterialDescriptor(); root.AddComponent<ALTOTraceAndOptimizeMeshes>();
+            var first = MeshPolicy();
+            CollectionAssert.IsEmpty(first.IgnoredMaterialTags);
+            first.IgnoredMaterialTags = new[] { "_A", "_B", "_A", "", "Queue", "VRCFallback", "RenderType" };
+            MeshPolicy(scope: pair.First.transform).IgnoredMaterialTags = new[] { "_A", "_C" };
+            var context = CaptureMeshPolicy();
+            MeshOptimizationPass.Prepare(context);
+            var state = context.GetState<MeshOptimizationState>();
+            var local = state.GrantFor(pair.First);
+            var broad = state.GrantFor(pair.Second);
+            CollectionAssert.AreEqual(new[] { "_A", "_C" }, local.IgnoredTags);
+            CollectionAssert.AreEqual(new[] { "_A", "_B" }, broad.IgnoredTags);
+            state.RecordGrant(pair.First, local.Intersect(broad));
+            CollectionAssert.AreEqual(new[] { "_A" }, state.GrantFor(pair.First).IgnoredTags);
+            CollectionAssert.IsEmpty(broad.Intersect(default).IgnoredTags);
+        }
+
+        [Test]
+        public void MaterialTagPolicyComparesSetsWithinAScope()
+        {
+            MaterialDescriptor(); root.AddComponent<ALTOTraceAndOptimizeMeshes>();
+            MeshPolicy().IgnoredMaterialTags = new[] { "_A", "_B" };
+            MeshPolicy().IgnoredMaterialTags = new[] { "_B", "_A", "_B" };
+            var state = CaptureMeshPolicy().GetState<MeshOptimizationState>();
+            CollectionAssert.AreEqual(new[] { "_A", "_B" }, state.GrantFor(renderer).IgnoredTags);
+        }
+
+        [Test]
+        public void MaterialTagPolicyRejectsConflictingSetsWithinAScope()
+        {
+            MaterialDescriptor(); root.AddComponent<ALTOTraceAndOptimizeMeshes>();
+            MeshPolicy().IgnoredMaterialTags = new[] { "_A" };
+            MeshPolicy();
+            Assert.Throws<InvalidOperationException>(() => CaptureMeshPolicy());
+        }
+
+        [Test]
         public void ConflictingMeshPoliciesRejectSameScopeWithoutMutatingMeshes()
         {
             var pair = MergePair(); MaterialDescriptor(); root.AddComponent<ALTOTraceAndOptimizeMeshes>();

@@ -48,6 +48,8 @@ namespace Noname.AvatarTools.Installer
         public bool CommonAllowAnimatedMaterialDefaultChanges;
         public bool CommonAllowMaterialSlotReordering;
         public bool CommonAllowRepeatedPassReordering;
+        public bool CommonAllowShaderBasedCulling;
+        public bool CommonAllowBlendedMaterialOrderChanges;
         public bool CommonAllowExternalRenderQueueChanges;
 
         public bool ParameterLayout = true;

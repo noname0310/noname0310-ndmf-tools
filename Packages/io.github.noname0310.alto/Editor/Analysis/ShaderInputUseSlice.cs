@@ -331,10 +331,12 @@ namespace Noname.AvatarTools.Analysis
             while (index < function.End && program.At(index) != ";" && program.At(index) != "}") index++;
             return Math.Min(index + 1, function.End);
         }
-        private void AddRegion(int begin, int end)
+        private void AddRegion(int begin, int end) => IncludeRegion(program, begin, end);
+
+        internal void IncludeRegion(ShaderInputProgram source, int begin, int end)
         {
-            if (program.Tokens.Skip(begin).Take(end - begin).Any(t => string.IsNullOrEmpty(t.File))) LocationsComplete = false;
-            foreach (var group in program.Tokens.Skip(begin).Take(end - begin).Where(t => !string.IsNullOrEmpty(t.File)).GroupBy(t => t.File))
+            if (source.Tokens.Skip(begin).Take(end - begin).Any(t => string.IsNullOrEmpty(t.File))) LocationsComplete = false;
+            foreach (var group in source.Tokens.Skip(begin).Take(end - begin).Where(t => !string.IsNullOrEmpty(t.File)).GroupBy(t => t.File))
                 Regions.Add((group.Key, group.Min(t => t.Line), group.Max(t => t.Line)));
         }
     }

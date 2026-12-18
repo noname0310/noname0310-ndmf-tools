@@ -135,6 +135,12 @@ namespace Noname.AvatarTools.Analysis
             bool stableKeywords = animations.UnsafeReason == null && animations.ForObject(renderer).All(u =>
                 u.Complete && !u.Binding.isPPtrCurve);
             string keywordSignature = stableKeywords ? "stable:" + ShaderKeywordPlan.MaterialSignature(material) : "dynamic";
+            HashSet<ShaderData.Pass> disabled = null;
+            if (stableKeywords && query.VertexStreamOnly)
+            {
+                disabled = ShaderPassSchedule.DisabledPasses(sources.GetPrograms(shader), material, out string passKey);
+                keywordSignature += passKey;
+            }
             var certificateKey = (shader, target.Value, query.Signature, keywordSignature);
             if (inputCertificates.TryGetValue(certificateKey, out var certificates) && certificates.Any(c =>
                 c.All(p => constants.TryGetValue(p.Key, out float value) && FloatBits(value) == p.Value))) return null;
@@ -146,7 +152,7 @@ namespace Noname.AvatarTools.Analysis
             string result;
             try
             {
-                result = InspectCached(shader, target.Value, query, signature, constants, stableKeywords ? material : null, out var observed);
+                result = InspectCached(shader, target.Value, query, signature, constants, stableKeywords ? material : null, out var observed, disabled);
                 if (result == null && observed != null)
                 {
                     if (certificates == null) inputCertificates.Add(certificateKey, certificates = new List<Dictionary<string, int>>());
@@ -243,7 +249,7 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private string Inspect(Shader shader, BuildTarget target, ShaderInputQuery query, IReadOnlyDictionary<string, float> constants, Material material,
-            out HashSet<string> observedConstants, out bool hitLimit)
+            out HashSet<string> observedConstants, out bool hitLimit, HashSet<ShaderData.Pass> disabled)
         {
             hitLimit = false;
             observedConstants = new HashSet<string>(StringComparer.Ordinal);
@@ -252,7 +258,12 @@ namespace Noname.AvatarTools.Analysis
             if (programs.Passes.Count == 0) return Unknown("no inspectable shader programs");
             var backends = Backends(PlayerSettings.GetGraphicsAPIs(target));
             if (backends == null || backends.Length == 0) return Unknown("unverified graphics API coverage");
-            var units = programs.Passes.Where(p => ShaderPassSchedule.MayExecute(p.Pass)).SelectMany(p => Stages.Where(p.Pass.HasShaderStage)
+            var passes = programs.Passes.Where(p => disabled?.Contains(p.Pass) != true &&
+                ShaderPassSchedule.MayExecute(p.Pass)).ToArray();
+            if (query.VertexStreamOnly && passes.Any(p => !p.Pass.HasShaderStage(ShaderType.Vertex)))
+                return Unknown("vertex stream has an unverified input stage");
+            var units = passes.SelectMany(p => Stages.Where(stage =>
+                    (!query.VertexStreamOnly || stage == ShaderType.Vertex) && p.Pass.HasShaderStage(stage))
                 .SelectMany(stage => backends.SelectMany(backend => Tiers.Select(tier => {
                     var id = p.Identifier;
                     if (!passCompilerIdentities.ContainsKey((p.Pass, target)))
@@ -478,6 +489,16 @@ namespace Noname.AvatarTools.Analysis
             UseSliceAnalyses++;
             var timer = Stopwatch.StartNew();
             var slice = ShaderSliceFacts.Get(value, query, entry, CompileProgram);
+            if (query.VertexStreamOnly && (!slice.Complete || !slice.LocationsComplete))
+            {
+                // An unrelated arithmetic helper can defeat value slicing.
+                // A layout proof over the original vertex entry still suffices
+                // when the input is absent. The caller expands its dependencies
+                // over the same variant fixed point as the ordinary value proof.
+                var signature = ShaderPassInputInterface.Analyze(value.Original, value.SourceId,
+                    new Dictionary<ShaderType, string> { [ShaderType.Vertex] = entry }, query);
+                if (signature.Complete && signature.LocationsComplete) slice = signature;
+            }
             UseSliceMilliseconds += timer.Elapsed.TotalMilliseconds;
             useSlices.Add(key, slice, (value.Original?.Length ?? 0) + (value.Specialized?.Length ?? 0));
             return slice;

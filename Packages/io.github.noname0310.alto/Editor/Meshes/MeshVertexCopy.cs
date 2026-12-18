@@ -10,6 +10,18 @@ namespace Noname.AvatarTools.Meshes
     // streams, arbitrary influences, bind poses and every morph frame.
     internal static class MeshVertexCopy
     {
+        // Unity supplies the preceding UV stream when a channel is missing.
+        // A missing source is all zero. A present stream is widened to xy01
+        // or xyz1, which differs from Mesh.GetUVs<Vector4>'s zero padding.
+        // See the native draw cases in SkinnedMeshAssemblyTests.
+        internal static Vector4 ShaderUv(Vector4 value, int dimension)
+        {
+            if (dimension == 0) return Vector4.zero;
+            if (dimension < 3) value.z = 0;
+            if (dimension < 4) value.w = 1;
+            return value;
+        }
+
         internal static void Streams(Mesh source, Mesh output, List<int> vertices)
         {
             output.SetVertexBufferParams(vertices.Count, source.GetVertexAttributes());

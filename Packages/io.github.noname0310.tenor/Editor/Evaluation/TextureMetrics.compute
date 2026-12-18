@@ -40,14 +40,17 @@ float4 _Offset;
 [numthreads(8,8,1)]
 void TrainingSamples(uint3 pos : SV_DispatchThreadID)
 {
-    // Use identical stratified coordinates for every image in a material group.
-    // The sample grid is used for ranking only. Verification scans every mip.
-    uint i=pos.x+pos.y*64;
+    // One 64x64 grid at the top level, or one 16x16 grid per smaller mip.
+    // The sample grid is used for fitting only. Verification scans every mip.
+    uint side = _OriginalLevel == 0 ? 64u : 16u;
+    uint mip = (uint)_OriginalLevel + pos.z;
+    uint i = pos.x + (pos.y + pos.z * side) * side;
     uint x=i*747796405u+2891336453u;
     uint y=(x^(x>>16))*2246822519u;
-    float2 uv=(pos.xy+(float2(x>>16,y>>16)+.5)/65536.0)/64.0;
-    uint2 p=min((uint2)(uv*float2(_Width,_Height)),uint2(_Width-1,_Height-1));
-    _Samples[i]=_Original.Load(int3(p,0));
+    float2 uv=(pos.xy+(float2(x>>16,y>>16)+.5)/65536.0)/side;
+    uint2 size=max(uint2(_Width,_Height)>>mip,1u);
+    uint2 p=min((uint2)(uv*size),size-1u);
+    _Samples[i]=_Original.Load(int3(p,mip));
 }
 
 // Repack after hardware decompression. D3D decodes sRGB to linear before

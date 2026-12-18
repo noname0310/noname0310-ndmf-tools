@@ -105,7 +105,7 @@ namespace Noname.AvatarTools.Tenor
                 case TextureImporterType.NormalMap: return new SurfaceProfile(SurfaceRole.Normal, false);
                 case TextureImporterType.SingleChannel: return new SurfaceProfile(SurfaceRole.Mask, main, blendWeight: weight);
                 case TextureImporterType.Default: break;
-                default: return default;
+                default: return new SurfaceProfile(SurfaceRole.Unknown, main);
             }
             if (normals) return new SurfaceProfile(SurfaceRole.Normal, false);
             if (single || image.format == TextureFormat.BC4 || image.format == TextureFormat.R8)
@@ -117,7 +117,7 @@ namespace Noname.AvatarTools.Tenor
             // Raw data textures and unrecognized importer types stay unknown.
             return !main && UnityEngine.Experimental.Rendering.GraphicsFormatUtility.IsCompressedFormat(image.graphicsFormat)
                 ? new SurfaceProfile(SurfaceRole.Unknown, false, inspectLinear: true, blendWeight: weight)
-                : default;
+                : new SurfaceProfile(SurfaceRole.Unknown, main);
         }
     }
 
@@ -170,6 +170,22 @@ namespace Noname.AvatarTools.Tenor
             return this;
         }
 
+        // Physical limits apply even when the generic image metric permits
+        // a coarser mip than the projected surface metric. Always allow mip
+        // zero so a format change can still save bytes without resizing.
+        internal int SizeLimit(Texture2D source, TextureQualitySettings quality)
+        {
+            int width = source.width, height = source.height;
+            int longest = Math.Max(width, height);
+            int shortest = Math.Min(width, height);
+            int minimum = (int)(Main ? quality.MainMinimum : quality.OtherMinimum);
+            int last = Math.Min(4, source.mipmapCount - 1);
+            int level = 0;
+            while (level < last && (longest >> (level + 1)) >= minimum &&
+                (shortest >> (level + 1)) >= 16) level++;
+            return level;
+        }
+
         // Search in octaves, then test every affected authored mip.
         // Additional candidates require a surface estimate from every use.
         internal int Limit(Texture2D source, TextureQualitySettings quality, TextureFeatures f)
@@ -188,18 +204,13 @@ namespace Noname.AvatarTools.Tenor
             float levels = quality.SmoothMipReduction - edge * quality.DetailProtection;
             if (Role == SurfaceRole.Mask && f.Detail < .004f) levels += .45f;
             if (Main && f.Detail > .003f) levels -= .35f;
-            int minSide = (int)(Main ? quality.MainMinimum : quality.OtherMinimum);
-            int result = 0;
             // A noisy normal map can have high entropy and little angular
             // variation. Measure the decoded angles before giving up.
             if (Role == SurfaceRole.Normal && quality.NormalMipTrials > 0)
                 levels = Mathf.Max(quality.NormalMipTrials, levels);
             if (projection < 1)
                 levels = Mathf.Max(levels, Mathf.Ceil(-Mathf.Log(Mathf.Max(.0625f, projection), 2)));
-            int max = Math.Min(4, Math.Min(Mathf.RoundToInt(levels), source.mipmapCount - 1));
-            while (result < max && (Math.Max(source.width,source.height) >> (result + 1)) >= minSide &&
-                (Math.Min(source.width,source.height) >> (result + 1)) >= 16) result++;
-            return result;
+            return Mathf.Clamp(Mathf.RoundToInt(levels), 0, SizeLimit(source, quality));
         }
 
         private const float OutlierBudget = .28f;

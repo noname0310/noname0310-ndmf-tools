@@ -5,6 +5,7 @@ using System.Globalization;
 using UnityEngine;
 using VRC.Dynamics;
 using VRC.SDK3.Dynamics.Contact.Components;
+using Flag = VRC.Dynamics.ContactReceiver.AdvancedParameter;
 
 namespace Noname.AvatarTools.Analysis
 {
@@ -14,26 +15,63 @@ namespace Noname.AvatarTools.Analysis
     // references; shader-consumer analysis and merge remapping are independent.
     internal static class ContactOutputs
     {
-        private static readonly (ContactReceiver.AdvancedParameter Flag, string[] Suffixes)[] Groups = {
-            (ContactReceiver.AdvancedParameter.SenderType, new[] { ContactReceiver.PARAM_SENDER_TYPE }),
-            (ContactReceiver.AdvancedParameter.SenderLocalPosition, new[] { ContactReceiver.PARAM_SENDER_LOCAL_POSITION_X, ContactReceiver.PARAM_SENDER_LOCAL_POSITION_Y, ContactReceiver.PARAM_SENDER_LOCAL_POSITION_Z }),
-            (ContactReceiver.AdvancedParameter.SenderLossyScale, new[] { ContactReceiver.PARAM_SENDER_LOSSY_SCALE_X, ContactReceiver.PARAM_SENDER_LOSSY_SCALE_Y, ContactReceiver.PARAM_SENDER_LOSSY_SCALE_Z }),
-            (ContactReceiver.AdvancedParameter.SenderVelocity, new[] { ContactReceiver.PARAM_SENDER_VELOCITY_X, ContactReceiver.PARAM_SENDER_VELOCITY_Y, ContactReceiver.PARAM_SENDER_VELOCITY_Z, ContactReceiver.PARAM_SENDER_VELOCITY_MAGNITUDE }),
-            (ContactReceiver.AdvancedParameter.PointSeparation, new[] { ContactReceiver.PARAM_POINT_SEPARATION }),
-            (ContactReceiver.AdvancedParameter.ProximitySpeed, new[] { ContactReceiver.PARAM_PROXIMITY_SPEED })
+        private static readonly (Flag Flag, string[] Suffixes)[] Groups = {
+            (Flag.SenderType, new[] { ContactReceiver.PARAM_SENDER_TYPE }),
+            (Flag.SenderLocalPosition, new[] { ContactReceiver.PARAM_SENDER_LOCAL_POSITION_X, ContactReceiver.PARAM_SENDER_LOCAL_POSITION_Y, ContactReceiver.PARAM_SENDER_LOCAL_POSITION_Z }),
+            (Flag.SenderLossyScale, new[] { ContactReceiver.PARAM_SENDER_LOSSY_SCALE_X, ContactReceiver.PARAM_SENDER_LOSSY_SCALE_Y, ContactReceiver.PARAM_SENDER_LOSSY_SCALE_Z }),
+            (Flag.SenderVelocity, new[] { ContactReceiver.PARAM_SENDER_VELOCITY_X, ContactReceiver.PARAM_SENDER_VELOCITY_Y, ContactReceiver.PARAM_SENDER_VELOCITY_Z, ContactReceiver.PARAM_SENDER_VELOCITY_MAGNITUDE }),
+            (Flag.PointSeparation, new[] { ContactReceiver.PARAM_POINT_SEPARATION }),
+            (Flag.ProximitySpeed, new[] { ContactReceiver.PARAM_PROXIMITY_SPEED })
         };
+
+        // All is -1. Expand it only when editing so reserved bits cannot keep
+        // HasAnyAdvancedParameters true after the last real output disappears.
+        private static readonly Flag DefinedFlags = Enum.GetValues(typeof(Flag)).Cast<Flag>()
+            .Where(f => f != Flag.All).Aggregate(Flag.None, (flags, next) => flags | next);
+        private static readonly Flag KnownFlags = Groups.Aggregate(Flag.CollisionTags, (flags, group) => flags | group.Flag);
 
         internal static IEnumerable<string> Parameters(ContactReceiver receiver)
         {
-            if (string.IsNullOrEmpty(receiver.parameter)) yield break;
+            if (string.IsNullOrWhiteSpace(receiver.parameter)) yield break;
             yield return receiver.parameter;
-            if (receiver.receiverType != ContactReceiver.ReceiverType.Proximity) yield break;
+            if (!receiver.HasAnyAdvancedParameters) yield break;
+            foreach (var output in AdvancedOutputs(receiver)) yield return output.Name;
+        }
+
+        // The SDK initializes every selected output for Constant and OnEnter too.
+        // Only the derivative of proximity needs a Proximity receiver.
+        // https://creators.vrchat.com/common-components/contacts/#advanced-parameters
+        private static IEnumerable<(Flag Group, string Name)> AdvancedOutputs(ContactReceiver receiver)
+        {
             foreach (var group in Groups)
-                if ((receiver.advancedParameters & group.Flag) != 0)
-                    foreach (string suffix in group.Suffixes) yield return receiver.parameter + suffix;
-            if ((receiver.advancedParameters & ContactReceiver.AdvancedParameter.CollisionTags) != 0)
-                foreach (string tag in (receiver.collisionTags ?? new()).Take(16).Where(t => !string.IsNullOrEmpty(t)).Distinct())
-                    yield return receiver.parameter + ContactReceiver.PARAM_COLLISION_TAG_PREFIX + tag;
+            {
+                if (!receiver.HasAdvancedParameter(group.Flag)) continue;
+                if (group.Flag == Flag.ProximitySpeed && receiver.receiverType != ContactReceiver.ReceiverType.Proximity) continue;
+                foreach (string suffix in group.Suffixes) yield return (group.Flag, receiver.parameter + suffix);
+            }
+            if (receiver.HasAdvancedParameter(Flag.CollisionTags) && receiver.collisionTags != null)
+                foreach (string tag in receiver.collisionTags.Take(ContactBase.MAX_COLLISION_TAGS)
+                    .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.Ordinal))
+                    yield return (Flag.CollisionTags, receiver.parameter + ContactReceiver.PARAM_COLLISION_TAG_PREFIX + tag);
+        }
+
+        internal static bool PruneAdvancedOutputs(ContactReceiver receiver, ISet<string> pruned)
+        {
+            if (string.IsNullOrWhiteSpace(receiver.parameter) || !receiver.HasAnyAdvancedParameters) return false;
+            // Channels sharing a flag are indivisible. A missing proof includes
+            // external-only parameters, even when a sibling had a local reader.
+            Flag unused = Flag.None, retained = Flag.None;
+            foreach (var output in AdvancedOutputs(receiver))
+            {
+                if (pruned.Contains(output.Name)) unused |= output.Group;
+                else retained |= output.Group;
+            }
+            if ((unused & ~retained) == Flag.None) return false;
+            // Retain unknown SDK flags. Omit known groups with no outputs, e.g.
+            // ProximitySpeed on Constant or CollisionTags without a valid tag.
+            var enabled = receiver.advancedParameters;
+            receiver.advancedParameters = retained | ((enabled == Flag.All ? DefinedFlags : enabled) & ~KnownFlags);
+            return true;
         }
 
         internal static IEnumerable<Renderer> Targets(ContactReceiver receiver)

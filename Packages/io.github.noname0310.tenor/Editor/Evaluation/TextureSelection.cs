@@ -246,9 +246,7 @@ namespace Noname.AvatarTools.Tenor
             float normalScale = 1f, bool fixedCutout = false)
         {
             selected = default;
-            int max = 0;
-            while (resize && max < 4 && max + 1 < source.mipmapCount &&
-                (Math.Min(source.width, source.height) >> (max + 1)) >= 16) max++;
+            int max = resize ? profile.SizeLimit(source, quality) : 0;
             bool blocks = !nativeOnly && NativeBlocks.Accepts(source, meaning, target);
             bool rgb = !nativeOnly && source.format == TextureFormat.DXT5 && target == BuildTarget.StandaloneWindows64 &&
                 meaning != TextureMeaning.Normal && (channels & TextureChannels.Alpha) == 0;

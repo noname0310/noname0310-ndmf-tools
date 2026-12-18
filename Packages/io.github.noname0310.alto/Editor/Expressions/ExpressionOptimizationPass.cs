@@ -169,7 +169,7 @@ namespace Noname.AvatarTools.Expressions
                             .Where(p => p != null && !p.networkSynced && !keep.Contains(p.name) &&
                                 (localCandidates == null || localCandidates.Contains(p.name))).Select(p => p.name), StringComparer.Ordinal);
                         var sensors = SensorParameterPruning.ApplyChanges(avatar, controllers, objects, policy.Preserved, external,
-                            buildReport.Messages, locals, frozen);
+                            buildReport.Messages, locals, frozen, finalizeContacts: true);
                         changes += sensors.Count;
                         facts.Invalidate(sensors.Domains);
                         var snapshot = new ObjectAnalysisSnapshot(avatar, entries, paths, objects, policy.Preserved, shaders, Read());

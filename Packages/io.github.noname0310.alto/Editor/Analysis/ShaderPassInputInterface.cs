@@ -60,6 +60,12 @@ namespace Noname.AvatarTools.Analysis
                     slice.Names.Add(entry.Value);
                     var stageQuery = QueryForStage(query, entry.Key);
                     if (stageQuery == null) continue;
+                    // Native D3D vertex programs can reuse the same semantic
+                    // family at unrelated indices. Keep the whole family in
+                    // the preprocessor demand. Only a proven single-register
+                    // field can exclude another index in the current sample.
+                    bool vertexStream = stageQuery.VertexStreamOnly && entries.Count == 1;
+                    if (vertexStream) slice.IncludeRegion(program, function.Header, function.Begin);
                     // A later variant can introduce the semantic: the shared
                     // demand always includes queried tokens, even when this
                     // representative has none. Avoid tracking unrelated varying
@@ -87,17 +93,28 @@ namespace Noname.AvatarTools.Analysis
                         if (verified.Contains(type)) return;
                         if (active.Count >= 16 || !active.Add(type) || !program.Structs.TryGetValue(type, out var body))
                             throw new PpException("Unverified shader input type: " + type);
+                        if (vertexStream)
+                        {
+                            slice.Names.Add(type);
+                            slice.IncludeRegion(program, body.Begin, body.End);
+                        }
                         for (int i = body.Begin; i < body.End;)
                         {
                             int begin = i;
                             while (i < body.End && program.At(i) != ";") i++;
                             if (i == body.End) throw new PpException("Incomplete shader input field");
                             int end = i++;
-                            for (int t = begin; t < end; t++)
-                                if (stageQuery.MayDeclareToken(program.At(t))) throw new PpException(ShaderProgramInspection.InputIssue);
                             while (begin < end && Qualifiers.Contains(program.At(begin))) begin++;
                             if (begin + 2 > end || program.Tokens[begin + 1].Kind != PpTokenKind.Identifier)
                                 throw new PpException("Unsupported shader input field");
+                            bool single = vertexStream && begin + 4 == end && program.At(begin + 2) == ":" &&
+                                InterfaceNumericType(program.At(begin));
+                            for (int t = begin; t < end; t++)
+                            {
+                                string token = program.At(t);
+                                if (single && t == end - 1 ? stageQuery.MatchesToken(token) : stageQuery.MayDeclareToken(token))
+                                    throw new PpException(ShaderProgramInspection.InputIssue);
+                            }
                             Type(program.At(begin)); begin += 2;
                             while (begin < end && program.At(begin) == "[")
                             {

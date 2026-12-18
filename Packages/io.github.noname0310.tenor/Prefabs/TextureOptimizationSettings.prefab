@@ -107,6 +107,7 @@ MonoBehaviour:
   ShareWithShaderDecoders: 0
   PackMaterialTextures: 1
   SafetyFallback: 1
+  AllowSecondaryFallbackChanges: 1
   AtlasSize: 256
   PreserveTextures: []
 --- !u!1 &6656344766735263116
@@ -183,5 +184,6 @@ MonoBehaviour:
   ShareWithShaderDecoders: 0
   PackMaterialTextures: 0
   SafetyFallback: 1
+  AllowSecondaryFallbackChanges: 1
   AtlasSize: 256
   PreserveTextures: []

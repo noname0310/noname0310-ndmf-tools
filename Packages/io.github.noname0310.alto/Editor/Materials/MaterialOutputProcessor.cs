@@ -120,6 +120,16 @@ namespace Noname.AvatarTools.Materials
         public virtual bool UsesTextureViews => false;
 
         /// <summary>
+        /// Opt into retaining a smaller native image for a public fallback
+        /// binding when an independent shader view reads the packed image.
+        /// Return the first original mip to retain. Zero keeps the original
+        /// and vetoes packing. All fallback readers must opt in. ALTO retains
+        /// the most detailed request and counts its bytes once per image.
+        /// This never changes UVs, scale, offset, or material ordering.
+        /// </summary>
+        public virtual int TextureViewFallbackMip(MaterialTextureUse input) => 0;
+
+        /// <summary>
         /// Share images across independent material slots. Each source has
         /// one index for every reader, independent of shader and renderer.
         /// ALTO verifies the program rewrites before publishing a group.

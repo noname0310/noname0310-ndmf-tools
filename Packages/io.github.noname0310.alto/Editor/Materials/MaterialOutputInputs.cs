@@ -31,6 +31,7 @@ namespace Noname.AvatarTools.Materials
         internal sealed class Programs
         {
             internal AvatarShaderVariants BundleVariants;
+            internal readonly MaterialShaderSources Sources = new();
             internal readonly Dictionary<Shader, MaterialProgramSource> Direct = new(), Linked = new();
             internal readonly Dictionary<Shader, TextureSamplingAnalysis> Samples = new();
             internal readonly Dictionary<Shader, TextureDimensionReads> Dimensions = new();
@@ -53,16 +54,20 @@ namespace Noname.AvatarTools.Materials
 
         internal MaterialProgramSource Source(Shader shader)
         {
-            if (!programs.Direct.TryGetValue(shader, out var source)) programs.Direct.Add(shader, source = new MaterialProgramSource(shader));
+            if (!programs.Direct.TryGetValue(shader, out var source))
+                programs.Direct.Add(shader, source = new MaterialProgramSource(shader, false, programs.Sources));
             return source;
         }
 
-        internal MaterialProgramSource DrawSource(Shader shader, MaterialMergeStrategy strategy)
+        internal MaterialProgramSource DrawSource(Shader shader, MaterialMergeStrategy strategy, bool requireLinked = false)
         {
-            var source = Source(shader);
-            if (source.Issue == null || strategy != MaterialMergeStrategy.MinimizeMaterialSlots) return source;
+            if (!requireLinked)
+            {
+                var source = Source(shader);
+                if (source.Issue == null || strategy != MaterialMergeStrategy.MinimizeMaterialSlots) return source;
+            }
             if (!programs.Linked.TryGetValue(shader, out var linked))
-                programs.Linked.Add(shader, linked = new MaterialProgramSource(shader, true));
+                programs.Linked.Add(shader, linked = new MaterialProgramSource(shader, true, programs.Sources));
             return linked;
         }
 
