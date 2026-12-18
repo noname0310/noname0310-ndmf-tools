@@ -21,12 +21,13 @@ namespace Noname.AvatarTools.Materials
         internal AvatarShaderVariants ForMaterial(bool instanced) =>
             instanced ? new AvatarShaderVariants(NoLightmaps, false) : this;
 
-        internal static AvatarShaderVariants Capture(BuildTarget target)
+        internal static AvatarShaderVariants Capture(BuildTarget target, GameObject avatar, AvatarAnimationIndex animations)
         {
-            // Only the SDK's standalone prefab bundle has this contract.
-            // Manual bakes can be used in a scene. Do not specialize them.
+            // Only SDK callbacks reach this point. Apply on Play also goes
+            // through the SDK, but its generated shaders belong to a live scene.
+            // Direct NDMF bakes can be used elsewhere and keep all variants.
             if (target != BuildTarget.StandaloneWindows64 || target != EditorUserBuildSettings.activeBuildTarget ||
-                EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer ||
+                BuildPipeline.isBuildingPlayer ||
                 !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal) ||
                 GraphicsSettings.currentRenderPipeline != null || GraphicsSettings.defaultRenderPipeline != null)
                 return default;
@@ -61,6 +62,17 @@ namespace Noname.AvatarTools.Materials
                     }
                     return true;
                 }
+                if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isPlaying)
+                {
+                    // A pending mode change can overlap an ordinary bake. Only
+                    // narrow a clone already in the playing world, on the actual
+                    // graphics backend used to inspect these programs.
+                    if (!EditorApplication.isPlaying || !EditorApplication.isPlayingOrWillChangePlaymode ||
+                        avatar == null || !Application.IsPlaying(avatar) ||
+                        SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11) return default;
+                    return ForPlayMode(avatar, animations, avatar.scene == SceneManager.GetActiveScene() && EmptyLighting() &&
+                        (LightmapSettings.lightProbes == null || LightmapSettings.lightProbes.count == 0));
+                }
                 bool plain = Mode("m_LightmapStripping", "Automatic") && EmptyLighting() ||
                     Mode("m_LightmapStripping", "Custom") && Disabled("Plain") && Disabled("DirCombined") &&
                     Disabled("DynamicPlain") && Disabled("DynamicDirCombined") && Disabled("ShadowMask") && Disabled("Subtractive");
@@ -72,6 +84,26 @@ namespace Noname.AvatarTools.Materials
             catch (Exception) { return default; }
         }
 
+        // No player stripping assumptions in Play Mode. Retain mixed lighting
+        // when any baked data, secondary scene or lightmap assignment could be
+        // observed. A shader generated for these rows cannot be instanced unless
+        // the material opts in. ForMaterial restores that inventory if it does.
+        // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/Renderer-lightmapIndex.html
+        // https://docs.unity3d.com/2022.3/Documentation/Manual/GPUInstancing.html
+        internal static AvatarShaderVariants ForPlayMode(GameObject avatar, AvatarAnimationIndex animations, bool emptyLighting)
+        {
+            if (avatar == null || animations == null || animations.Avatar != avatar || animations.UnsafeReason != null)
+                return default;
+            if (!emptyLighting) return new AvatarShaderVariants(false, true);
+            foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
+                if (renderer.lightmapIndex != -1 || renderer.realtimeLightmapIndex != -1)
+                    return new AvatarShaderVariants(false, true);
+            foreach (var use in animations.Bindings)
+                if (use.Binding.propertyName.IndexOf("lightmap", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return new AvatarShaderVariants(false, true);
+            return new AvatarShaderVariants(true, true);
+        }
+
         private static bool Lightmap(string key) => key is "LIGHTMAP_ON" or "DYNAMICLIGHTMAP_ON" or
             "DIRLIGHTMAP_COMBINED" or "LIGHTMAP_SHADOW_MIXING" or "SHADOWS_SHADOWMASK";
 
@@ -81,6 +113,24 @@ namespace Noname.AvatarTools.Materials
         internal AvatarShaderVariants ForPass(string source, PassType? type)
         {
             if ((!NoLightmaps && !NoInstancing) || string.IsNullOrEmpty(source)) return default;
+            var available = PassDirectives(source);
+            return new AvatarShaderVariants(
+                NoLightmaps && type == PassType.ForwardBase && available.NoLightmaps,
+                NoInstancing && available.NoInstancing);
+        }
+
+        // Only cache facts about the exact imported text. A shared program can
+        // be used by several passes, materials and scenes with different
+        // lightmap or instancing requirements. Reapply those checks on every hit.
+        private static AvatarShaderVariants PassDirectives(string source)
+        {
+            const string kind = AnalysisCacheContracts.PassVariantDirectives;
+            var cache = ContentFactCache.Shared;
+            string key = ContentFactCache.Enabled && source.Length >= 16384
+                ? cache.Key(kind, ContentFactCache.TextDigest(source)) : null;
+            if (key != null && cache.TryRead(kind, key, reader => reader.ReadByte(), out byte flags) && flags <= 3)
+                return new AvatarShaderVariants((flags & 1) != 0, (flags & 2) != 0);
+
             bool forward = false, instancing = false, customLightmap = false, customInstancing = false, unknown = false;
             void Visit(IEnumerable<PpInstruction> instructions, bool conditional)
             {
@@ -105,9 +155,11 @@ namespace Noname.AvatarTools.Materials
             }
             try { Visit(new PpDocument("<shader bundle declarations>", source).Body, false); }
             catch (PpException) { return default; }
-            return unknown ? default : new AvatarShaderVariants(
-                NoLightmaps && type == PassType.ForwardBase && forward && !customLightmap,
-                NoInstancing && instancing && !customInstancing);
+            if (unknown) return default;
+            var result = new AvatarShaderVariants(forward && !customLightmap, instancing && !customInstancing);
+            if (key != null)
+                cache.Store(kind, key, writer => writer.Write((byte)((result.NoLightmaps ? 1 : 0) | (result.NoInstancing ? 2 : 0))));
+            return result;
         }
 
         internal bool Excludes(string name) => NoLightmaps && Lightmap(name) || NoInstancing && name == "INSTANCING_ON";

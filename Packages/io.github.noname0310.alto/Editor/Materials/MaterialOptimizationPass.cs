@@ -130,7 +130,7 @@ namespace Noname.AvatarTools.Materials
         // ordinary mesh pass before assigning irreversible material rows.
         internal static void PackFinal(BuildContext context, IDictionary<object, VirtualAnimatorController> entries,
             ResolvedParameterPolicy policy, Func<IReadOnlyDictionary<string, string>> paths, Action<Object> save, Action settle,
-            bool sdkAvatarBundle = false)
+            bool sdkPreprocess = false)
         {
             var state = context.GetState<MaterialOptimizationState>();
             if (state.Scope == null || policy.Uncertain || !state.OptimizeTextures && !state.MergeSlots && state.Processor == null) return;
@@ -142,10 +142,7 @@ namespace Noname.AvatarTools.Materials
             var meshes = context.GetState<Meshes.MeshOptimizationState>();
             bool Eligible(Renderer r) => state.Scope.Contains(r.transform) && !objects.Protected(r) && !ProtectedInput(state, r);
             bool Preserved(Material m) => state.Preserved.Contains(ObjectRegistry.GetReference(m));
-            var programs = new MaterialOutputInputs.Programs
-            {
-                BundleVariants = sdkAvatarBundle ? AvatarShaderVariants.Capture(target) : default
-            };
+            var programs = new MaterialOutputInputs.Programs { SdkPreprocess = sdkPreprocess };
             bool dirty = false;
             OptimizationChanges Pack()
             {

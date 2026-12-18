@@ -26,6 +26,36 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             assets.Clear();
         }
 
+        [Test]
+        public void ScalarDeclarationIndexPreservesAliasesAndDefersConflictsToTheRequestedName()
+        {
+            const string code = @"
+#define KIND uint
+#define KIND uint
+#define UNCERTAIN int
+#define UNCERTAIN bool
+#define FUNCTION(arg) int
+#define VECTOR unsigned int
+#define DISABLED uint
+#undef DISABLED
+int _One; bool _Two; KIND _Three; KIND _Three;
+UNCERTAIN _Four; FUNCTION _Five; VECTOR _Six;
+#if VARIANT
+int _Conflict;
+#else
+uint _Conflict;
+#endif
+float _Other; int _Array[2]; float f(){ return _One; }";
+            var program = new MaterialProgramSource.Program(code, 0, code.Length, "", "", true);
+            Assert.AreEqual("int", program.ScalarType("_One"));
+            Assert.AreEqual("bool", program.ScalarType("_Two"));
+            Assert.AreEqual("uint", program.ScalarType("_Three"));
+            foreach (string name in new[] { "_Four", "_Five", "_Six", "_Other", "_Array", "_Absent" })
+                Assert.IsNull(program.ScalarType(name), name);
+            Assert.Throws<InvalidOperationException>(() => program.ScalarType("_Conflict"));
+            Assert.AreEqual("uint", program.ScalarType("_Three"));
+        }
+
         private const string Source = @"Shader ""Hidden/ALTO/DrawTest"" {
 Properties {
     _Face (""Face"", Float) = 0

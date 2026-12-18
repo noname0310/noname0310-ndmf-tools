@@ -67,6 +67,9 @@ namespace Noname.AvatarTools.Materials
                     i = end - 1;
                 }
                 Tokens = code.ToArray();
+                // Linked programs also need the original macro bodies for row
+                // routing. Reuse this token stream while its offsets are live.
+                if (linked) replacements = ReadDefinitions(raw);
             }
 
             // Retain original offsets inside replacement lists. A macro is
@@ -81,11 +84,10 @@ namespace Noname.AvatarTools.Materials
                 internal int End;
             }
 
-            internal List<Macro> Macros => replacements ??= ReadDefinitions();
-            private List<Macro> ReadDefinitions()
+            internal List<Macro> Macros => replacements ??= ReadDefinitions(PpLexer.Lex(Body, trackOffsets: true));
+            private static List<Macro> ReadDefinitions(List<PpToken> raw)
             {
                 var list = new List<Macro>();
-                var raw = PpLexer.Lex(Body, trackOffsets: true);
                 for (int i = 0; i + 2 < raw.Count; i++)
                 {
                     if (raw[i].Text != "#" || raw[i + 1].Text != "define") continue;
@@ -119,6 +121,50 @@ namespace Noname.AvatarTools.Materials
                     });
                 }
                 return list;
+            }
+
+            // Linked includes can contain hundreds of thousands of tokens.
+            // Index the same lexical declaration patterns once per program,
+            // including inactive branches. Report conflicts only for names
+            // actually requested by the material, as in the per-field scan.
+            private Dictionary<string, string> scalarTypes;
+
+            internal string ScalarType(string name)
+            {
+                if (!Identifiers.Contains(name)) return null;
+                scalarTypes ??= IndexScalarTypes();
+                if (!scalarTypes.TryGetValue(name, out var type)) return null;
+                return type ?? throw new InvalidOperationException("conflicting scalar declarations " + name);
+            }
+
+            private Dictionary<string, string> IndexScalarTypes()
+            {
+                var result = new Dictionary<string, string>(StringComparer.Ordinal);
+                Dictionary<string, string> aliases = null;
+                for (int i = 2; i < Tokens.Length; i++)
+                {
+                    if (Tokens[i].Text != ";") continue;
+                    string type = Tokens[i - 2].Text;
+                    if (Definitions.Contains(type))
+                    {
+                        if (aliases == null)
+                        {
+                            aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+                            foreach (var macro in Macros)
+                                if (macro.Parameters == null && macro.Tokens.Length == 1)
+                                    Record(aliases, macro.Name, macro.Tokens[0].Text);
+                        }
+                        if (!aliases.TryGetValue(type, out type)) continue;
+                    }
+                    if (type is "int" or "uint" or "bool") Record(result, Tokens[i - 1].Text, type);
+                }
+                return result;
+
+                static void Record(Dictionary<string, string> map, string key, string value)
+                {
+                    if (map.TryGetValue(key, out var old) && old != value) value = null;
+                    map[key] = value;
+                }
             }
 
             internal IEnumerable<PpToken[]> Expressions(string name)

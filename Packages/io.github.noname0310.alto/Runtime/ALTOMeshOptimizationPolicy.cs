@@ -17,6 +17,10 @@ namespace Noname.AvatarTools
         [Tooltip("Allow mesh optimization without proving that shaders are independent of mesh IDs and skinning inputs. Vertex/primitive IDs, bone indices and skinning weights may change, affecting index-based masks, deformation and other effects. Also permits shaders whose input usage could not be verified. Other compatibility checks still apply.")]
         public bool AllowShaderIndexChanges;
 
+        [InspectorName("Assume NaN Positions Hide Triangles")]
+        [Tooltip("Let Remove Permanently Hidden Geometry discard a triangle if any skinned vertex position is always NaN. This assumes the shader and GPU hide it, even when the target cannot guarantee that behavior. Animated visibility and mesh consumers are still checked.")]
+        public bool AssumeNaNPositionsHideTriangles;
+
         [Tooltip("Allow renderers driven by the same material animation to merge despite different animated starting values. The retained renderer supplies the starting values, including during partial-weight blending and default restoration. Unanimated properties and channels must remain unchanged.")]
         public bool AllowAnimatedMaterialDefaultChanges;
 

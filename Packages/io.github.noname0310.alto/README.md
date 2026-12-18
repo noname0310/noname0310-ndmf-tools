@@ -910,17 +910,18 @@ processors.
 - **Remove Unused Mesh Data** removes vertices referenced by no submesh and
   unused or duplicate bone-palette entries. Retained vertices keep their full
   skinning influences and every morph frame. It can also run without merging.
-- **Remove Permanently Hidden Geometry**, enabled by default, removes triangles
-  only after proving they cannot render through every remaining deformation and
-  relevant shader pass. Coincident corners and supported nonfinite hiding have
-  separate proofs; a NaN transform alone never permits deletion. Nonfinite hiding
-  currently requires verified Windows D3D programs and skinning. All-pass vertex
-  verification currently requires a Windows Editor and a D3D target; unsupported
-  targets retain the triangles. Vertex numbering
-  and culling bounds are retained; ordinary index-preserving compaction may run
-  afterward. Primitive-ID readers, geometry generation, external mesh consumers,
-  changed culling behavior and unknown shader outputs prevent deletion. This proof
-  is separate from sampled occlusion.
+- **Remove Permanently Hidden Geometry**, enabled by default, checks coincident
+  corners and permanently hidden skinned vertices separately. On supported
+  Windows D3D programs, a triangle with one affected corner can be removed
+  when every applicable pass propagates NaN to the projected X or Y coordinate.
+  Proofs that require all three corners to be hidden still require all three.
+  An unverified output keeps the triangle unless the mesh policy below
+  explicitly permits the NaN assumption. Ordinary finite BlendShape offsets
+  alone do not imply permanent hiding.
+  Vertex numbering and culling bounds are retained. Index-preserving compaction
+  may run afterward. Primitive ID readers, geometry generation, external mesh
+  consumers and visibility side effects can still prevent deletion. Sampled
+  occlusion is a separate operation.
 - **Preserve Vertex IDs**, enabled by default, extends final mesh assembly to
   shaders that read `SV_VertexID`. Vertex storage order is independent of the
   destination renderer, its original morph indices and material draw order.
@@ -1088,6 +1089,14 @@ new permissions to geometry from another scope.
   Requires renderer merging and the coordinate-space relaxation on that platform.
   Mesh swaps, external readers and bindings that would become newly active remain
   protected. MeshRenderer morphs remain unevaluated; existing SMR morphs survive.
+
+- **Assume NaN Positions Hide Triangles** allows **Remove Permanently Hidden
+  Geometry** to discard a triangle when skinning always produces a NaN position
+  at any corner. ALTO still checks animation, mesh consumers and draw topology.
+  This setting assumes the vertex shader and GPU keep the triangle invisible.
+  A shader that reconstructs a finite position or a backend that does not
+  propagate NaN can render differently. The Mobile template enables it.
+  The Common template and new standalone policies leave it off.
 
 - **Allow Shader Index Changes** skips the shader mesh-input independence proof
   during eligible mesh assembly and rigid conversion. It is off by default on
@@ -1434,8 +1443,13 @@ take considerably longer on shaders with many lighting and stereo variants.
 On Unity 2022.3, the Windows SDK bundle path can skip lighting and
 instancing combinations excluded by the built-in Direct3D 11 pipeline's
 [variant stripping settings](https://docs.unity3d.com/2022.3/Documentation/Manual/class-GraphicsSettings.html).
-Manual bakes and Play Mode keep the wider validation scope. ALTO never
-removes shader variants from the bundle.
+For SDK builds in Play Mode on the same Windows editor and graphics backend,
+ALTO uses the live scene when checking generated material rows. It can skip
+unused built-in lightmap combinations when the scene, renderers and animation
+bindings rule them out. Instanced materials keep their instancing variants.
+Only declarations made through recognized Unity shortcuts qualify. Manual
+bakes keep the wider validation scope. These checks leave the shader variants
+in the bundle unchanged.
 
 ALTO verifies each generated shader's layout on every build. It can reuse
 a completed pass and stage check if the shader dependencies, compiler
@@ -2000,8 +2014,12 @@ Policy. Existing **Optimize Zero Reset Animations** settings carry over
 automatically, including when the option was disabled.
 
 **Freeze Constant Animated BlendShapes** (enabled by default) also bakes shapes
-whose complete animation output is proved constant. Changing their authored
-starting weights requires Optimization Policy permission. MMD and descriptor
+whose complete animation output is proved constant. For a flat FX state
+machine, a fixed first matching Entry transition to the default state can
+rule out later fallback states when the default has no possible exit and no
+Any State transition can intervene. This applies from the first frame.
+Disabling **Ignore Unreachable States** includes every state in the check.
+Changing authored starting weights requires Optimization Policy permission. MMD and descriptor
 interfaces, native facial tracking, exclusions and external mesh consumers remain
 protected. Per-shape permissions are retained through known mesh rewrites; an
 external merge without a complete source map uses the conservative combination

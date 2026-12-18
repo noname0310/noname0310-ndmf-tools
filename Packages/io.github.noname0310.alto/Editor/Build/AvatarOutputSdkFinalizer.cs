@@ -204,7 +204,7 @@ namespace Noname.AvatarTools.Build
                         saveForTests ?? saver.SaveAsset, SettleOutputs);
                 if (!prepareTransport)
                     Materials.MaterialOptimizationPass.PackFinal(session.Context, finalEntries, policy, null,
-                        saveMaterial, SettleOutputs, sdkAvatarBundle: saveForTests == null);
+                        saveMaterial, SettleOutputs, sdkPreprocess: saveForTests == null);
                 MaterialAtlas.MaterialAtlasPass.ValidateOmittedInputs(session.Context, finalEntries, null, policy.Preserved);
             }
             finally

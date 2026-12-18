@@ -17,7 +17,8 @@ namespace Noname.AvatarTools.Analysis
         private readonly VirtualLayer[] layers;
         private readonly Dictionary<VirtualLayer, bool> unsafeClips = new(), blendingStates = new(), finiteTransitions = new(), laterDefaults = new();
         private readonly Dictionary<(VirtualAnimatorController, VirtualLayer), bool> changingWeights = new();
-        private readonly Dictionary<VirtualLayer, VirtualState[]> outputs = new(), reachableStates = new(), allStates = new();
+        private readonly Dictionary<VirtualLayer, VirtualState[]> outputs = new(), outputsFromStartup = new();
+        private readonly Dictionary<VirtualLayer, VirtualState[]> reachableStates = new(), allStates = new();
         private WeightControls weightControls;
 
         internal FxPropertyOutput(IDictionary<object, VirtualAnimatorController> entries, AnimatorReachability analysis)
@@ -144,33 +145,42 @@ namespace Noname.AvatarTools.Analysis
                 }
                 if (readsDefaults) { reason = "a later Write Defaults layer can expose the original value"; return false; }
             }
-            if (includeInitialOutputs || includeUnreachableOutputs)
+            if (includeUnreachableOutputs)
             {
                 using var stateCost = AnalysisCost.Measure("FX layer/initial or unreachable state enumeration");
-                if (!includeUnreachableOutputs) states = ReachableStates(layer);
-                else if (!allStates.TryGetValue(layer, out states))
+                if (!allStates.TryGetValue(layer, out states))
                     allStates[layer] = states = layer.AllReachableNodes().OfType<VirtualState>().Distinct().ToArray();
             }
-            else if (!outputs.TryGetValue(layer, out states))
+            else
             {
-                AnalysisCost.Count("FX layer/final state cache miss");
-                outputs[layer] = states = OutputStates(layer, analysis);
+                var cache = includeInitialOutputs ? outputsFromStartup : outputs;
+                if (!cache.TryGetValue(layer, out states))
+                {
+                    AnalysisCost.Count("FX layer/final state cache miss");
+                    cache[layer] = states = OutputStates(layer, analysis, ReachableStates(layer), includeInitialOutputs);
+                }
+                else AnalysisCost.Count("FX layer/final state cache hit");
             }
-            else AnalysisCost.Count("FX layer/final state cache hit");
             // Missing tracks can expose lower layers, even with Write Defaults.
             // Require explicit output instead of assuming the original scene value.
             if (states.Length == 0) { reason = "no proven reachable writer state"; return false; }
             return true;
         }
 
-        internal static VirtualState[] OutputStates(VirtualLayer layer, AnimatorReachability analysis)
+        internal static VirtualState[] OutputStates(VirtualLayer layer, AnimatorReachability analysis) =>
+            OutputStates(layer, analysis, layer.AllReachableNodes().OfType<VirtualState>()
+                .Where(analysis.IsReachable).Distinct().ToArray(), false);
+
+        private static VirtualState[] OutputStates(VirtualLayer layer, AnimatorReachability analysis,
+            VirtualState[] states, bool includeInitialOutputs)
         {
             using var cost = AnalysisCost.Measure("FX layer/final state proof");
-            var states = layer.AllReachableNodes().OfType<VirtualState>().Where(analysis.IsReachable).Distinct().ToArray();
             var machine = layer.StateMachine;
-            if (analysis.FallbackReason != null || machine == null || machine.StateMachines.Count != 0) return states;
+            if (states.Length < 2 || analysis.FallbackReason != null || machine == null || machine.StateMachines.Count != 0)
+                return states;
             var any = Enabled(machine.AnyStateTransitions).Where(analysis.CanTake).ToArray();
-            if (any.Length == 0) return AfterInitialTransition(machine, states, analysis);
+            if (any.Length == 0) return EntryOutputs(machine, states, analysis, includeInitialOutputs);
+            if (includeInitialOutputs) return states;
             var first = any[0]; var target = first.DestinationState;
             if (target == null || !states.Contains(target) || !Immediate(first, analysis)) return states;
             bool GoesToTarget(VirtualTransitionBase transition) => !transition.IsExit &&
@@ -184,19 +194,21 @@ namespace Noname.AvatarTools.Analysis
             return new[] { target };
         }
 
-        private static VirtualState[] AfterInitialTransition(VirtualStateMachine machine, VirtualState[] states,
-            AnimatorReachability analysis)
+        private static VirtualState[] EntryOutputs(VirtualStateMachine machine, VirtualState[] states,
+            AnimatorReachability analysis, bool includeInitialOutputs)
         {
             var initial = machine.DefaultState;
             if (initial == null || !states.Contains(initial)) return states;
             var first = Enabled(initial.Transitions).FirstOrDefault(analysis.CanTake);
             var entry = Enabled(machine.EntryTransitions).FirstOrDefault(analysis.CanTake);
-            // A flat machine can start at the default state or select an Entry edge.
-            // If both select the same absorbing state, later fallback edges cannot
-            // expose a lower layer. Keep the full graph for behaviour reachability.
+            // Both startup paths select the same state when the first possible
+            // Entry edge is guaranteed to select the default. With no way out,
+            // later Entry fallbacks cannot contribute even on the first frame.
+            // Keep behaviour reachability and the underlying state graph intact.
             if (first == null && entry != null && !entry.IsExit && entry.DestinationStateMachine == null &&
                 entry.DestinationState == initial && Guaranteed(entry, analysis)) return new[] { initial };
-            if (first == null || !Immediate(first, analysis)) return states;
+            // The remaining proof can discard a transient startup output.
+            if (includeInitialOutputs || first == null || !Immediate(first, analysis)) return states;
             // Entry selection is used only after an actual Exit transition. Unity
             // does not necessarily select the matching Entry edge on startup.
             VirtualState Destination(VirtualTransitionBase transition)

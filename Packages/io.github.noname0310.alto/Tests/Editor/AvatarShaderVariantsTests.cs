@@ -3,10 +3,42 @@ using System.Linq;
 using Noname.AvatarTools.Analysis;
 using Noname.AvatarTools.Materials;
 using NUnit.Framework;
+using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
+    public sealed partial class BlendShapeOptimizationTests
+    {
+        [Test]
+        public void AvatarShaderVariants_OnlyProjectsLightingForCurrentUnmappedAvatar()
+        {
+            var index = FrameIndex();
+            var scene = AvatarShaderVariants.ForPlayMode(root, index, true);
+            Assert.That(scene.NoLightmaps && scene.NoInstancing, Is.True);
+            Assert.That(scene.ForMaterial(true).NoInstancing, Is.False);
+            Assert.That(AvatarShaderVariants.ForPlayMode(root, index, false).NoLightmaps, Is.False);
+            Assert.That(AvatarShaderVariants.ForPlayMode(PolicyChild("Other"), index, true).NoLightmaps, Is.False);
+            Assert.That(AvatarShaderVariants.ForPlayMode(root, null, true).NoInstancing, Is.False);
+            var mapped = PolicyChild("Mapped").AddComponent<MeshRenderer>();
+            mapped.gameObject.SetActive(false);
+            mapped.lightmapIndex = 0;
+            Assert.That(AvatarShaderVariants.ForPlayMode(root, index, true).NoLightmaps, Is.False);
+            mapped.lightmapIndex = -1;
+            mapped.realtimeLightmapIndex = 0;
+            Assert.That(AvatarShaderVariants.ForPlayMode(root, index, true).NoLightmaps, Is.False);
+        }
+
+        [Test]
+        public void AvatarShaderVariants_DynamicLightmapBindingsKeepLightingPermutations()
+        {
+            var clip = Clip();
+            clip.SetCurve("", typeof(SkinnedMeshRenderer), "m_LightmapIndex", AnimationCurve.Linear(0, 0, 1, 1));
+            var index = FrameIndex(clip);
+            Assert.That(AvatarShaderVariants.ForPlayMode(root, index, true).NoLightmaps, Is.False);
+        }
+    }
+
     public class AvatarShaderVariantsTests
     {
         private const string Shortcuts = "#pragma multi_compile_fwdbase\n#pragma multi_compile_instancing\n";
@@ -21,6 +53,25 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var projected = settings.ForMaterial(true).ForPass(Shortcuts, PassType.ForwardBase);
             Assert.That(projected.Excludes("INSTANCING_ON"), Is.False);
             Assert.That(projected.Excludes("LIGHTMAP_ON"), Is.True);
+        }
+
+        [Test]
+        public void ReusablePassFactsStillHonorEachDrawAndEveryDirective()
+        {
+            var source = Shortcuts + "//" + new string('x', 17000) + "\n";
+            var settings = new AvatarShaderVariants(true, true);
+            var first = settings.ForPass(source, PassType.ForwardBase);
+            Assert.That(first.NoLightmaps && first.NoInstancing, Is.True);
+            var shadow = settings.ForPass(source, PassType.ShadowCaster);
+            Assert.That(shadow.NoLightmaps, Is.False);
+            Assert.That(shadow.NoInstancing, Is.True);
+            var instanced = settings.ForMaterial(true).ForPass(source, PassType.ForwardBase);
+            Assert.That(instanced.NoLightmaps, Is.True);
+            Assert.That(instanced.NoInstancing, Is.False);
+            Assert.That(new AvatarShaderVariants(false, true).ForPass(source, PassType.ForwardBase).NoLightmaps, Is.False);
+            var edited = settings.ForPass(source + "#pragma multi_compile _ LIGHTMAP_ON\n", PassType.ForwardBase);
+            Assert.That(edited.NoLightmaps, Is.False);
+            Assert.That(edited.NoInstancing, Is.True);
         }
 
         [TestCase("LIGHTMAP_ON")]

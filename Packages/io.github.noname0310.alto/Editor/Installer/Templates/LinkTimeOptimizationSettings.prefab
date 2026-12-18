@@ -171,6 +171,7 @@ MonoBehaviour:
   ConvertRigidMeshes: 1
   AllowTransparentSortingChanges: 1
   AllowShaderIndexChanges: 1
+  AssumeNaNPositionsHideTriangles: 1
   AllowAnimatedMaterialDefaultChanges: 1
   AllowMaterialSlotReordering: 1
   AllowRepeatedPassReordering: 0
@@ -380,6 +381,7 @@ MonoBehaviour:
   ConvertRigidMeshes: 1
   AllowTransparentSortingChanges: 0
   AllowShaderIndexChanges: 0
+  AssumeNaNPositionsHideTriangles: 0
   AllowAnimatedMaterialDefaultChanges: 0
   AllowMaterialSlotReordering: 0
   AllowRepeatedPassReordering: 0

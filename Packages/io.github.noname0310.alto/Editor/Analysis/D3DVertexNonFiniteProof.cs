@@ -8,12 +8,13 @@ using System.Text.RegularExpressions;
 namespace Noname.AvatarTools.Analysis
 {
     // A bounded relational proof over Unity's actual compiled vertex program.
-    // POSITION.xyz is NaN at every corner; its payload is deliberately unknown.
+    // A certified corner supplies NaN in POSITION.xyz with an unknown payload.
     // Other varying inputs cannot enter the position result. Equal finite values
     // may have different zero signs; bitwise control and reciprocal operations
     // must not turn that distinction into differing finite positions. Float arithmetic
     // can retain NaN or erase it to a draw-uniform result under driver refactoring:
-    // both outcomes are nondrawing when every position lane satisfies this proof.
+    // Both outcomes are nondrawing when all three corners are certified. With
+    // fewer corners we separately require NaN to survive in a screen coordinate.
     // Integer reinterpretation/conversion of a NaN is not an equality proof.
     internal static class D3DVertexNonFiniteProof
     {
@@ -23,12 +24,29 @@ namespace Noname.AvatarTools.Analysis
         // ExactOrNaN additionally fixes the finite zero sign. A predicate is a
         // draw-uniform integer mask containing exactly 0 or 0xffffffff.
         private enum Value : byte { Unknown, Uniform, Predicate, EqualOrNaN, ExactOrNaN }
+
+        // Keep this independent of equality between corners. For example, sat(NaN)
+        // is always the same zero but can produce a visible mixed triangle.
+        private enum Flow : byte
+        {
+            Unknown, Coefficient, Offset, UniformIndex, PositiveNormal, Zero, ZeroOrNaN,
+            PositiveTerm, NegativeTerm, NaN
+        }
+        private readonly struct Lane
+        {
+            internal readonly Value Relation;
+            internal readonly Flow Source;
+            internal bool IsNaN => MustBeNaN(Source);
+            internal Lane(Value relation, Flow source = Flow.Unknown) { Relation = relation; Source = source; }
+        }
+
         private sealed class Branch
         {
-            internal Dictionary<string, Value[]> Before, Then;
+            internal Dictionary<string, Lane[]> Before, Then;
         }
 
         private static readonly Regex Register = new(@"^([rvo]\d+)(?:\.([xyzw]{1,4}))?$", RegexOptions.CultureInvariant);
+        private static readonly Regex Precise = new(@"^\[precise(?:\(([xyzw]{1,4})\))?\]\s+(.+)$", RegexOptions.CultureInvariant);
         private static readonly Regex Buffer = new(@"^cb\d+\[(\d+|[rvo]\d+\.[xyzw](?:\s*\+\s*\d+)?)\](?:\.[xyzw]{1,4})?$", RegexOptions.CultureInvariant);
         private static readonly HashSet<string> FloatUnary = new(StringComparer.Ordinal)
             { "exp", "frc", "log", "rcp", "round_ne", "round_ni", "round_pi", "round_z", "rsq", "sqrt" };
@@ -88,7 +106,12 @@ namespace Noname.AvatarTools.Analysis
             => TryProve(bytecode, out issue, out disassembly, out _);
 
         internal static bool TryProve(byte[] bytecode, out string issue, out string disassembly, out uint positionMinimumPrecision)
+            => TryProve(bytecode, out issue, out disassembly, out positionMinimumPrecision, out _);
+
+        internal static bool TryProve(byte[] bytecode, out string issue, out string disassembly,
+            out uint positionMinimumPrecision, out bool anyCorner)
         {
+            anyCorner = false;
             issue = null; disassembly = null; positionMinimumPrecision = 0;
             IntPtr reflection = IntPtr.Zero, blob = IntPtr.Zero;
             try
@@ -102,7 +125,7 @@ namespace Noname.AvatarTools.Analysis
                 { issue = "unsupported native vertex bytecode"; return false; }
                 if (description.BarrierInstructions != 0 || description.InterlockedInstructions != 0 || description.TextureStoreInstructions != 0)
                 { issue = "vertex program has observable memory effects"; return false; }
-                var registers = new Dictionary<string, Value[]>(StringComparer.Ordinal);
+                var registers = new Dictionary<string, Lane[]>(StringComparer.Ordinal);
                 for (uint i = 0; i < description.InputParameters; i++)
                 {
                     if (Method<Parameter>(reflection, 7)(reflection, i, out var input) < 0 || input.SemanticName == IntPtr.Zero)
@@ -111,15 +134,15 @@ namespace Noname.AvatarTools.Analysis
                     if (string.Equals(semantic, "POSITION", StringComparison.OrdinalIgnoreCase) && input.SemanticIndex == 0)
                         positionMinimumPrecision |= input.MinPrecision;
                     if (!registers.TryGetValue("v" + input.Register, out var values))
-                        registers.Add("v" + input.Register, values = new Value[4]);
+                        registers.Add("v" + input.Register, values = new Lane[4]);
                     for (int lane = 0; lane < 4; lane++)
                     {
                         if ((input.Mask & (1 << lane)) == 0) continue;
                         if (string.Equals(semantic, "POSITION", StringComparison.OrdinalIgnoreCase) &&
                             input.SemanticIndex == 0 && input.ComponentType == 3)
-                            values[lane] = lane == 3 ? Value.Uniform : Value.EqualOrNaN;
+                            values[lane] = lane == 3 ? new Lane(Value.Uniform, Flow.Coefficient) : new Lane(Value.EqualOrNaN, Flow.PositiveTerm);
                         else if (string.Equals(semantic, "SV_InstanceID", StringComparison.OrdinalIgnoreCase))
-                            values[lane] = Value.Uniform;
+                            values[lane] = new Lane(Value.Uniform, Flow.UniformIndex);
                     }
                 }
                 string position = null;
@@ -145,7 +168,7 @@ namespace Noname.AvatarTools.Analysis
                 byte[] bytes = new byte[(int)length];
                 Marshal.Copy(Method<BlobPointer>(blob, 3)(blob), bytes, 0, bytes.Length);
                 disassembly = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
-                return Evaluate(disassembly, position, registers, out issue);
+                return Evaluate(disassembly, position, registers, out issue, out anyCorner);
             }
             catch (Exception exception) { issue = "native nonfinite position proof failed: " + exception.GetType().Name; return false; }
             finally
@@ -155,8 +178,11 @@ namespace Noname.AvatarTools.Analysis
             }
         }
 
-        private static bool Evaluate(string program, string position, Dictionary<string, Value[]> registers, out string issue)
+        private static bool Evaluate(string program, string position, Dictionary<string, Lane[]> registers,
+            out string issue, out bool anyCorner)
         {
+            anyCorner = false;
+            bool refactoring = false;
             issue = null; bool returned = false; var branches = new Stack<Branch>();
             foreach (string raw in program.Split('\n'))
             {
@@ -170,6 +196,8 @@ namespace Noname.AvatarTools.Analysis
                 string operands = separator < 0 ? "" : line.Substring(separator + 1).Trim();
                 if (opcode.StartsWith("dcl_", StringComparison.Ordinal))
                 {
+                    if (opcode == "dcl_globalFlags" && operands.IndexOf("refactoringAllowed", StringComparison.OrdinalIgnoreCase) >= 0)
+                        refactoring = true;
                     if (opcode.IndexOf("uav", StringComparison.Ordinal) >= 0)
                     { issue = "vertex program declares writable memory"; return false; }
                     continue;
@@ -178,7 +206,7 @@ namespace Noname.AvatarTools.Analysis
                 var args = Split(operands);
                 if (opcode == "if_nz" || opcode == "if_z")
                 {
-                    if (args.Length != 1 || !IsUniform(Read(args[0], 0, registers)) || branches.Count >= 32)
+                    if (args.Length != 1 || !IsUniform(Read(args[0], 0, registers).Relation) || branches.Count >= 32)
                     { issue = "vertex control flow depends on an unverified input"; return false; }
                     branches.Push(new Branch { Before = Clone(registers) }); continue;
                 }
@@ -201,11 +229,19 @@ namespace Noname.AvatarTools.Analysis
                 if (opcode == "nop") continue;
                 bool saturate = opcode.EndsWith("_sat", StringComparison.Ordinal);
                 if (saturate) opcode = opcode.Substring(0, opcode.Length - 4);
+                string precise = refactoring ? "" : "xyzw";
+                if (args.Length != 0 && args[0].StartsWith("[", StringComparison.Ordinal))
+                {
+                    var annotation = Precise.Match(args[0]);
+                    if (!annotation.Success) { issue = "unsupported vertex destination annotation"; return false; }
+                    precise = annotation.Groups[1].Success ? annotation.Groups[1].Value : "xyzw";
+                    args[0] = annotation.Groups[2].Value;
+                }
                 if (args.Length < 2 || !Register.IsMatch(args[0]) || args[0][0] == 'v')
                 { issue = "unsupported native vertex instruction: " + opcode; return false; }
                 var destination = Register.Match(args[0]);
                 string mask = destination.Groups[2].Success ? destination.Groups[2].Value : "xyzw";
-                var next = new Value[4];
+                var next = new Lane[4];
                 bool handled = opcode == "mov" && args.Length == 2 ||
                     FloatUnary.Contains(opcode) && args.Length == 2 ||
                     (FloatBinary.Contains(opcode) || FloatCompare.Contains(opcode)) && args.Length == 3 ||
@@ -214,22 +250,45 @@ namespace Noname.AvatarTools.Analysis
                     (opcode == "dp2" || opcode == "dp3" || opcode == "dp4") && args.Length == 3 ||
                     UniformOnly.Contains(opcode) || Loads.Contains(opcode);
                 if (!handled) { issue = "unsupported native vertex instruction: " + opcode; return false; }
+                int width = opcode == "dp2" ? 2 : opcode == "dp3" ? 3 : opcode == "dp4" ? 4 : 0;
                 for (int lane = 0; lane < 4; lane++)
                 {
                     if (mask.IndexOf("xyzw"[lane]) < 0) continue;
-                    Value value = Value.Uniform;
-                    int width = opcode == "dp2" ? 2 : opcode == "dp3" ? 3 : opcode == "dp4" ? 4 : 0;
-                    for (int source = 1; source < args.Length; source++)
+                    bool strict = precise.IndexOf("xyzw"[lane]) >= 0;
+                    Lane first = Read(args[1], width == 0 ? lane : 0, registers);
+                    Lane second = args.Length > 2 ? Read(args[2], width == 0 ? lane : 0, registers) : default;
+                    Lane third = args.Length > 3 ? Read(args[3], lane, registers) : default;
+                    Value value = Combine(Value.Uniform, first.Relation);
+                    if (args.Length > 2) value = Combine(value, second.Relation);
+                    if (args.Length > 3) value = Combine(value, third.Relation);
+                    for (int source = 4; source < args.Length; source++)
+                        value = Combine(value, Read(args[source], lane, registers).Relation);
+                    Flow flow = Flow.Unknown;
+                    if (width != 0)
                     {
-                        if (width != 0)
-                            for (int component = 0; component < width; component++) value = Combine(value, Read(args[source], component, registers));
-                        else value = Combine(value, Read(args[source], lane, registers));
+                        flow = Multiply(first.Source, second.Source, strict);
+                        bool squares = args[1] == args[2] && HasTerm(first.Source);
+                        for (int component = 1; component < width; component++)
+                        {
+                            var a = Read(args[1], component, registers);
+                            var b = Read(args[2], component, registers);
+                            value = Combine(value, Combine(a.Relation, b.Relation));
+                            flow = Add(flow, Multiply(a.Source, b.Source, strict), strict);
+                            squares &= HasTerm(a.Source);
+                        }
+                        // A sum of squares with a nonzero symbolic term in
+                        // every component cannot cancel by regrouping.
+                        if (squares) flow = Flow.NaN;
                     }
+                    else flow = Propagate(opcode, first, second, third, strict);
                     if (Loads.Contains(opcode) || UniformOnly.Contains(opcode) && !IsUniform(value)) value = Value.Unknown;
                     else if (FloatCompare.Contains(opcode) && value != Value.Unknown) value = Value.Predicate;
-                    if (opcode == "mov") value = Read(args[1], lane, registers);
-                    if (opcode == "movc") value = IsUniform(Read(args[1], lane, registers))
-                        ? JoinValue(Read(args[2], lane, registers), Read(args[3], lane, registers)) : Value.Unknown;
+                    if (opcode == "mov") value = first.Relation;
+                    if (opcode == "movc")
+                    {
+                        var selected = IsUniform(first.Relation) ? JoinLane(second, third) : default;
+                        value = selected.Relation; flow = selected.Source;
+                    }
                     // A strictly positive normal floor (or negative normal ceiling)
                     // removes both NaN payload and signed-zero variation. This is
                     // exact binary classification, not an epsilon comparison.
@@ -243,62 +302,157 @@ namespace Noname.AvatarTools.Analysis
                         string.Equals(args[1], args[2], StringComparison.Ordinal)) value = Value.ExactOrNaN;
                     if (opcode == "and" && args.Length == 3)
                     {
-                        var left = Read(args[1], lane, registers); var right = Read(args[2], lane, registers);
-                        if (left == Value.Predicate) value = right;
-                        else if (right == Value.Predicate) value = left;
+                        if (first.Relation == Value.Predicate) value = second.Relation;
+                        else if (second.Relation == Value.Predicate) value = first.Relation;
                     }
-                    if ((opcode == "rcp" || opcode == "rsq") && Read(args[1], lane, registers) == Value.EqualOrNaN ||
-                        opcode == "div" && Read(args[2], lane, registers) == Value.EqualOrNaN) value = Value.Unknown;
-                    next[lane] = value;
+                    if ((opcode == "rcp" || opcode == "rsq") && first.Relation == Value.EqualOrNaN ||
+                        opcode == "div" && second.Relation == Value.EqualOrNaN) value = Value.Unknown;
+                    next[lane] = new Lane(value, saturate || value == Value.Unknown ? Flow.Unknown : flow);
                 }
                 string name = destination.Groups[1].Value;
-                if (!registers.TryGetValue(name, out var output)) registers.Add(name, output = new Value[4]);
+                if (!registers.TryGetValue(name, out var output)) registers.Add(name, output = new Lane[4]);
                 for (int lane = 0; lane < 4; lane++) if (mask.IndexOf("xyzw"[lane]) >= 0) output[lane] = next[lane];
             }
-            if (!returned || branches.Count != 0 || !registers.TryGetValue(position, out var result) || result.Any(v => v == Value.Unknown))
+            if (!returned || branches.Count != 0 || !registers.TryGetValue(position, out var result) || result.Any(v => v.Relation == Value.Unknown))
             { issue = "native position can depend on differing vertex data or NaN payload bits"; return false; }
+            // D3D11.3 sections 15.4 and 15.16.1. Require a screen coordinate.
+            // Depth clipping can be disabled, and w alone is not a screen axis.
+            anyCorner = result[0].IsNaN || result[1].IsNaN;
             return true;
         }
 
-        private static Value Read(string operand, int lane, Dictionary<string, Value[]> registers)
+        // D3D11.3 sections 3.1.3, 22.3.2 and 22.19.2.
+        // https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm
+        // Strict arithmetic propagates an input NaN. With refactoring enabled,
+        // x - x or x * 0 can lose that dependency. PositiveTerm and NegativeTerm
+        // track the signs of symbolic terms using POSITION, treating matrix
+        // entries as indeterminates. We make no assumption about their runtime
+        // signs. Opposite signs may cancel. A plain NaN has no term certificate
+        // and can only be carried by operations with an explicit NaN rule.
+        private static bool HasTerm(Flow flow) => flow == Flow.PositiveTerm || flow == Flow.NegativeTerm;
+        private static bool MustBeNaN(Flow flow) => HasTerm(flow) || flow == Flow.NaN;
+        // A positive literal is a valid clamp floor. Arbitrary products of
+        // positive literals can be folded to zero when reassociated. Only a
+        // literal one is an identity factor for a position term.
+        private static bool Offset(Flow flow) => flow == Flow.Coefficient || flow == Flow.PositiveNormal ||
+            flow == Flow.Offset || flow == Flow.Zero || flow == Flow.ZeroOrNaN;
+
+        private static Flow Add(Flow a, Flow b, bool strict)
+        {
+            if (strict && (MustBeNaN(a) || MustBeNaN(b))) return Flow.NaN;
+            if (HasTerm(a) && (a == b || Offset(b))) return a;
+            if (HasTerm(b) && Offset(a)) return b;
+            return Flow.Unknown;
+        }
+
+        private static Flow Multiply(Flow a, Flow b, bool strict)
+        {
+            if (strict && (MustBeNaN(a) || MustBeNaN(b))) return Flow.NaN;
+            if (HasTerm(a) && b == Flow.Coefficient) return a;
+            if (HasTerm(b) && a == Flow.Coefficient) return b;
+            // A zero coefficient may disappear, but cannot cancel another term.
+            if (HasTerm(a) && b == Flow.Zero || HasTerm(b) && a == Flow.Zero) return Flow.ZeroOrNaN;
+            return Flow.Unknown;
+        }
+
+        private static Flow Propagate(string opcode, Lane a, Lane b, Lane c, bool strict)
+        {
+            switch (opcode)
+            {
+                case "mov": return a.Source;
+                case "add": return Add(a.Source, b.Source, strict);
+                case "mul": return Multiply(a.Source, b.Source, strict);
+                case "mad": return Add(Multiply(a.Source, b.Source, strict), c.Source, strict);
+                case "min": case "max":
+                    // min/max with one NaN returns the other operand.
+                    if (a.IsNaN && b.IsNaN) return Flow.NaN;
+                    if (a.IsNaN && b.Source == Flow.PositiveNormal || b.IsNaN && a.Source == Flow.PositiveNormal)
+                        return Flow.PositiveNormal;
+                    break;
+                case "rsq":
+                    // rsq of a normal positive clamp cannot flush to zero.
+                    if (a.Source == Flow.PositiveNormal) return Flow.Coefficient;
+                    break;
+                case "eq": case "lt": case "ge":
+                    // Ordered comparisons with NaN have the exact false mask.
+                    if (a.IsNaN || b.IsNaN) return Flow.Zero;
+                    break;
+                case "and":
+                    if (a.Source == Flow.Zero || b.Source == Flow.Zero) return Flow.Zero;
+                    break;
+                case "ishl":
+                    if ((a.Source == Flow.Coefficient || a.Source == Flow.UniformIndex) && IsUniform(b.Relation))
+                        return Flow.UniformIndex;
+                    break;
+            }
+            return Flow.Unknown;
+        }
+
+        private static Lane Read(string operand, int lane, Dictionary<string, Lane[]> registers)
         {
             operand = operand.Trim();
-            bool modified = false;
-            if (operand.StartsWith("-", StringComparison.Ordinal)) { operand = operand.Substring(1); modified = true; }
+            bool negate = operand.StartsWith("-", StringComparison.Ordinal);
+            bool absolute = false;
+            if (negate) operand = operand.Substring(1);
             if (operand.StartsWith("abs(", StringComparison.Ordinal) && operand.EndsWith(")", StringComparison.Ordinal))
-            { operand = operand.Substring(4, operand.Length - 5); modified = true; }
+            { operand = operand.Substring(4, operand.Length - 5); absolute = true; }
             if (operand.StartsWith("|", StringComparison.Ordinal) && operand.EndsWith("|", StringComparison.Ordinal))
-            { operand = operand.Substring(1, operand.Length - 2); modified = true; }
-            if (operand.StartsWith("l(", StringComparison.Ordinal) && operand.EndsWith(")", StringComparison.Ordinal)) return Value.Uniform;
+            { operand = operand.Substring(1, operand.Length - 2); absolute = true; }
+            bool modified = negate || absolute;
+            if (operand.StartsWith("l(", StringComparison.Ordinal) && operand.EndsWith(")", StringComparison.Ordinal))
+            {
+                if (modified || !LiteralBits(operand, lane, out uint bits)) return new Lane(Value.Uniform);
+                if ((bits & 0x7f800000u) == 0x7f800000u) return new Lane(Value.Uniform);
+                if (bits == 0x3f800000u) return new Lane(Value.Uniform, Flow.Coefficient);
+                return new Lane(Value.Uniform, bits == 0 ? Flow.Zero : Normal(bits, false) ? Flow.PositiveNormal : Flow.Offset);
+            }
             var buffer = Buffer.Match(operand);
             if (buffer.Success)
             {
                 string index = buffer.Groups[1].Value;
                 if (uint.TryParse(index, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))
-                    return Value.Uniform;
+                    return new Lane(Value.Uniform, modified ? Flow.Offset : Flow.Coefficient);
                 int addition = index.IndexOf('+');
-                return IsUniform(Read(addition < 0 ? index : index.Substring(0, addition), 0, registers)) ? Value.Uniform : Value.Unknown;
+                var address = Read(addition < 0 ? index : index.Substring(0, addition), 0, registers);
+                if (!IsUniform(address.Relation)) return default;
+                // A per-draw matrix selection must itself be independent of POSITION.
+                bool independent = address.Source == Flow.UniformIndex || address.Source == Flow.Coefficient;
+                return new Lane(Value.Uniform, !independent ? Flow.Unknown : modified ? Flow.Offset : Flow.Coefficient);
             }
             var register = Register.Match(operand);
-            if (!register.Success || !registers.TryGetValue(register.Groups[1].Value, out var values)) return Value.Unknown;
+            if (!register.Success || !registers.TryGetValue(register.Groups[1].Value, out var values)) return default;
             string swizzle = register.Groups[2].Value;
-            if (swizzle.Length > 1 && lane >= swizzle.Length) return Value.Unknown;
+            if (swizzle.Length > 1 && lane >= swizzle.Length) return default;
             int component = swizzle.Length == 0 ? lane : "xyzw".IndexOf(swizzle.Length == 1 ? swizzle[0] : swizzle[lane]);
-            if (component < 0) return Value.Unknown;
-            return modified && values[component] == Value.Predicate ? Value.Uniform : values[component];
+            if (component < 0) return default;
+            var source = values[component];
+            if (!modified) return source;
+            var flow = source.IsNaN ? Flow.NaN : Flow.Unknown;
+            if (negate && !absolute && HasTerm(source.Source))
+                flow = source.Source == Flow.PositiveTerm ? Flow.NegativeTerm : Flow.PositiveTerm;
+            if (source.Source == Flow.ZeroOrNaN) flow = Flow.ZeroOrNaN;
+            return new Lane(source.Relation == Value.Predicate ? Value.Uniform : source.Relation, flow);
         }
 
         private static bool IsUniform(Value value) => value == Value.Uniform || value == Value.Predicate;
 
-        private static bool NormalLiteral(string operand, int lane, bool negative)
+        private static bool LiteralBits(string operand, int lane, out uint bits)
         {
+            bits = 0;
             if (!operand.StartsWith("l(", StringComparison.Ordinal) || !operand.EndsWith(")", StringComparison.Ordinal)) return false;
             var fields = operand.Substring(2, operand.Length - 3).Split(',');
             if (fields.Length != 1 && lane >= fields.Length) return false;
             string token = fields[fields.Length == 1 ? 0 : lane].Trim();
-            if (token.Length != 10 || !token.StartsWith("0x", StringComparison.Ordinal) ||
-                !uint.TryParse(token.Substring(2), System.Globalization.NumberStyles.AllowHexSpecifier,
-                    System.Globalization.CultureInfo.InvariantCulture, out uint bits)) return false;
+            return token.Length == 10 && token.StartsWith("0x", StringComparison.Ordinal) &&
+                uint.TryParse(token.Substring(2), System.Globalization.NumberStyles.AllowHexSpecifier,
+                    System.Globalization.CultureInfo.InvariantCulture, out bits);
+        }
+
+        private static bool NormalLiteral(string operand, int lane, bool negative) =>
+            LiteralBits(operand, lane, out uint bits) && Normal(bits, negative);
+
+        private static bool Normal(uint bits, bool negative)
+        {
             uint exponent = bits & 0x7f800000u;
             return exponent != 0 && exponent != 0x7f800000u && ((bits & 0x80000000u) != 0) == negative;
         }
@@ -311,17 +465,20 @@ namespace Noname.AvatarTools.Analysis
             IsUniform(left) && IsUniform(right) ? Value.Uniform :
             left == Value.EqualOrNaN || right == Value.EqualOrNaN ? Value.EqualOrNaN : Value.ExactOrNaN;
 
-        private static Dictionary<string, Value[]> Clone(Dictionary<string, Value[]> registers) =>
-            registers.ToDictionary(p => p.Key, p => (Value[])p.Value.Clone(), StringComparer.Ordinal);
+        private static Lane JoinLane(Lane left, Lane right) => new(JoinValue(left.Relation, right.Relation),
+            left.IsNaN && right.IsNaN ? Flow.NaN : Flow.Unknown);
 
-        private static Dictionary<string, Value[]> Join(Dictionary<string, Value[]> left, Dictionary<string, Value[]> right)
+        private static Dictionary<string, Lane[]> Clone(Dictionary<string, Lane[]> registers) =>
+            registers.ToDictionary(p => p.Key, p => (Lane[])p.Value.Clone(), StringComparer.Ordinal);
+
+        private static Dictionary<string, Lane[]> Join(Dictionary<string, Lane[]> left, Dictionary<string, Lane[]> right)
         {
-            var result = new Dictionary<string, Value[]>(StringComparer.Ordinal);
+            var result = new Dictionary<string, Lane[]>(StringComparer.Ordinal);
             foreach (string name in left.Keys.Union(right.Keys))
             {
-                var values = new Value[4];
+                var values = new Lane[4];
                 for (int lane = 0; lane < 4; lane++)
-                    values[lane] = left.TryGetValue(name, out var a) && right.TryGetValue(name, out var b) ? JoinValue(a[lane], b[lane]) : Value.Unknown;
+                    values[lane] = left.TryGetValue(name, out var a) && right.TryGetValue(name, out var b) ? JoinLane(a[lane], b[lane]) : default;
                 result.Add(name, values);
             }
             return result;

@@ -32,6 +32,7 @@ namespace Noname.AvatarTools.Meshes
                 EditorGUILayout.HelpBox("Mesh IDs and skinning inputs are no longer required to keep their original shader meaning. " +
                     "Index-based masks, deformation and other effects can change, including on shaders the analyzer cannot verify. " +
                     "Animation, material defaults, sorting and coordinate-space checks keep their separate requirements.", MessageType.Warning);
+            EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(ALTOMeshOptimizationPolicy.AssumeNaNPositionsHideTriangles)));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("AllowMaterialSlotReordering"));
             bool reorder = serializedObject.FindProperty("AllowMaterialSlotReordering").boolValue;
             if (reorder)

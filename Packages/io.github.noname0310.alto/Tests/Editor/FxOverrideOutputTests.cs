@@ -139,6 +139,83 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(overlay.EntryTransitions.Count, Is.EqualTo(count));
         }
 
+        [TestCase("Guaranteed", true)]
+        [TestCase("WriteDefaults", true)]
+        [TestCase("EarlierImpossible", true)]
+        [TestCase("GuardCanChange", false)]
+        [TestCase("FallbackFirst", false)]
+        [TestCase("OtherDefault", false)]
+        [TestCase("CanExit", false)]
+        [TestCase("AnyState", false)]
+        [TestCase("Muted", false)]
+        [TestCase("SoloFallback", false)]
+        [TestCase("PartialWeight", false)]
+        public void ConstantFxOutputResolvesEntryPriorityFromTheFirstFrame(string mode, bool expected)
+        {
+            Mesh("a", "hold");
+            var binding = Binding("hold");
+            var fixture = VisibilityOverride(binding, false, mode == "WriteDefaults");
+            var machine = fixture.Machine;
+            var fallback = machine.defaultState;
+            fixture.Output.motion = StaticCurve(binding, 65);
+            if (mode != "OtherDefault") machine.defaultState = fixture.Output;
+            if (mode != "AnyState") machine.anyStateTransitions = new AnimatorStateTransition[0];
+            else fixture.Any.destinationState = fallback;
+            if (mode == "FallbackFirst") Track(machine.AddEntryTransition(fallback));
+            if (mode == "EarlierImpossible")
+                Track(machine.AddEntryTransition(fallback)).AddCondition(AnimatorConditionMode.Greater, 1, "Gate");
+            var entry = Track(machine.AddEntryTransition(fixture.Output));
+            entry.AddCondition(AnimatorConditionMode.Greater, -.25f, "Gate");
+            entry.AddCondition(AnimatorConditionMode.Less, .25f, "Gate");
+            entry.mute = mode == "Muted";
+            Track(machine.AddEntryTransition(fallback)).solo = mode == "SoloFallback";
+            if (mode == "CanExit") Edge(fixture.Output, fallback, "Gate", .5f, AnimatorConditionMode.Less);
+            if (mode == "GuardCanChange")
+                FreezeExpressions(new VRCExpressionParameters.Parameter { name = "Gate", valueType = VRCExpressionParameters.ValueType.Float });
+            if (mode == "PartialWeight")
+            {
+                var layers = fixture.Controller.layers;
+                layers[1].defaultWeight = .5f;
+                fixture.Controller.layers = layers;
+            }
+
+            var index = ConstantOutputIndex(fixture.Controller, out var controller);
+            var fx = controller.Layers.Last().StateMachine;
+            var constants = index.ConstantOutputs;
+            var initial = ConstantOutputValue.Scalar(0);
+            Assert.That(constants.TryProve(renderer, binding.propertyName, initial, out var proof, out var reason),
+                Is.EqualTo(expected), reason);
+            if (expected) Assert.That(proof.Value.Number, Is.EqualTo(65));
+            // An explicit request to inspect all states must still see the empty
+            // fallback. No query may mutate the controller or its behaviours.
+            Assert.That(constants.TryProve(renderer, binding.propertyName, initial, out _, out _,
+                includeUnreachableOutputs: true), Is.False);
+            Assert.That(constants.TryProve(renderer, binding.propertyName, initial, out _, out _), Is.EqualTo(expected));
+            Assert.That(fx.States.Count, Is.EqualTo(2));
+            Assert.That(fx.EntryTransitions.Count, Is.EqualTo(machine.entryTransitions.Length));
+        }
+
+        [TestCase("Any")]
+        [TestCase("Direct")]
+        [TestCase("ExitEntry")]
+        public void SettledFxOutputCannotReplaceAProofThatIncludesStartup(string mode)
+        {
+            Mesh("a", "hold");
+            var fixture = VisibilityOverride(Binding("hold"), false, false);
+            if (mode != "Any") ReplaceWithInitialTransition(fixture.Machine, fixture.Output, mode == "ExitEntry");
+            var index = ConstantOutputIndex(fixture.Controller, out var controller);
+            var layer = controller.Layers.Last();
+            var proof = new FxPropertyOutput(index.ControllerEntries, index.Reachability);
+            var writers = new[] { ((object)VRCAvatarDescriptor.AnimLayerType.FX, layer) };
+            Assert.That(proof.TryGetFinalOutputStates(writers, out var final, out _), Is.True);
+            Assert.That(final.Length, Is.EqualTo(1));
+            Assert.That(proof.TryGetFinalOutputStates(writers, out var initial, out _, includeInitialOutputs: true), Is.True);
+            Assert.That(initial, Does.Contain(layer.StateMachine.DefaultState));
+            Assert.That(initial.Length, Is.EqualTo(2));
+            Assert.That(proof.TryGetFinalOutputStates(writers, out var repeated, out _), Is.True);
+            Assert.That(repeated, Is.SameAs(final));
+        }
+
         [TestCase("MissingEntry")] [TestCase("EntryReturnsToInitial")] [TestCase("DelayedInitial")]
         [TestCase("InitialExitTime")] [TestCase("PossibleReturn")] [TestCase("UnknownEntry")]
         public void InitialOutputProofRetainsUncertainExitAndEntryPaths(string mode)

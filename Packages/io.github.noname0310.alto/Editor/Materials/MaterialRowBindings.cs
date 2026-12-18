@@ -251,23 +251,11 @@ namespace Noname.AvatarTools.Materials
             if (source == null || !source.Linked || !field.Scalar) return;
             foreach (var program in source.Programs)
             {
-                if (!program.Identifiers.Contains(field.Name)) continue;
-                for (int i = 1; i + 1 < program.Tokens.Length; i++)
-                {
-                    if (program.At(i) != field.Name || program.At(i + 1) != ";") continue;
-                    var type = program.At(i - 1);
-                    if (program.Definitions.Contains(type))
-                    {
-                        var candidates = program.Macros.Where(m => m.Name == type && m.Parameters == null &&
-                            m.Tokens.Length == 1).Select(m => m.Tokens[0].Text).Distinct().Take(2).ToArray();
-                        if (candidates.Length != 1) continue;
-                        type = candidates[0];
-                    }
-                    if (type != "int" && type != "uint" && type != "bool") continue;
-                    if (types.TryGetValue(field.Name, out var old) && old != type)
-                        throw new InvalidOperationException("conflicting scalar declarations " + field.Name);
-                    types[field.Name] = type;
-                }
+                string type = program.ScalarType(field.Name);
+                if (type == null) continue;
+                if (types.TryGetValue(field.Name, out var old) && old != type)
+                    throw new InvalidOperationException("conflicting scalar declarations " + field.Name);
+                types[field.Name] = type;
             }
         }
         private readonly HashSet<Object> owned = new();

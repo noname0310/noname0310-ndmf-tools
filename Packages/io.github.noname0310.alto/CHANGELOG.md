@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.43
+
+- Fix missed constant BlendShape baking when a fixed selection always enters the default state and cannot leave it. This includes Modular Avatar Shape Changer setups that generate an empty fallback state. Toggles that can still change keep their animation.
+- Extend **Remove Permanently Hidden Geometry** to triangles with a single permanently hidden corner when every relevant Windows D3D vertex program preserves the NaN in a screen coordinate.
+- Add **Assume NaN Positions Hide Triangles** to **Mesh Optimization Policy**. The Mobile template enables it. The Common template and standalone components leave it off. Disable it for shaders or GPUs that can turn a NaN position into visible geometry.
+- Speed up Play Mode entry on Windows D3D11 by checking the current scene and generated material settings before validating lighting and instancing variants. Cache pass declarations and reuse scalar type information across material rows.
+
 ## 0.0.42
 
 - Add **Share Streaming Textures** under **Optimize Texture Storage**. It is on by default and shares textures with identical mip data, format, sampling settings and streaming priority. Turn it off to let renderers request mip levels independently.

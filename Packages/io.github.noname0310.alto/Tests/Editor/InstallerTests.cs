@@ -113,6 +113,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Assert.That(policy.AllowCoordinateSpaceChanges, Is.EqualTo(mobile));
                 Assert.That(policy.AllowTransparentSortingChanges, Is.EqualTo(mobile));
                 Assert.That(policy.AllowShaderIndexChanges, Is.EqualTo(mobile));
+                Assert.That(policy.AssumeNaNPositionsHideTriangles, Is.EqualTo(mobile));
                 Assert.That(policy.AllowAnimatedMaterialDefaultChanges, Is.EqualTo(mobile));
             }
         }
@@ -137,7 +138,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var expected = MeshOptimizationPolicies.Permissions(commonApplies && allowChanges, true,
                 mobileSetup && mobileTarget, commonApplies && allowChanges,
                 shaderIndices: mobileSetup && mobileTarget,
-                animatedMaterialDefaults: mobileSetup && mobileTarget);
+                animatedMaterialDefaults: mobileSetup && mobileTarget,
+                nanPositionsHideTriangles: mobileSetup && mobileTarget);
             var state = context.GetState<MeshOptimizationState>();
             Assert.That(state.Enabled, Is.EqualTo(commonApplies));
             Assert.That(state.PermissionsFor(renderer), Is.EqualTo(expected));
@@ -156,6 +158,24 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(common.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.PC));
             Assert.That(mobile.AllowShaderIndexChanges, Is.True);
             Assert.That(mobile.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.Android | OptimizationPlatforms.IOS));
+        }
+
+        [Test, Category("Installer")]
+        public void InstallerNaNAssumptionDefaultsToMobileAndCanBeReversed()
+        {
+            var draft = InstallerChoices(true);
+            Assert.That(draft.CommonAssumeNaNPositionsHideTriangles, Is.False);
+            Assert.That(draft.AssumeNaNPositionsHideTriangles, Is.True);
+            draft.CommonAssumeNaNPositionsHideTriangles = true;
+            draft.AssumeNaNPositionsHideTriangles = false;
+            var settings = InstallerSettings(draft);
+            var common = settings.transform.Find("Common/Policies").GetComponent<ALTOMeshOptimizationPolicy>();
+            var mobile = settings.transform.Find("Mobile/Policies").GetComponent<ALTOMeshOptimizationPolicy>();
+            Assert.That(common.enabled && common.AssumeNaNPositionsHideTriangles, Is.True);
+            Assert.That(common.ApplyOnPlatforms, Is.EqualTo(OptimizationPlatforms.PC));
+            Assert.That(common.AllowShaderIndexChanges, Is.False);
+            Assert.That(mobile.AssumeNaNPositionsHideTriangles, Is.False);
+            Assert.That(mobile.AllowShaderIndexChanges, Is.True);
         }
 
         [Test, Category("Installer")]

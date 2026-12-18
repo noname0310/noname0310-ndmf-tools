@@ -135,7 +135,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 "shader source rewrite dependencies", "source shader constants", "runtime shared shader constants",
                 "runtime shared shader constants retained", AnalysisCacheContracts.MaterialRowValidation,
                 AnalysisCacheContracts.NativeVariantSources, AnalysisCacheContracts.MaterialBindingLayout,
-                AnalysisCacheContracts.ShaderDeclarationAccess, AnalysisCacheContracts.D3DLayoutDigest })
+                AnalysisCacheContracts.PassVariantDirectives, AnalysisCacheContracts.ShaderDeclarationAccess,
+                AnalysisCacheContracts.D3DLayoutDigest })
                 Assert.That(AnalysisCacheContracts.Revision(kind), Is.Not.Null.And.Not.Empty, kind);
             Assert.That(AnalysisCacheContracts.Revision("unknown producer"), Is.Null);
         }

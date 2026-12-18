@@ -13,6 +13,7 @@ namespace Noname.AvatarTools.Analysis
         internal const string MaterialBindingProbe = "material texture binding probe";
         internal const string MaterialBindingLayout = "compiled material texture layout";
         internal const string MaterialRowValidation = "material row shader validation";
+        internal const string PassVariantDirectives = "shader pass variant directives";
         internal const string MaterialStageValidation = "material program stage validation";
         internal const string D3DLayoutDigest = "compiled D3D layout digest";
 
@@ -55,6 +56,7 @@ namespace Noname.AvatarTools.Analysis
             "shader source rewrite dependencies" => Rewrite,
             "source shader constants" => Rewrite,
             // Shared by full-program and individual pass/stage certificates.
+            PassVariantDirectives => Preprocessing + "/pass-variant-directives/1",
             ShaderDeclarationAccess => Rewrite + "/declaration-access/1",
             MaterialBindingProbe => Revision(MaterialRowValidation) + "/default-sharing/1",
             MaterialBindingLayout => NativeProgram + "/" + Coverage + "/binding-layout/1",

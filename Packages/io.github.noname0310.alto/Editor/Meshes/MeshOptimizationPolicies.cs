@@ -22,9 +22,10 @@ namespace Noname.AvatarTools.Meshes
         ExternalRenderQueueChanges = 128,
         ShaderBasedCulling = 256,
         BlendedMaterialOrderChanges = 512,
+        NaNPositionsHideTriangles = 1024,
         All = CoordinateSpaceChanges | RigidConversion | MaterialSlotReordering | TransparentSortingChanges |
               ShaderIndexChanges | AnimatedMaterialDefaultChanges | RepeatedPassReordering | ExternalRenderQueueChanges |
-              ShaderBasedCulling | BlendedMaterialOrderChanges
+              ShaderBasedCulling | BlendedMaterialOrderChanges | NaNPositionsHideTriangles
     }
 
     // Capture both types of permission before NDMF can move or destroy
@@ -88,7 +89,7 @@ namespace Noname.AvatarTools.Meshes
 
         internal static MeshOptimizationPermissions Permissions(bool coordinates, bool rigid, bool reorder, bool transparentSorting = false, bool shaderIndices = false, bool animatedMaterialDefaults = false,
             bool repeatedPasses = false, bool externalQueueChanges = false, bool shaderBasedCulling = false,
-            bool blendedOrder = false) =>
+            bool blendedOrder = false, bool nanPositionsHideTriangles = false) =>
             (coordinates ? MeshOptimizationPermissions.CoordinateSpaceChanges : 0) |
             (coordinates && rigid ? MeshOptimizationPermissions.RigidConversion : 0) |
             (reorder ? MeshOptimizationPermissions.MaterialSlotReordering : 0) |
@@ -98,6 +99,7 @@ namespace Noname.AvatarTools.Meshes
             (blendedOrder ? MeshOptimizationPermissions.BlendedMaterialOrderChanges : 0) |
             (transparentSorting ? MeshOptimizationPermissions.TransparentSortingChanges : 0) |
             (shaderIndices ? MeshOptimizationPermissions.ShaderIndexChanges : 0) |
+            (nanPositionsHideTriangles ? MeshOptimizationPermissions.NaNPositionsHideTriangles : 0) |
             (animatedMaterialDefaults ? MeshOptimizationPermissions.AnimatedMaterialDefaultChanges : 0);
 
         internal void Capture(BuildContext context)
@@ -111,7 +113,8 @@ namespace Noname.AvatarTools.Meshes
                 var permissions = Permissions(component.AllowCoordinateSpaceChanges, component.ConvertRigidMeshes,
                     component.AllowMaterialSlotReordering, component.AllowTransparentSortingChanges, component.AllowShaderIndexChanges,
                     component.AllowAnimatedMaterialDefaultChanges, component.AllowRepeatedPassReordering,
-                    component.AllowExternalRenderQueueChanges, component.AllowShaderBasedCulling, component.AllowBlendedMaterialOrderChanges);
+                    component.AllowExternalRenderQueueChanges, component.AllowShaderBasedCulling, component.AllowBlendedMaterialOrderChanges,
+                    component.AssumeNaNPositionsHideTriangles);
                 var grant = new MeshPolicyGrant(permissions, component.IgnoredMaterialTags);
                 if (rules.Any(r => r.Scope.Root == scope.Root && !r.Grant.Matches(grant)))
                     throw new InvalidOperationException("Mesh Optimization Policies with the same scope and platform must use matching options.");

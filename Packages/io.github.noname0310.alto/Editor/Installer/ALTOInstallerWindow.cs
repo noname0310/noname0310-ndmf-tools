@@ -447,6 +447,10 @@ namespace Noname.AvatarTools.Installer
         {
             bool coordinates = mobile ? draft.AllowCoordinateSpaceChanges : draft.CommonAllowCoordinateSpaceChanges;
             bool transparency = mobile ? draft.AllowTransparentSortingChanges : draft.CommonAllowTransparentSortingChanges;
+            bool hideNaN = EditorGUILayout.ToggleLeft(new GUIContent("Assume NaN Positions Hide Triangles",
+                "Remove triangles with a permanently invalid skinned corner even when the target cannot prove that the shader and GPU hide them."),
+                mobile ? draft.AssumeNaNPositionsHideTriangles : draft.CommonAssumeNaNPositionsHideTriangles);
+            EditorGUILayout.Space(6);
             bool materialDefaults = mobile ? draft.AllowAnimatedMaterialDefaultChanges : draft.CommonAllowAnimatedMaterialDefaultChanges;
             coordinates = EditorGUILayout.ToggleLeft(new GUIContent("Combine meshes across attachment points",
                 "Allow meshes with different local coordinate systems to share a renderer, including rigid meshes. Outlines and effects aligned to a mesh's local axes can change."), coordinates);
@@ -462,11 +466,13 @@ namespace Noname.AvatarTools.Installer
             if (mobile)
             {
                 draft.AllowCoordinateSpaceChanges = coordinates; draft.AllowTransparentSortingChanges = transparency;
+                draft.AssumeNaNPositionsHideTriangles = hideNaN;
                 draft.AllowAnimatedMaterialDefaultChanges = materialDefaults;
             }
             else
             {
                 draft.CommonAllowCoordinateSpaceChanges = coordinates; draft.CommonAllowTransparentSortingChanges = transparency;
+                draft.CommonAssumeNaNPositionsHideTriangles = hideNaN;
                 draft.CommonAllowAnimatedMaterialDefaultChanges = materialDefaults;
                 EditorGUILayout.Space(6);
                 draft.CommonAllowMaterialSlotReordering = EditorGUILayout.ToggleLeft(new GUIContent("Reorder materials for fewer draw calls",
@@ -708,6 +714,7 @@ namespace Noname.AvatarTools.Installer
                         Text("Combine blended layers: " + YesNo(draft.CommonAllowBlendedMaterialOrderChanges));
                         Text("Combine single-sided and double-sided materials: " + YesNo(draft.CommonAllowShaderBasedCulling));
                     }
+                    Text("Assume NaN positions hide triangles: " + YesNo(draft.CommonAssumeNaNPositionsHideTriangles));
                     Text("Allow animated material starting values to change: " + YesNo(draft.CommonAllowAnimatedMaterialDefaultChanges));
                 }
                 Text("Keep expressions used by MMD worlds: " + YesNo(draft.PreserveMmdBlendShapes));
@@ -737,6 +744,7 @@ namespace Noname.AvatarTools.Installer
                 Text(draft.ReduceMeshes ? "Target " + draft.TriangleBudget.ToString("N0") + " total triangles, including meshes kept at full detail." : "Triangle reduction: disabled.");
                 Text("Combine meshes across attachment points: " + YesNo(draft.AllowCoordinateSpaceChanges));
                 Text("Combine transparent meshes: " + YesNo(draft.AllowTransparentSortingChanges));
+                Text("Assume NaN positions hide triangles: " + YesNo(draft.AssumeNaNPositionsHideTriangles));
                 Text("Allow animated material starting values to change: " + YesNo(draft.AllowAnimatedMaterialDefaultChanges));
             });
             Frame("Cross-platform", "Parameter synchronization summary",

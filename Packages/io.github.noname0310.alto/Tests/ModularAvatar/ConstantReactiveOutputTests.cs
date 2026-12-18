@@ -64,7 +64,7 @@ namespace Noname.AvatarTools.ModularAvatarIntegration.Tests
         private static AvatarObjectReference Ref(GameObject target)
         { var reference = new AvatarObjectReference(); reference.Set(target); return reference; }
 
-        private Vector3[] SampleReactiveMesh(GameObject avatar, SkinnedMeshRenderer renderer)
+        private Vector3[][] SampleReactiveMesh(GameObject avatar, SkinnedMeshRenderer renderer, bool toggle = false)
         {
             var controller = avatar.GetComponent<VRCAvatarDescriptor>().baseAnimationLayers
                 .Single(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController as AnimatorController;
@@ -81,16 +81,31 @@ namespace Noname.AvatarTools.ModularAvatarIntegration.Tests
                     if (parameter.type == AnimatorControllerParameterType.Float) playable.SetFloat(parameter.name, 1);
                     else if (parameter.type == AnimatorControllerParameterType.Bool) playable.SetBool(parameter.name, true);
                 }
-                graph.Play(); for (int frame = 0; frame < 12; frame++) graph.Evaluate(1f / 60);
-                renderer.BakeMesh(baked); return baked.vertices;
+                var samples = new Vector3[12][];
+                graph.Play();
+                for (int frame = 0; frame < samples.Length; frame++)
+                {
+                    if (toggle && (frame == 3 || frame == 8))
+                    {
+                        var parameter = controller.parameters.Single(p => p.name == "ReactiveChoice");
+                        if (parameter.type == AnimatorControllerParameterType.Float)
+                            playable.SetFloat(parameter.name, frame == 8 ? 1 : 0);
+                        else playable.SetBool(parameter.name, frame == 8);
+                    }
+                    graph.Evaluate(1f / 60);
+                    renderer.BakeMesh(baked);
+                    samples[frame] = baked.vertices;
+                }
+                return samples;
             }
             finally { graph.Destroy(); Object.DestroyImmediate(baked); }
         }
 
-        [TestCase("Material")] [TestCase("Shape")]
+        [TestCase("Material")] [TestCase("Shape")] [TestCase("LiveShape")]
         public void ConstantReactiveOutput_GeneratedChoiceMatchesNativeAfterSpecialization(string kind)
         {
-            var before = ReactiveMesh(false, true); var after = ReactiveMesh(true, true);
+            bool live = kind == "LiveShape";
+            var before = ReactiveMesh(false, !live); var after = ReactiveMesh(true, !live);
             foreach (var fixture in new[] { before, after })
             {
                 var control = ReactiveChoice(fixture.Avatar);
@@ -104,18 +119,30 @@ namespace Noname.AvatarTools.ModularAvatarIntegration.Tests
                     { Object = Ref(fixture.Renderer.gameObject), ShapeName = "Pose", ChangeType = ShapeChangeType.Set, Value = 65 });
                 Build(fixture.Avatar);
             }
-            var expected = SampleReactiveMesh(before.Avatar, before.Renderer);
-            var actual = SampleReactiveMesh(after.Avatar, after.Renderer);
-            Assert.That(actual.Length, Is.EqualTo(expected.Length));
-            for (int i = 0; i < expected.Length; i++) Assert.That(Vector3.Distance(actual[i], expected[i]), Is.LessThan(1e-6f));
+            var expected = SampleReactiveMesh(before.Avatar, before.Renderer, live);
+            var actual = SampleReactiveMesh(after.Avatar, after.Renderer, live);
+            for (int frame = 0; frame < expected.Length; frame++)
+            {
+                Assert.That(actual[frame].Length, Is.EqualTo(expected[frame].Length));
+                for (int i = 0; i < expected[frame].Length; i++)
+                    Assert.That(Vector3.Distance(actual[frame][i], expected[frame][i]), Is.LessThan(1e-6f),
+                        $"Frame {frame}, vertex {i}");
+            }
             if (kind == "Material")
             {
                 Assert.That(before.Renderer.sharedMaterial.color, Is.EqualTo(Color.green));
                 Assert.That(after.Renderer.sharedMaterial.color, Is.EqualTo(before.Renderer.sharedMaterial.color));
             }
+            else if (live)
+            {
+                Assert.That(expected[0][0].x, Is.EqualTo(.195f).Within(1e-6f));
+                Assert.That(expected[7][0].x, Is.Zero.Within(1e-6f));
+                Assert.That(expected[11][0].x, Is.EqualTo(.195f).Within(1e-6f));
+                Assert.That(after.Renderer.sharedMesh.GetBlendShapeIndex("Pose"), Is.GreaterThanOrEqualTo(0));
+            }
             else
             {
-                Assert.That(expected[0].x, Is.EqualTo(.195f).Within(1e-6f));
+                Assert.That(expected.All(frame => Mathf.Abs(frame[0].x - .195f) < 1e-6f), Is.True);
                 Assert.That(after.Renderer.sharedMesh.GetBlendShapeIndex("Pose"), Is.LessThan(0), "The late generated constant must reach the ordinary freeze path.");
             }
             Assert.That(before.Source.GetBlendShapeIndex("Pose"), Is.GreaterThanOrEqualTo(0));

@@ -22,7 +22,7 @@ namespace Noname.AvatarTools.Meshes
             Func<Transform, bool> allowInitialChanges = null)
         {
             if (!settings.RemoveHiddenGeometry || animations.UnsafeReason != null || references.UnsafeReason != null) return 0;
-            int removed = 0;
+            int removed = 0, assumed = 0;
             NonFiniteSkinningProof nonFinite = null;
             bool animatedNaN = animations.Bindings.Any(u => u.Binding.type == typeof(Transform) &&
                 u.Binding.propertyName.StartsWith("m_LocalScale.", StringComparison.Ordinal) && u.Curve != null &&
@@ -55,7 +55,7 @@ namespace Noname.AvatarTools.Meshes
                 try { proof = new HiddenTriangleProof(mesh); }
                 catch (Exception) { continue; }
                 var masks = proof.Candidates.Select(c => c == null ? null : (bool[])c.Clone()).ToArray();
-                var poisoned = new bool[mesh.vertexCount];
+                bool[] poisoned = null;
                 try
                 {
                     if (animatedNaN || renderer.bones.Any(b => b != null &&
@@ -66,25 +66,35 @@ namespace Noname.AvatarTools.Meshes
                     }
                 }
                 catch (Exception) { /* An unsupported native skinning layout has no nonfinite certificate. */ }
-                bool hasNonFinite = false;
-                var nonFiniteTriangles = masks.Select(c => c == null ? null : new bool[c.Length]).ToArray();
-                for (int slot = 0; slot < masks.Length; slot++)
+                byte[][] nonFiniteCorners = null;
+                if (poisoned != null && poisoned.Any(value => value))
                 {
-                    if (masks[slot] == null) continue;
-                    for (int triangle = 0; triangle < masks[slot].Length; triangle++)
+                    nonFiniteCorners = new byte[masks.Length][];
+                    for (int slot = 0; slot < masks.Length; slot++)
                     {
-                        bool hidden = true;
-                        for (int corner = 0; corner < 3; corner++) hidden &= poisoned[proof.Indices[slot][triangle * 3 + corner]];
-                        if (!hidden) continue;
-                        masks[slot][triangle] = nonFiniteTriangles[slot][triangle] = hasNonFinite = true;
+                        if (masks[slot] == null) continue;
+                        var indices = proof.Indices[slot];
+                        for (int triangle = 0; triangle < masks[slot].Length; triangle++)
+                        {
+                            byte cornerCount = 0;
+                            for (int corner = 0; corner < 3; corner++)
+                                if (poisoned[indices[triangle * 3 + corner]]) cornerCount++;
+                            if (cornerCount == 0) continue;
+                            nonFiniteCorners[slot] ??= new byte[masks[slot].Length];
+                            nonFiniteCorners[slot][triangle] = cornerCount;
+                            masks[slot][triangle] = true;
+                        }
                     }
                 }
-                if (proof.CandidateCount == 0 && !hasNonFinite) continue;
+                if (proof.CandidateCount == 0 && nonFiniteCorners == null) continue;
+                bool assumeNaN = nonFiniteCorners != null &&
+                    (settings.PermissionsFor(renderer) & MeshOptimizationPermissions.NaNPositionsHideTriangles) != 0;
                 var initial = renderer.sharedMaterials;
                 for (int slot = 0; slot < Math.Max(mesh.subMeshCount, initial.Length); slot++)
                 {
                     int submesh = Math.Min(slot, mesh.subMeshCount - 1);
                     if (masks[submesh] == null || !masks[submesh].Any(v => v)) continue;
+                    var corners = nonFiniteCorners?[submesh];
                     if (!swaps.TryGetValue(slot, out var materials)) materials = new();
                     materials.Add(slot < initial.Length ? initial[slot] : null);
                     foreach (var material in materials)
@@ -94,16 +104,32 @@ namespace Noname.AvatarTools.Meshes
                         if (material == null || shaders.MeshInputs.Issue(material, renderer, animations,
                             new ShaderInputQuery(new ShaderInputQuery.Semantic("SV_PrimitiveID")), target) != null)
                         { Array.Clear(masks[submesh], 0, masks[submesh].Length); break; }
-                        var inputs = shaders.MeshInputs.PositionInputs(material, renderer, animations, target, hasNonFinite);
-                        if (inputs.Issue != null)
+                        bool assume = assumeNaN && corners != null;
+                        if (assume)
                         {
-                            Array.Clear(masks[submesh], 0, masks[submesh].Length);
-                            messages.Add("Hidden geometry retained on '" + renderer.name + "': " + inputs.Issue + "."); break;
+                            string issue = shaders.MeshInputs.TriangleRasterizationIssue(material.shader);
+                            if (issue != null)
+                            {
+                                Array.Clear(masks[submesh], 0, masks[submesh].Length);
+                                messages.Add("Hidden geometry retained on '" + renderer.name + "': " + issue + ".");
+                                break;
+                            }
                         }
-                        for (int triangle = 0; triangle < masks[submesh].Length; triangle++)
-                            if (masks[submesh][triangle] && !proof.Equivalent(submesh, triangle, inputs) &&
-                                !(nonFiniteTriangles[submesh][triangle] && inputs.NonFinitePositionIsHidden)) masks[submesh][triangle] = false;
-                        if (hasNonFinite && inputs.NonFiniteIssue != null)
+                        // Coincident triangles without a NaN corner require the
+                        // usual proof, even in a submesh using the assumption.
+                        var inputs = assume && !proof.Candidates[submesh].Any(v => v) ? null :
+                            shaders.MeshInputs.PositionInputs(material, renderer, animations, target, !assume && corners != null);
+                        var mask = masks[submesh];
+                        for (int triangle = 0; triangle < mask.Length; triangle++)
+                        {
+                            if (!mask[triangle]) continue;
+                            if (corners != null && corners[triangle] != 0 &&
+                                (assume || inputs.HidesNonFiniteCorners(corners[triangle]))) continue;
+                            mask[triangle] = inputs != null && inputs.Issue == null && proof.Equivalent(submesh, triangle, inputs);
+                        }
+                        if (inputs?.Issue != null)
+                            messages.Add("Vertex output proof unavailable on '" + renderer.name + "': " + inputs.Issue + ".");
+                        else if (inputs?.NonFiniteIssue != null)
                             messages.Add("Nonfinite hidden geometry retained on '" + renderer.name + "': " + inputs.NonFiniteIssue + ".");
                     }
                 }
@@ -137,10 +163,19 @@ namespace Noname.AvatarTools.Meshes
                     }
                     save?.Invoke(copy); shapeProvenance?.RecordMeshRewrite(renderer, mesh, copy);
                     renderer.sharedMesh = copy; removed += count;
+                    if (assumeNaN)
+                        for (int slot = 0; slot < masks.Length; slot++)
+                        {
+                            var corners = nonFiniteCorners[slot];
+                            if (corners == null) continue;
+                            for (int i = 0; i < corners.Length; i++)
+                                if (masks[slot][i] && corners[i] > 0) assumed++;
+                        }
                 }
                 catch { Object.DestroyImmediate(copy); throw; }
             }
-            if (removed > 0) messages.Add("Removed " + removed + " permanently nondrawing triangles with all-pass vertex-output proofs; original vertex IDs and bounds retained.");
+            if (removed > 0) messages.Add("Removed " + removed + " permanently hidden triangles. Original vertex IDs and bounds retained." +
+                (assumed == 0 ? "" : " Used Assume NaN Positions Hide Triangles for " + assumed + " triangles."));
             return removed;
         }
     }

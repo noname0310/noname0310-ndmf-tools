@@ -46,6 +46,7 @@ namespace Noname.AvatarTools.Installer
         public bool RemovePermanentlyHiddenGeometry = true;
         public bool CommonAllowCoordinateSpaceChanges;
         public bool CommonAllowTransparentSortingChanges;
+        public bool CommonAssumeNaNPositionsHideTriangles;
         public bool CommonAllowAnimatedMaterialDefaultChanges;
         public bool CommonAllowMaterialSlotReordering;
         public bool CommonAllowRepeatedPassReordering;
@@ -87,6 +88,7 @@ namespace Noname.AvatarTools.Installer
         public bool NormalizeRendererSettings = true;
         public bool AllowCoordinateSpaceChanges = true;
         public bool AllowTransparentSortingChanges = true;
+        public bool AssumeNaNPositionsHideTriangles = true;
         public bool AllowAnimatedMaterialDefaultChanges = true;
         public bool AllowMaterialSlotReordering = true;
 

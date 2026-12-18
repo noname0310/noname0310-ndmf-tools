@@ -28,8 +28,15 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         {
             string directory = "Assets/__ALTONonFinite_" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(directory);
+            const string recover = "return float4(saturate(v.p.xy*0.5+0.5),0,1);";
             string body = mode switch
             {
+                "Raw" => "return v.p;",
+                "PreciseAffine" => "precise float4 p=UnityObjectToClipPos(v.p);return p;",
+                "ClampMixed" or "ClampFirst" => recover,
+                "KeywordClamp" => "\n#if defined(ALTO_CLAMP_POSITION)\n" + recover + "\n#else\nreturn v.p;\n#endif\n",
+                "DepthOnly" => "return float4(saturate(v.p.xy),v.p.z,1);",
+                "OneAxis" => "return float4(saturate(v.p.x),v.p.z,0,1);",
                 "Clamp" => "return float4(saturate(v.p.xyz),1);",
                 "UniformBranch" => "float4 p=v.p; if(_Gate>0) p=saturate(p); return p;",
                 "UvRecovery" => "return float4(v.uv*1.5-0.75,0,1);",
@@ -54,14 +61,22 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 _ => "return UnityObjectToClipPos(v.p);"
             };
             string Pass(string value) => "Pass { Cull Off ZWrite Off ZTest Always\nHLSLPROGRAM\n" +
+                (mode == "KeywordClamp" ? "#pragma multi_compile_vertex _ ALTO_CLAMP_POSITION\n" : "") +
                 "#pragma target 4.5\n#pragma vertex vert\n#pragma fragment frag\n#include \"UnityCG.cginc\"\n" +
                 "float _Gate; float4 _Positions[8]; struct V{" + (mode == "ReducedPrecision" ? "min16float4" : "float4") +
                 " p:POSITION;float2 uv:TEXCOORD0;uint id:SV_VertexID;};\n" +
                 "float4 vert(V v):SV_POSITION{" + value + "}\nfloat4 frag():SV_Target{return float4(1,0,0,1);}\nENDHLSL\n}\n";
             string path = directory + "/Probe.shader";
+            string shadow = mode switch
+            {
+                "ShadowRecovery" => "return float4(v.uv*1.5-0.75,0,1);",
+                "ShadowClamp" => recover,
+                "ClampFirst" => "return v.p;",
+                _ => null
+            };
             File.WriteAllText(path, "Shader \"Hidden/ALTO/NonFinite/" + Guid.NewGuid().ToString("N") +
                 "\" {Properties{_Gate(\"Gate\",Float)=0}SubShader{" + Pass(body) +
-                (mode == "ShadowRecovery" ? Pass("return float4(v.uv*1.5-0.75,0,1);").Replace("Pass {", "Pass { Tags{\"LightMode\"=\"ShadowCaster\"}") : "") +
+                (shadow != null ? Pass(shadow).Replace("Pass {", "Pass { Tags{\"LightMode\"=\"ShadowCaster\"}") : "") +
                 "}Fallback Off}");
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
             var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
@@ -69,7 +84,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             material = Track(new Material(shader)); return directory;
         }
 
-        private (Mesh Mesh, Transform Bone, Transform Moving, AnimationClip Clip) NonFiniteFixture(bool leading = true, bool allAxes = true)
+        private (Mesh Mesh, Transform Bone, Transform Moving, AnimationClip Clip) NonFiniteFixture(
+            bool leading = true, bool allAxes = true, int corners = 3)
         {
             var mesh = Mesh();
             mesh.vertices = new[] { new Vector3(-.9f, -.6f, 0), new Vector3(-.1f, -.6f, 0), new Vector3(-.5f, .6f, 0),
@@ -83,7 +99,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var visible = PolicyChild("Visible bone").transform;
             renderer.bones = new[] { bone, visible }; renderer.rootBone = root.transform;
             mesh.bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity };
-            mesh.boneWeights = Enumerable.Range(0, 6).Select(i => i >= 3
+            mesh.boneWeights = Enumerable.Range(0, 6).Select(i => i >= corners
                 ? new BoneWeight { boneIndex0 = 1, weight0 = 1, boneIndex1 = 1, boneIndex2 = 1, boneIndex3 = 1 }
                 : leading ? new BoneWeight { boneIndex0 = 0, weight0 = .75f, boneIndex1 = 1, weight1 = .25f }
                 : new BoneWeight { boneIndex0 = 1, weight0 = .75f, boneIndex1 = 0, weight1 = .25f }).ToArray();
@@ -114,15 +130,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 { [VRCAvatarDescriptor.AnimLayerType.FX] = controller }, null, preserved);
         }
 
-        private int RemoveNonFinite(AvatarAnimationIndex index, bool initial, ShaderPropertyUsage shaders, out string message)
+        private int RemoveNonFinite(AvatarAnimationIndex index, bool initial, ShaderPropertyUsage shaders, out string message, bool enabled = true,
+            bool assume = false, BuildTarget target = BuildTarget.StandaloneWindows64)
         {
             var scope = new OptimizationBuildScope { Root = root.transform };
-            var settings = new MeshOptimizationState { Scope = scope, RemoveHiddenGeometry = true };
+            var settings = new MeshOptimizationState { Scope = scope, RemoveHiddenGeometry = enabled };
+            if (assume) settings.RecordPermissions(renderer, MeshOptimizationPermissions.NaNPositionsHideTriangles);
             var objectSettings = new ObjectOptimizationState { Scope = scope };
             var references = AvatarDependencyGraph.Create(root, index, objectSettings, false, shaders);
             var messages = new List<string>();
             int result = PermanentlyHiddenGeometry.Apply(root, new[] { renderer }, settings, objectSettings, index,
-                references, shaders, BuildTarget.StandaloneWindows64, copy => Track(copy), messages,
+                references, shaders, target, copy => Track(copy), messages,
                 allowInitialChanges: _ => initial);
             message = string.Join("\n", messages); return result;
         }
@@ -161,16 +179,67 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             finally { AssetDatabase.DeleteAsset(directory); }
         }
 
+        [TestCase("Raw", true)] [TestCase("Affine", true)] [TestCase("PreciseAffine", true)]
+        [TestCase("OneAxis", true)] [TestCase("DepthOnly", false)]
+        [TestCase("ClampMixed", false)] [TestCase("UniformBranch", false)]
+        [TestCase("PositiveClamp", false)] [TestCase("UniformBooleanMask", false)]
+        [TestCase("ShadowClamp", false)] [TestCase("ClampFirst", false)] [TestCase("KeywordClamp", false)]
+        public void HiddenNonFiniteGeometry_OneCornerRequiresSurvivingNaNInEveryProgram(string mode, bool anyCorner)
+        {
+            string directory = NonFiniteShader(mode, out var material);
+            try
+            {
+                var fixture = NonFiniteFixture(corners: 1);
+                renderer.sharedMaterial = material;
+                var shaders = new ShaderPropertyUsage();
+                var index = NonFiniteIndex(Controller(fixture.Clip));
+                var proof = shaders.MeshInputs.PositionInputs(material, renderer, index, BuildTarget.StandaloneWindows64, true);
+                Assert.That(proof.Issue ?? proof.NonFiniteIssue, Is.Null);
+                Assert.That(proof.HidesNonFiniteCorners(0), Is.False);
+                Assert.That(proof.HidesNonFiniteCorners(1), Is.EqualTo(anyCorner));
+                Assert.That(proof.HidesNonFiniteCorners(2), Is.EqualTo(anyCorner));
+                Assert.That(proof.HidesNonFiniteCorners(3), Is.True, "The existing all-corner proof must remain available.");
+                int calls = shaders.MeshInputs.CompileCalls;
+                Assert.That(RemoveNonFinite(index, true, shaders, out string message), Is.EqualTo(anyCorner ? 1 : 0), message);
+                Assert.That(shaders.MeshInputs.CompileCalls, Is.EqualTo(calls));
+                Assert.That(renderer.sharedMesh.triangles, Is.EqualTo(anyCorner ? new[] { 3, 4, 5 } : fixture.Mesh.triangles));
+            }
+            finally { AssetDatabase.DeleteAsset(directory); }
+        }
+
+        [TestCase(true, 1, 1)] [TestCase(true, 2, 1)] [TestCase(true, 3, 1)]
+        [TestCase(true, 0, 0)] [TestCase(false, 1, 0)] [TestCase(false, 3, 0)]
+        public void HiddenNonFiniteGeometry_MobileAssumptionOnlyCoversProvenSkinnedCorners(bool assume, int corners, int expected)
+        {
+            var fixture = NonFiniteFixture(corners: corners);
+            string directory = NonFiniteShader("Affine", out var material);
+            try
+            {
+                renderer.sharedMaterial = material;
+                var indices = new[] { 0, 1, 2, 3, 4, 5, 3, 3, 4 };
+                fixture.Mesh.triangles = indices;
+                var index = NonFiniteIndex(Controller(fixture.Clip));
+                var shaders = new ShaderPropertyUsage();
+                Assert.That(RemoveNonFinite(index, true, shaders, out string message, assume: assume, target: BuildTarget.Android),
+                    Is.EqualTo(expected), message);
+                Assert.That(renderer.sharedMesh.triangles, Is.EqualTo(indices.Skip(3 * expected)));
+                Assert.That(message.Contains("Assume NaN Positions Hide Triangles"), Is.EqualTo(expected != 0));
+            }
+            finally { AssetDatabase.DeleteAsset(directory); }
+        }
+
         [TestCase("Clip", true)] [TestCase("Direct", true)] [TestCase("Selected1D", true)]
+        [TestCase("Selected1D", true, 1)] [TestCase("Selected1D", true, 2)] [TestCase("VariableSelection", false, 1)]
+        [TestCase("Disabled", false, 1)] [TestCase("NoInitialPermission", false, 1)]
         [TestCase("NoInitialPermission", false)] [TestCase("LowerInfluence", false)] [TestCase("PartialScale", false)]
         [TestCase("VariableSelection", false)] [TestCase("PartialWeight", false)] [TestCase("ActiveConstraint", false)]
         [TestCase("DisabledConstraint", true)] [TestCase("LaterWriteDefaults", false)] [TestCase("ShaderRecovery", false)]
         [TestCase("SparseDirect", false)] [TestCase("PoisonedSkinRoot", false)] [TestCase("MissingSkinRoot", false)]
         [TestCase("NullSecondaryBone", false)] [TestCase("NonFiniteSecondaryBindpose", false)]
         [TestCase("AutomaticBounds", false)] [TestCase("AnimatedBoundsFalse", true)] [TestCase("ChangingBounds", false)]
-        public void HiddenNonFiniteGeometry_RequiresPersistentProducerAndRetainsInterfaces(string mode, bool expected)
+        public void HiddenNonFiniteGeometry_RequiresPersistentProducerAndRetainsInterfaces(string mode, bool expected, int corners = 3)
         {
-            var fixture = NonFiniteFixture(mode != "LowerInfluence", mode != "PartialScale");
+            var fixture = NonFiniteFixture(mode != "LowerInfluence", mode != "PartialScale", corners);
             string directory = NonFiniteShader(mode == "ShaderRecovery" ? "UvRecovery" : "Affine", out var material);
             try
             {
@@ -220,7 +289,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 var index = NonFiniteIndex(source, mode == "VariableSelection" ? new[] { "Selection" } : Array.Empty<string>());
                 var shaders = new ShaderPropertyUsage();
                 var bounds = renderer.localBounds;
-                int removed = RemoveNonFinite(index, mode != "NoInitialPermission", shaders, out string message);
+                if (!expected && mode != "ShaderRecovery")
+                    Assert.That(RemoveNonFinite(index, mode != "NoInitialPermission", shaders, out string diagnostic,
+                        mode != "Disabled", assume: true, target: BuildTarget.Android), Is.Zero, diagnostic);
+                int removed = RemoveNonFinite(index, mode != "NoInitialPermission", shaders, out string message, mode != "Disabled");
                 Assert.That(removed, Is.EqualTo(expected ? 1 : 0), message);
                 Assert.That(renderer.sharedMesh.vertexCount, Is.EqualTo(fixture.Mesh.vertexCount));
                 Assert.That(renderer.sharedMesh.vertices, Is.EqualTo(fixture.Mesh.vertices));
@@ -323,16 +395,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             finally { AssetDatabase.DeleteAsset(directory); }
         }
 
-        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeDrawMatchesIndexRemoval() => NonFiniteDraw(false);
-        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeShaderCanRecoverVisibleGeometry() => NonFiniteDraw(true);
-        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeMixedNaNRecoveryRemainsVisible() => NonFiniteDraw(true, "MixedNaNAndFinite");
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeDrawMatchesIndexRemoval() => NonFiniteDraw("Affine", false);
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeShaderCanRecoverVisibleGeometry() => NonFiniteDraw("UvRecovery", true);
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_NativeMixedNaNRecoveryRemainsVisible() => NonFiniteDraw("MixedNaNAndFinite", true);
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_OneCornerNativeDraw() => NonFiniteDraw("Affine", false, 1);
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_OneCornerPreciseDraw() => NonFiniteDraw("PreciseAffine", false, 1);
+        [UnityTest] public IEnumerator HiddenNonFiniteGeometry_OneCornerSaturateDraws() => NonFiniteDraw("ClampMixed", true, 1);
 
-        private IEnumerator NonFiniteDraw(bool recovery, string recoveryMode = "UvRecovery")
+        private IEnumerator NonFiniteDraw(string mode, bool recovery, int corners = 3)
         {
             OcclusionGpuRequired();
-            var fixture = NonFiniteFixture();
+            var fixture = NonFiniteFixture(corners: corners);
             if (recovery) fixture.Mesh.triangles = new[] { 0, 1, 2 };
-            string directory = NonFiniteShader(recovery ? recoveryMode : "Affine", out var material);
+            string directory = NonFiniteShader(mode, out var material);
             renderer.sharedMaterial = material;
             var camera = PolicyChild("Camera").AddComponent<Camera>(); camera.scene = scene; camera.enabled = false;
             camera.renderingPath = RenderingPath.Forward; camera.orthographic = true; camera.orthographicSize = 1;
@@ -347,10 +422,16 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 var animator = root.AddComponent<Animator>(); animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
                 graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
                 var playable = AnimatorControllerPlayable.Create(graph, controller);
-                AnimationPlayableOutput.Create(graph, "Avatar", animator).SetSourcePlayable(playable); graph.Play();
+                AnimationPlayableOutput.Create(graph, "Avatar", animator).SetSourcePlayable(playable);
+                var visible = DrawAssembly(camera, target);
+                Assert.That(visible.Any(p => p.r > 20), Is.True, "The fixture must draw before applying the NaN animation.");
+                graph.Play();
                 graph.Evaluate(1f / 60); yield return null;
                 var before = DrawAssembly(camera, target);
                 Assert.That(before.Count(p => p.r > 20), Is.GreaterThan(0), "The control triangle must draw.");
+                if (!recovery)
+                    Assert.That(before.Count(p => p.r > 20), Is.LessThan(visible.Count(p => p.r > 20)),
+                        "The animation must hide the test triangle before any indices are removed.");
                 int removed = RemoveNonFinite(index, true, new ShaderPropertyUsage(), out string message);
                 Assert.That(removed, Is.EqualTo(recovery ? 0 : 1), message);
                 graph.Evaluate(1f / 60); yield return null;

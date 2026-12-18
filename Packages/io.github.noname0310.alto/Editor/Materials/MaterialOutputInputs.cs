@@ -22,7 +22,9 @@ namespace Noname.AvatarTools.Materials
         internal readonly VrcFallbackPropertyContract Fallbacks = new();
         internal readonly BuildTarget Target;
         internal readonly string Issue;
-        internal AvatarShaderVariants BundleVariants => programs.BundleVariants;
+        private AvatarShaderVariants? validationScope;
+        internal AvatarShaderVariants ValidationScope => validationScope ??= programs.SdkPreprocess
+            ? AvatarShaderVariants.Capture(Target, Avatar, Index) : default(AvatarShaderVariants);
         internal SharedShaderConstants.DrawInputs DrawConstants;
         // Keep only immutable shader programs and their lexical read sets
         // across iterations of one synchronous final packing pass. A newly
@@ -30,7 +32,7 @@ namespace Noname.AvatarTools.Materials
         // state and writers still belong to the current observation.
         internal sealed class Programs
         {
-            internal AvatarShaderVariants BundleVariants;
+            internal bool SdkPreprocess;
             internal readonly MaterialShaderSources Sources = new();
             internal readonly Dictionary<Shader, MaterialProgramSource> Direct = new(), Linked = new();
             internal readonly Dictionary<Shader, TextureSamplingAnalysis> Samples = new();

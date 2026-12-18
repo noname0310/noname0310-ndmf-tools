@@ -212,10 +212,12 @@ namespace Noname.AvatarTools.Installer
             commonMeshes.AllowCoordinateSpaceChanges = draft.CommonAllowCoordinateSpaceChanges;
             commonMeshes.AllowTransparentSortingChanges = draft.CommonAllowTransparentSortingChanges;
             commonMeshes.AllowShaderIndexChanges = false;
+            commonMeshes.AssumeNaNPositionsHideTriangles = draft.CommonAssumeNaNPositionsHideTriangles;
             commonMeshes.AllowAnimatedMaterialDefaultChanges = draft.CommonAllowAnimatedMaterialDefaultChanges;
             commonMeshes.ConvertRigidMeshes = true;
             commonMeshes.enabled = draft.CommonAllowCoordinateSpaceChanges || draft.CommonAllowTransparentSortingChanges ||
                 draft.CommonAllowAnimatedMaterialDefaultChanges || draft.CommonAllowMaterialSlotReordering ||
+                draft.CommonAssumeNaNPositionsHideTriangles ||
                 draft.MergeCompatibleMaterials && (draft.CommonAllowExternalRenderQueueChanges || draft.CommonAllowShaderBasedCulling ||
                     draft.CommonAllowBlendedMaterialOrderChanges);
             // Independent platform choices require disjoint policies at the same scope.
@@ -298,6 +300,7 @@ namespace Noname.AvatarTools.Installer
             meshes.AllowCoordinateSpaceChanges = draft.AllowCoordinateSpaceChanges;
             meshes.AllowTransparentSortingChanges = draft.AllowTransparentSortingChanges;
             meshes.AllowShaderIndexChanges = true;
+            meshes.AssumeNaNPositionsHideTriangles = draft.AssumeNaNPositionsHideTriangles;
             meshes.AllowAnimatedMaterialDefaultChanges = draft.AllowAnimatedMaterialDefaultChanges;
             meshes.ConvertRigidMeshes = true;
             meshes.AllowMaterialSlotReordering = draft.AllowMaterialSlotReordering;

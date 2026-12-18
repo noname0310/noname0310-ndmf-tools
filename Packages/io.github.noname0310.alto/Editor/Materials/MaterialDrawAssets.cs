@@ -56,7 +56,7 @@ namespace Noname.AvatarTools.Materials
             var key = (original, source, proof?.ValidationContext, instanced);
             if (shaders.TryGetValue(key, out var result)) return result;
             result = SharedShaderConstantSource.ImportRows(original, source, inputs.Shaders, inputs.Target, proof,
-                inputs.BundleVariants.ForMaterial(instanced), preferDefaults);
+                inputs.ValidationScope.ForMaterial(instanced), preferDefaults);
             if (result == null) return null; // Plan a different layout. Do not cache a partial proof.
             owned.Add(result);
             return shaders[key] = result;

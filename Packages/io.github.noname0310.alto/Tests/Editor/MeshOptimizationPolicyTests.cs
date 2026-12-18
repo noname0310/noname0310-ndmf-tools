@@ -46,6 +46,24 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [TestCase(BuildTarget.Android, true)] [TestCase(BuildTarget.iOS, true)] [TestCase(BuildTarget.StandaloneWindows64, false)]
+        public void NaNPositionPolicyRespectsScopesWithoutAnyMergeOptions(BuildTarget target, bool mobile)
+        {
+            var pair = MergePair(); MaterialDescriptor();
+            var settings = root.AddComponent<ALTOTraceAndOptimizeMeshes>();
+            settings.MergeCompatibleSkinnedMeshes = settings.MergeIdenticalMaterialSlots = false;
+            var policy = MeshPolicy(coordinates: false);
+            Assert.That(policy.AssumeNaNPositionsHideTriangles, Is.False);
+            policy.AssumeNaNPositionsHideTriangles = true;
+            policy.ApplyOnPlatforms = OptimizationPlatforms.Android | OptimizationPlatforms.IOS;
+            MeshPolicy(coordinates: false, scope: pair.Second.transform);
+            var state = CaptureMeshPolicy(target).GetState<MeshOptimizationState>();
+            Assert.That(state.PermissionsFor(pair.First), Is.EqualTo(mobile ? MeshOptimizationPermissions.NaNPositionsHideTriangles : MeshOptimizationPermissions.None));
+            Assert.That(state.PermissionsFor(pair.Second), Is.EqualTo(MeshOptimizationPermissions.None));
+            state.RecordPermissions(pair.First, MeshOptimizationPermissions.None);
+            Assert.That(state.PermissionsFor(pair.First), Is.EqualTo(MeshOptimizationPermissions.None));
+        }
+
+        [TestCase(BuildTarget.Android, true)] [TestCase(BuildTarget.iOS, true)] [TestCase(BuildTarget.StandaloneWindows64, false)]
         public void AnimatedMaterialDefaultPolicyRespectsPlatformsAndMoreSpecificScopes(BuildTarget target, bool mobile)
         {
             var pair = MergePair(); MaterialDescriptor(); root.AddComponent<ALTOTraceAndOptimizeMeshes>();
