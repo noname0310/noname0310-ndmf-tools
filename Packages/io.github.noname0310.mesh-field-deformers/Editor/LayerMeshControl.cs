@@ -14,6 +14,9 @@ namespace Noname.AvatarTools.Editor
         private const string StrengthKey = nameof(ContactLayerMeshSettings.Attachment);
         internal const string ScaleKey = nameof(ContactLayerMeshSettings.SoftnessScaleDelta);
         internal const string PressureKey = nameof(ContactLayerMeshSettings.PressureWeightDelta);
+        internal const string FollowersKey = nameof(ContactLayerMeshSettings.SurfaceFollowers);
+        private static readonly GUIContent FollowerLabel = new GUIContent("Surface Followers",
+            "Add a skinned mesh that follows this surface without pressing on it. Its own visibility is preserved.");
         private static readonly GUIContent Override = new GUIContent("Override Attachment",
             "Choose how closely this mesh follows the layer below it. The minimum gap still applies at zero.");
         private static readonly GUIContent Fix = new GUIContent("Fix Initial Penetration",
@@ -24,11 +27,11 @@ namespace Noname.AvatarTools.Editor
         {
             bool assigned = item.objectReferenceValue != null;
             var entry = assigned ? Find(settings, item.objectReferenceValue) : null;
-            bool active = entry != null && (outer
+            bool active = entry != null && (entry.FindPropertyRelative(FollowersKey).arraySize != 0 || (outer
                 ? entry.FindPropertyRelative(nameof(OuterMeshWeight.Weight)).floatValue != 1
                 : entry.FindPropertyRelative(ScaleKey).floatValue != 0 || entry.FindPropertyRelative(PressureKey).floatValue != 0 ||
                   entry.FindPropertyRelative(FixKey).boolValue ||
-                  entry.FindPropertyRelative(OverrideKey).boolValue);
+                  entry.FindPropertyRelative(OverrideKey).boolValue));
             row.width = 24;
             // Unity draws the foldout triangle in the preceding indent.
             // Reserve that indent inside the layer's help box.
@@ -87,6 +90,68 @@ namespace Noname.AvatarTools.Editor
             return null;
         }
 
+        internal static void DrawFollowers(SerializedProperty settings, SMR renderer, bool outer, float attachment)
+        {
+            var entry = Find(settings, renderer);
+            var list = entry?.FindPropertyRelative(FollowersKey);
+            int count = list?.arraySize ?? 0;
+            EditorGUILayout.LabelField(FollowerLabel, EditorStyles.miniBoldLabel);
+            for (int i = 0; i < count; i++)
+            {
+                var item = list.GetArrayElementAtIndex(i);
+                var row = EditorGUILayout.GetControlRect();
+                var remove = new Rect(row.xMax - 24, row.y, 24, row.height);
+                row.xMax = remove.xMin - 4;
+                EditorGUI.PropertyField(row, item, GUIContent.none);
+                if (GUI.Button(remove, "−"))
+                {
+                    item.objectReferenceValue = null;
+                    list.DeleteArrayElementAtIndex(i);
+                    return;
+                }
+            }
+            // Opening a foldout must not introduce a prefab override.
+            void Append(SMR target)
+            {
+                if (target != null)
+                {
+                    if (target == renderer)
+                        return;
+                    for (int i = 0; i < count; i++)
+                        if (list.GetArrayElementAtIndex(i).objectReferenceValue == target)
+                            return;
+                }
+                if (entry == null)
+                {
+                    entry = outer ? MeshResponseControl.AddWeight(settings, renderer)
+                                  : Set(settings, renderer, false, false, attachment);
+                    list = entry.FindPropertyRelative(FollowersKey);
+                }
+                list.arraySize = count + 1;
+                list.GetArrayElementAtIndex(count++).objectReferenceValue = target;
+            }
+            var add = EditorGUI.IndentedRect(EditorGUILayout.GetControlRect());
+            if (GUI.Button(add, "+   Add renderer or drop here", EditorStyles.miniButton))
+                Append(null);
+            var e = Event.current;
+            if (!add.Contains(e.mousePosition) || e.type != EventType.DragUpdated && e.type != EventType.DragPerform)
+                return;
+            DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
+            if (e.type == EventType.DragPerform)
+            {
+                DragAndDrop.AcceptDrag();
+                foreach (var obj in DragAndDrop.objectReferences)
+                {
+                    var go = obj is Component component ? component.gameObject : obj as GameObject;
+                    if (go != null && !EditorUtility.IsPersistent(go))
+                        foreach (var r in go.GetComponentsInChildren<SMR>(true))
+                            if (r.sharedMesh != null)
+                                Append(r);
+                }
+            }
+            e.Use();
+        }
+
         internal static SerializedProperty Set(SerializedProperty list, SMR renderer, bool fix, bool custom, float inherited)
         {
             if (renderer == null)
@@ -99,6 +164,7 @@ namespace Noname.AvatarTools.Editor
                 entry.FindPropertyRelative(RendererKey).objectReferenceValue = renderer;
                 entry.FindPropertyRelative(ScaleKey).floatValue = 0;
                 entry.FindPropertyRelative(PressureKey).floatValue = 0;
+                entry.FindPropertyRelative(FollowersKey).ClearArray();
             }
             entry.FindPropertyRelative(FixKey).boolValue = fix;
             entry.FindPropertyRelative(OverrideKey).boolValue = custom;

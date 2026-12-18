@@ -15,6 +15,12 @@ namespace Noname.AvatarTools.Materials
                 do
                 {
                     if (iterator.propertyPath == "m_Script") continue;
+                    if (iterator.propertyPath == nameof(ALTOTraceAndOptimizeMaterials.ShareStreamingTextures))
+                    {
+                        if (serializedObject.FindProperty(nameof(ALTOTraceAndOptimizeMaterials.OptimizeTextureStorage)).boolValue)
+                            using (new EditorGUI.IndentLevelScope()) EditorGUILayout.PropertyField(iterator);
+                        continue;
+                    }
                     if (iterator.propertyPath == nameof(ALTOTraceAndOptimizeMaterials.MergeStrategy))
                     {
                         if (!serializedObject.FindProperty(nameof(ALTOTraceAndOptimizeMaterials.MergeCompatibleMaterials)).boolValue) continue;
@@ -29,7 +35,8 @@ namespace Noname.AvatarTools.Materials
             var settings = (ALTOTraceAndOptimizeMaterials)target;
             var scope = settings.ScopeRoot != null ? settings.ScopeRoot : settings.transform;
             EditorGUILayout.HelpBox("Mesh and skinned renderers in '" + scope.name + "', including generated renderers and safe material-swap clips, are considered. " +
-                "Analysis covers the whole avatar. Source assets, Material Variants, external readers and protected/shared animation interfaces remain intact.", MessageType.Info);
+                "Ordinary particle renderers can also share exact copies. Analysis covers the whole avatar. " +
+                "Source assets, Material Variants, external readers and protected/shared animation interfaces remain intact.", MessageType.Info);
             if (serializedObject.FindProperty("BakeLilToonMainTextures").boolValue)
                 EditorGUILayout.HelpBox("lilToon baking applies on PC and mobile. Static color correction and supported UV0 secondary layers use generated textures. " +
                     "Animated settings, custom shaders and unsupported effects are retained. Texture filtering, mipmaps and Safety Fallback appearance can differ. " +

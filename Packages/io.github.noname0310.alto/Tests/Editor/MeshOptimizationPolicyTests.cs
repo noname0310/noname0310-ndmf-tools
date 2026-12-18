@@ -28,11 +28,19 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             return policy;
         }
 
-        private BuildContext CaptureMeshPolicy(BuildTarget target = BuildTarget.StandaloneWindows64)
+        // A desktop proof can run in an editor that is currently building for mobile.
+        // Use the fixture target without changing the active target of the editor.
+        private BuildContext BuildContextForTarget(BuildTarget target)
         {
             var context = new BuildContext(root, null);
             typeof(OptimizationBuildEnvironment).GetField("Target", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 .SetValue(context.GetState<OptimizationBuildEnvironment>(), target);
+            return context;
+        }
+
+        private BuildContext CaptureMeshPolicy(BuildTarget target = BuildTarget.StandaloneWindows64)
+        {
+            var context = BuildContextForTarget(target);
             MeshOptimizationPass.Capture(context);
             return context;
         }

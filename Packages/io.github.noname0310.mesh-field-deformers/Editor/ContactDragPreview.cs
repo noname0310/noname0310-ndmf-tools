@@ -357,11 +357,18 @@ namespace Noname.AvatarTools.Editor
             inner.Add(patch);
         }
 
+        internal void Follow(SurfaceOutput source, SurfaceOutput target, SurfaceBinding binding,
+                             Vector3[] pose, Vector3[] motion, Vector3[] moved)
+        {
+            // For a pressing lining only the receiver patch draws the combined motion.
+            var patch = inner.Find(p => p.Renderer == source.Original) ?? outer.Find(p => p.Renderer == source.Original);
+            patch?.Follow(target, binding, pose, motion, moved);
+        }
+
         // Only the compact one-ring, contact samples and a local frame per
         // vertex survive the solve. The exact BVHs and QP rows can be freed.
-        private sealed class Patch
+        private sealed class Patch : DraftMesh
         {
-            private readonly SurfaceOutput output;
             private readonly Pull[] pulls;
             private readonly LayerPressure load;
             private readonly GarmentTrim.Link[] trim;
@@ -380,15 +387,13 @@ namespace Noname.AvatarTools.Editor
             private readonly float[] scratch;
             internal readonly float[] Shift;
             private readonly Vector3[] axis;
-            private Mesh mesh;
-            private ContactShading shading;
-            private Vector3[] positions, normals, points, posedNormals, delta, dn, dt, v, n;
-            private Vector4[] tangents, posedTangents, t;
+            private readonly Vector3[] worldAxis;
+            private List<FollowerDraft> followers;
+            private Vector3[] baseMotion, combined;
 
             internal Patch(SurfaceOutput o, ContactSurface s, Pull[] pulls, Support[] support,
-                           float[] displacement, ContactDeformation c, LayerPressure load = null)
+                            float[] displacement, ContactDeformation c, LayerPressure load = null) : base(o)
             {
-                output = o;
                 this.pulls = pulls;
                 this.load = load;
                 trim = pulls == null ? null : s.TrimLinks;
@@ -432,7 +437,29 @@ namespace Noname.AvatarTools.Editor
                     }
                     g.Scatter(axis);
                 }
+                if (o.DrivesFollowers)
+                    worldAxis = (Vector3[])axis.Clone();
                 o.LocalizeAxes(axis);
+            }
+
+            internal void Follow(SurfaceOutput target, SurfaceBinding binding, Vector3[] pose,
+                                 Vector3[] motion, Vector3[] moved)
+            {
+                baseMotion = motion;
+                followers ??= new List<FollowerDraft>();
+                followers.Add(new FollowerDraft(target, binding, pose, moved));
+            }
+
+            private void DrawFollowers(float? factor = null)
+            {
+                if (followers == null)
+                    return;
+                combined ??= new Vector3[baseMotion.Length];
+                for (int i = 0; i < combined.Length; i++)
+                    combined[i] = factor.HasValue ? baseMotion[i] * (1 + factor.Value) :
+                        baseMotion[i] + worldAxis[i] * Shift[i];
+                foreach (var follower in followers)
+                    follower.Draw(combined);
             }
 
             internal void Fit(Values rest, Values value)
@@ -460,6 +487,7 @@ namespace Noname.AvatarTools.Editor
                         v[i] = positions[i] + delta[i];
                     }
                     UpdateMesh();
+                    DrawFollowers(factor);
                     return;
                 }
                 rest.Gap = Gap(rest);
@@ -552,11 +580,75 @@ namespace Noname.AvatarTools.Editor
                     v[i] = positions[i] + delta[i];
                 }
                 UpdateMesh();
+                DrawFollowers();
             }
 
             private Vector3[] source;
 
-            private void UpdateMesh()
+            internal override void Hide()
+            {
+                base.Hide();
+                if (followers != null)
+                    foreach (var follower in followers)
+                        follower.Hide();
+            }
+
+            internal override void Dispose()
+            {
+                base.Dispose();
+                if (followers != null)
+                    foreach (var follower in followers)
+                        follower.Dispose();
+            }
+        }
+
+        private sealed class FollowerDraft : DraftMesh
+        {
+            private readonly SurfaceBinding binding;
+            private readonly Vector3[] pose, moved;
+            private readonly Matrix4x4[] inverse;
+
+            internal FollowerDraft(SurfaceOutput target, SurfaceBinding binding, Vector3[] pose, Vector3[] moved)
+                : base(target)
+            {
+                this.binding = binding;
+                this.pose = pose;
+                this.moved = moved;
+                // A material-only refresh can retire the original proxy before
+                // the next drag. Keep its inverse matrices with the geometry.
+                var required = new Vector3[moved.Length];
+                Array.Fill(required, Vector3.one);
+                inverse = target.DraftInverse(required);
+            }
+
+            internal void Draw(Vector3[] motion)
+            {
+                if (inverse == null)
+                    return;
+                if (mesh == null)
+                    Prepare();
+                binding.Transfer(pose, motion, delta);
+                for (int i = 0; i < v.Length; i++)
+                {
+                    delta[i] = inverse[i].MultiplyVector(delta[i] - moved[i]);
+                    v[i] = positions[i] + delta[i];
+                }
+                UpdateMesh();
+            }
+        }
+
+        private abstract class DraftMesh
+        {
+            protected readonly SurfaceOutput output;
+            protected Mesh mesh;
+            private ContactShading shading;
+            protected Vector3[] positions, delta, v;
+            private Vector3[] normals, points, posedNormals, dn, dt, n;
+            private Vector4[] tangents, posedTangents, t;
+
+            protected DraftMesh(SurfaceOutput output) => this.output = output;
+
+            protected void UpdateMesh()
             {
                 Array.Clear(dn, 0, dn.Length);
                 Array.Clear(dt, 0, dt.Length);
@@ -573,7 +665,7 @@ namespace Noname.AvatarTools.Editor
                 output.Draft = mesh;
             }
 
-            private void Prepare()
+            protected void Prepare()
             {
                 mesh = Object.Instantiate(output.Result != null ? output.Result : output.PreviewSource);
                 mesh.hideFlags = HideFlags.HideAndDontSave;
@@ -591,9 +683,9 @@ namespace Noname.AvatarTools.Editor
                 dt = new Vector3[t.Length];
             }
 
-            internal void Hide() => output.Draft = null;
+            internal virtual void Hide() => output.Draft = null;
 
-            internal void Dispose()
+            internal virtual void Dispose()
             {
                 Hide();
                 if (mesh != null)

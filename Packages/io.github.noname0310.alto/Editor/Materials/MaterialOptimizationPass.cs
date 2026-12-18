@@ -17,7 +17,7 @@ namespace Noname.AvatarTools.Materials
     {
         internal ALTOTraceAndOptimizeMaterials Component;
         internal OptimizationBuildScope Scope;
-        internal bool Clean, Share, BakeLilToon, BakeShaderInputs, RemoveResources, OptimizeTextures, MergeSlots;
+        internal bool Clean, Share, BakeLilToon, BakeShaderInputs, RemoveResources, OptimizeTextures, ShareStreamingTextures, MergeSlots;
         internal MaterialMergeStrategy Strategy;
         internal MaterialOutputProcessor Processor;
         internal OptimizationBuildScope ProcessorScope;
@@ -43,6 +43,7 @@ namespace Noname.AvatarTools.Materials
                 state.BakeShaderInputs = component.BakeConstantShaderInputs;
                 state.RemoveResources = component.RemoveUnusedMaterialResources;
                 state.OptimizeTextures = component.OptimizeTextureStorage;
+                state.ShareStreamingTextures = component.ShareStreamingTextures;
                 state.MergeSlots = component.MergeCompatibleMaterials;
                 state.Strategy = component.MergeStrategy;
                 foreach (var material in (component.PreserveMaterials ?? new()).Where(m => m != null)) state.Preserved.Add(ObjectRegistry.GetReference(material));
@@ -160,9 +161,14 @@ namespace Noname.AvatarTools.Materials
                 if (state.OptimizeTextures)
                 {
                     using var interval = OptimizationMeasurement.Begin(report, "Step", "texture storage and sharing");
-                    var compacted = TextureStorageOptimization.Apply(inputs, state.Share, save, report.Messages, state.Processor);
+                    var compacted = TextureStorageOptimization.Apply(inputs, state.Share, save, report.Messages, state.Processor,
+                        state.ShareStreamingTextures);
                     interval?.Complete();
-                    if (compacted.Count != 0) { dirty = true; return compacted; }
+                    if (compacted.Count != 0)
+                    {
+                        dirty = !TextureStorageOptimization.OnlySharesStaticParticleMaterials(inputs, compacted);
+                        return compacted;
+                    }
                 }
                 bool Encode(Renderer r) => Eligible(r) && state.ProcessorScope.Contains(r.transform);
                 if (state.Processor != null && !state.Encoded)

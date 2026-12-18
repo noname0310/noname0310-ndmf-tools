@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.42
+
+- Add **Share Streaming Textures** under **Optimize Texture Storage**. It is on by default and shares textures with identical mip data, format, sampling settings and streaming priority. Turn it off to let renderers request mip levels independently.
+- Reduce duplicate assets in avatar bundles by sharing exact texture copies on eligible particle surfaces and renderers with property blocks. **Share Equivalent Materials** can then reuse a single material when all its settings match.
+- Reuse verified Direct3D shader layouts across avatars and editor sessions. Skip redundant preprocessing on cache hits and replace damaged cache entries after successful analysis.
+- Avoid unnecessary shader recompilation when Unity saves another avatar's generated shaders during a Windows SDK build.
+
 ## 0.0.41
 
 - Add **Allow Shader-Based Culling** and **Allow Blended Material Order Changes** to the Mesh Optimization Policy. Both are off by default. Enable them separately when fewer material slots justify extra GPU work or changes where surfaces overlap.

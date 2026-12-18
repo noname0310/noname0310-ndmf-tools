@@ -834,6 +834,109 @@ ENDCG
         }
 
         [Test]
+        public void StreamSharingRequiresEveryMipAndIdenticalStreamingAndSamplerState()
+        {
+            var a = Own(new Texture2D(32, 32, TextureFormat.RGBA32, true, true));
+            var bytes = new byte[TexturePayload.Bytes(a)];
+            new System.Random(474).NextBytes(bytes);
+            a.LoadRawTextureData(bytes);
+            a.Apply(false);
+            var b = Own(Object.Instantiate(a));
+            Assert.That(TextureMipChain.EnableStreaming(a, 1), Is.True);
+            Assert.That(TexturePayload.Equal(a, b, true), Is.False);
+            Assert.That(TextureMipChain.EnableStreaming(b, 2), Is.True);
+            Assert.That(TexturePayload.Equal(a, b, true), Is.False);
+            Assert.That(TextureMipChain.EnableStreaming(b, 1), Is.True);
+            Assert.That(TexturePayload.Equal(a, b, false), Is.False);
+            Assert.That(TexturePayload.Equal(a, b, true), Is.True);
+            b.wrapModeU = TextureWrapMode.Mirror;
+            Assert.That(TexturePayload.Equal(a, b, true), Is.False);
+            b.wrapModeU = a.wrapModeU;
+            bytes[bytes.Length - 1] ^= 1;
+            b.LoadRawTextureData(bytes);
+            b.Apply(false);
+            b.imageContentsHash = a.imageContentsHash;
+            Assert.That(TexturePayload.Equal(a, b, true), Is.False);
+        }
+
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        public void IdenticalParticleResourcesShareWithoutChangingRendererOverrides(bool shareStreaming, bool shareMaterials)
+        {
+            var root = Own(new GameObject("Root"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var shader = Fixture();
+            var a = Own(new Texture2D(16, 16, TextureFormat.RGBA32, true, true));
+            var bytes = new byte[TexturePayload.Bytes(a)];
+            new System.Random(354).NextBytes(bytes);
+            a.LoadRawTextureData(bytes);
+            a.Apply(false);
+            Assert.That(TextureMipChain.EnableStreaming(a, 2), Is.True);
+            var b = Own(Object.Instantiate(a));
+            ParticleSystemRenderer Add(Texture2D texture, float value)
+            {
+                var go = new GameObject("Emitter");
+                go.transform.SetParent(root.transform);
+                go.AddComponent<ParticleSystem>();
+                var renderer = go.GetComponent<ParticleSystemRenderer>();
+                var material = Own(new Material(shader));
+                material.SetTexture("_MainTex", texture);
+                renderer.sharedMaterial = material;
+                var block = new MaterialPropertyBlock();
+                block.SetFloat("_Face", value);
+                renderer.SetPropertyBlock(block);
+                return renderer;
+            }
+            var first = Add(a, 3);
+            var second = Add(b, 5);
+            var original = second.sharedMaterial;
+            int Store(Func<Material, bool> protect = null)
+            {
+                var inputs = Observe(root, protect);
+                var changes = TextureStorageOptimization.Apply(inputs, shareMaterials, item => Own(item),
+                    new List<string>(), shareStreaming: shareStreaming);
+                Assert.That(TextureStorageOptimization.OnlySharesStaticParticleMaterials(inputs, changes),
+                    Is.EqualTo(changes.Count != 0 && shareMaterials));
+                return changes.Count;
+            }
+            Assert.That(Store(m => m == original), Is.Zero);
+            Assert.That(Store(), Is.EqualTo(shareStreaming ? 1 : 0));
+            Assert.That(Store(), Is.Zero);
+            Assert.That(first.sharedMaterial == second.sharedMaterial, Is.EqualTo(shareMaterials && shareStreaming));
+            Assert.That(first.sharedMaterial.GetTexture("_MainTex") == second.sharedMaterial.GetTexture("_MainTex"),
+                Is.EqualTo(shareStreaming));
+            Assert.That(original.GetTexture("_MainTex"), Is.SameAs(b));
+            var result = new MaterialPropertyBlock();
+            first.GetPropertyBlock(result);
+            Assert.That(result.GetFloat("_Face"), Is.EqualTo(3));
+            second.GetPropertyBlock(result);
+            Assert.That(result.GetFloat("_Face"), Is.EqualTo(5));
+        }
+
+        [Test]
+        public void SharingAParticleMaterialWithAMeshStillRechecksOutputConsumers()
+        {
+            var root = Own(new GameObject("Root"));
+            using var registry = new ObjectRegistryScope(new ObjectRegistry(root.transform));
+            var first = root.AddComponent<MeshRenderer>();
+            var material = Own(new Material(Fixture()));
+            first.sharedMaterial = material;
+            for (int i = 0; i < 2; i++)
+            {
+                var child = new GameObject("Emitter" + i);
+                child.transform.SetParent(root.transform);
+                child.AddComponent<ParticleSystem>();
+                child.GetComponent<ParticleSystemRenderer>().sharedMaterial = i == 0
+                    ? material : Own(new Material(material.shader));
+            }
+            var inputs = Observe(root);
+            var changes = TextureStorageOptimization.Apply(inputs, true, item => Own(item), new List<string>());
+            Assert.That(changes.Count, Is.EqualTo(1));
+            Assert.That(TextureStorageOptimization.OnlySharesStaticParticleMaterials(inputs, changes), Is.False);
+        }
+
+        [Test]
         public void CompactPreservesStreamPriorityWithoutSharingResidency()
         {
             var image = Own(new Texture2D(32, 32, TextureFormat.RGBA32, true, true));

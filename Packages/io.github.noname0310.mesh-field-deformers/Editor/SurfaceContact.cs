@@ -193,7 +193,17 @@ namespace Noname.AvatarTools.Editor
                             ranges[i].planes = new UnsafeList<ContactPlane>(Math.Max(64, size / ranges.Length),
                                                                             Allocator.Persistent);
                     }
-                    SurfaceWork.For(size, (index, start, end) => Evaluate(ref ranges[index], start * 3, end * 3));
+                    // Resolve one backend before dispatching ranges. Even with strict math,
+                    // managed and Burst rounding can pick different sides of a contact plane.
+                    var scan = BurstCompiler.IsEnabled ? ScanEntry.Run : null;
+                    SurfaceWork.For(size, (index, start, end) =>
+                    {
+                        if (scan == null)
+                            ranges[index].Scan(start * 3, end * 3);
+                        else
+                            fixed (ScanRange* range = &ranges[index])
+                                scan(range, start * 3, end * 3);
+                    });
                 }
 
                 foreach (var range in ranges)
@@ -254,8 +264,20 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
-        private static void Evaluate(ref ScanRange range, int start, int end) => range.Scan(start, end);
+        [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Cdecl)]
+        private unsafe delegate void ScanWorker(ScanRange* range, int start, int end);
+
+        // Direct calls can run managed code during the first editor compilation.
+        // Resolve the explicit pointer lazily so unused deformers have no JIT cost.
+        // https://docs.unity3d.com/Packages/com.unity.burst@1.8/manual/csharp-function-pointers.html
+        private static unsafe class ScanEntry
+        {
+            internal static readonly ScanWorker Run = BurstCompiler.CompileFunctionPointer<ScanWorker>(Evaluate).Invoke;
+        }
+
+        [AOT.MonoPInvokeCallback(typeof(ScanWorker))]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true, DisableDirectCall = true)]
+        private static unsafe void Evaluate(ScanRange* range, int start, int end) => range->Scan(start, end);
 
         private unsafe struct ScanRange
         {

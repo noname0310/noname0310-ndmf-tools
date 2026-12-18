@@ -10,6 +10,34 @@ namespace Noname.AvatarTools.Tests
     public sealed partial class NormalFieldOffsetTests
     {
         [Test]
+        public void ColdAndRepeatedParallelScansProduceIdenticalContactRows()
+        {
+            const int faces = 1103;
+            var vertices = new Vector3[faces * 3];
+            for (int i = 0; i < faces; i++)
+            {
+                var corner = new Vector3((i % 41 - 20) * .0027f, (i / 41 - 13) * .0021f, .0001f * (i % 9));
+                vertices[i * 3] = corner;
+                vertices[i * 3 + 1] = corner + new Vector3(.0021f, 0, .00001f);
+                vertices[i * 3 + 2] = corner + new Vector3(0, .0016f, -.00002f);
+            }
+            var body = Renderer("Patch", vertices);
+            body.sharedMesh.triangles = Enumerable.Range(0, vertices.Length).ToArray();
+            var cover = Clothing(0);
+            var c = Contact(body, cover);
+            var rig = new ContactRig(root.transform, c);
+            ContactSurface Surface(SMR r) => new ContactSurface(new SurfaceGraph(r), r, rig, c, true, null);
+            var moving = Surface(body);
+            var shell = new GarmentFit(Surface(cover));
+            Assert.Greater(SurfaceWork.Count(moving.G.ContactTriangles.Length / 3), 1);
+            ContactPlane[] Scan() => new SurfaceContact.Recheck(moving, shell, .0005f, .005f).Sample(moving.G.P);
+            var first = Scan();
+            Assert.Greater(first.Length, faces);
+            Assert.IsTrue(first.Any(row => row.A > vertices.Length / 2));
+            for (int i = 0; i < 3; i++) CollectionAssert.AreEqual(first, Scan());
+        }
+
+        [Test]
         public void PressureResidualRoundsOnlyAfterSubtractingThePlaneLimit()
         {
             var offsets = new[] { .002345f, -.000787f, .000413f };

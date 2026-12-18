@@ -38,6 +38,7 @@ namespace Noname.AvatarTools.Installer
         public bool BakeLilToonMainTextures;
         public bool BakeConstantShaderInputs;
         public bool OptimizeTextureStorage = true;
+        public bool ShareStreamingTextures = true;
         public bool MergeCompatibleMaterials;
         public List<string> AdditionalMaterials = new();
         public MaterialMergeStrategy MergeStrategy = MaterialMergeStrategy.PrioritizePerformance;

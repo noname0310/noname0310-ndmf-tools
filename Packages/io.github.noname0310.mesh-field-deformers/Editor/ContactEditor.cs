@@ -140,6 +140,8 @@ namespace Noname.AvatarTools.Editor
                                 LayerMeshControl.Draw(item, settings, slider,
                                     layerData?.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue,
                                     layerData?.FindPropertyRelative(nameof(ContactLayer.ApplyPressure)).boolValue == true);
+                            LayerMeshControl.DrawFollowers(settings, item.objectReferenceValue as SMR, weighted,
+                                layerData?.FindPropertyRelative(nameof(ContactLayer.Attachment)).floatValue ?? 1);
                         }
                     }
                 }
@@ -218,7 +220,11 @@ namespace Noname.AvatarTools.Editor
             serializedObject.ApplyModifiedProperties();
             var root = RuntimeUtil.FindAvatarInParents(c.transform);
             var outer = ContactGroup.ActiveOuters(c).ToArray();
-            var inputs = c.AllInnerMeshes().Concat(outer).Where(r => r != null).ToArray();
+            var inputs = c.AllInnerMeshes().Concat(outer).Concat(ContactGroup.Followers(c).Select(x => x.target))
+                          .Where(r => r != null).ToArray();
+            var conflict = ContactGroup.FollowerConflict(c);
+            if (conflict != null)
+                EditorGUILayout.HelpBox(conflict, MessageType.Error);
             if (!c.InnerMeshes.Any(r => r != null) || (outer.Length == 0 && !ContactGroup.PressingLayers(c).Any()))
                 EditorGUILayout.HelpBox("Choose an inner surface and drop one or more garments. Add this component " +
                                             "on a garment to start with its renderers.",

@@ -106,12 +106,14 @@ namespace Noname.AvatarTools
         public SkinnedMeshRenderer Renderer;
         [Range(0, 1)]
         public float Weight = 1;
+        public List<SkinnedMeshRenderer> SurfaceFollowers = new List<SkinnedMeshRenderer>();
     }
 
     [Serializable]
     public sealed class ContactLayerMeshSettings
     {
         public SkinnedMeshRenderer Renderer;
+        public List<SkinnedMeshRenderer> SurfaceFollowers = new List<SkinnedMeshRenderer>();
         // Unity zero-fills new fields on existing prefab array overrides.
         // Store a delta so those rows retain the neutral multiplier.
         [HideInInspector] public float SoftnessScaleDelta;
@@ -326,6 +328,7 @@ namespace Noname.AvatarTools
         private void Reset()
         {
             InnerMeshes.Clear();
+            InnerMeshSettings.Clear();
             AdditionalLayers.Clear();
             OuterMeshes.Clear();
             OuterMeshWeights.Clear();

@@ -106,6 +106,49 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void ShaderLookAheadReusesCompletedUnitsWhenAnEarlierGateChanges()
+        {
+            RequireD3DAnalysis();
+            ShaderMeshInputs.CacheCompletedUnits = true;
+            string suffix = Guid.NewGuid().ToString("N");
+            string path = "Assets/__ALTOCachedUnits_" + suffix + ".shader";
+            try
+            {
+                string Pass(string gate) => "Pass { Name \"" + gate + "\" HLSLPROGRAM\n" +
+                    "#pragma target 4.5\n#pragma vertex vert\n#pragma fragment frag\nfloat " + gate + ", _Candidate;\n" +
+                    "float4 vert(float4 p:POSITION):SV_POSITION{if(" + gate + ">0)p.x+=_Candidate;return p;}\n" +
+                    "float4 frag():SV_Target{if(" + gate + ">0)return _Candidate;return 1;}\nENDHLSL\n}\n";
+                File.WriteAllText(path, "Shader \"Hidden/ALTO/" + suffix + "\" { Properties {\n" +
+                    "_GateA(\"A\",Float)=0\n_GateB(\"B\",Float)=0\n_Candidate(\"Candidate\",Float)=1\n" +
+                    "} SubShader {\n" + Pass("_GateA") + Pass("_GateB") + "} Fallback Off }");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                var material = Track(new Material(AssetDatabase.LoadAssetAtPath<Shader>(path)));
+                renderer.sharedMaterial = material;
+                var artifacts = new ShaderAnalysisArtifacts();
+                var query = ShaderInputQuery.Uniform("_Candidate");
+                ShaderMeshInputs Check(float gate, bool ahead)
+                {
+                    material.SetFloat("_GateA", gate);
+                    var inputs = new ShaderPropertyUsage(artifacts).MeshInputs;
+                    inputs.PrepareUnitsAhead = ahead;
+                    Assert.That(inputs.Issue(material, renderer, FrameIndex(), query, BuildTarget.StandaloneWindows64), Is.Null);
+                    return inputs;
+                }
+                Check(0, false);
+                var serial = Check(-1, false);
+                var pipeline = Check(-2, true);
+                Assert.That(serial.UnitCertificateHits, Is.Positive);
+                Assert.That(pipeline.UnitCertificateHits, Is.EqualTo(serial.UnitCertificateHits));
+                Assert.That(pipeline.NativePreprocessCacheHits, Is.EqualTo(serial.NativePreprocessCacheHits),
+                    "Speculative work should skip every unit already covered for the current inputs.");
+                material.SetFloat("_GateB", 1);
+                Assert.That(new ShaderPropertyUsage(artifacts).MeshInputs.Issue(material, renderer, FrameIndex(), query,
+                    BuildTarget.StandaloneWindows64), Is.Not.Null, "A changed later gate still needs a fresh proof.");
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
         public void ShaderUnitCoveragePersistsOnlyCompletedProofsAndTheirObservedPremises()
         {
             RequireD3DAnalysis(); ShaderMeshInputs.CacheCompletedUnits = true;

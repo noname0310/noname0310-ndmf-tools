@@ -33,6 +33,9 @@ namespace Noname.AvatarTools
         [Tooltip("Share byte-identical texture data with matching sampling settings. Compact supported masks only when the exact sampled channels and every mip can be preserved. Does not resample images or change UVs.")]
         public bool OptimizeTextureStorage = true;
 
+        [Tooltip("Share identical streamed textures with matching mip chains, priority and sampling settings. Their renderers then request mip levels for the same texture. Disable to keep independent loading decisions.")]
+        public bool ShareStreamingTextures = true;
+
         [Tooltip("On supported PC targets, combine compatible mesh slots into one draw using a per-vertex material index. Pass state, keywords and the original VRChat Safety Fallback must match. Combining nonadjacent slots or regrouping additional lighting passes requires Allow Material Slot Reordering. First-time shader validation can be expensive.")]
         public bool MergeCompatibleMaterials;
 

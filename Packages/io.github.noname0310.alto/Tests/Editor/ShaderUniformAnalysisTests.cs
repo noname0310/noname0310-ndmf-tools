@@ -135,8 +135,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var clip = Clip(); AnimationUtility.SetEditorCurve(clip, UniformBinding("First", "_Target"), AnimationCurve.Linear(0, 0, 1, 1));
             if (alsoChangesGate) AnimationUtility.SetEditorCurve(clip, UniformBinding("First", "_Gate"), AnimationCurve.Linear(0, 0, 1, 1));
             var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(Controller(clip));
-            var candidates = MergeCandidates(new[] { pair.First, pair.Second }, controller);
-            string issue = MeshMergeAnalysis.Incompatibility(candidates[0], candidates[1]);
+            var policy = new MeshMergePolicy { Target = SharedShaderTarget };
+            var candidates = MergeCandidates(new[] { pair.First, pair.Second }, controller, policy: policy);
+            string issue = MeshMergeAnalysis.Incompatibility(candidates[0], candidates[1], policy);
             Assert.That(issue == null, Is.EqualTo(!alsoChangesGate), issue);
         }
     }

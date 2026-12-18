@@ -117,12 +117,19 @@ namespace Noname.AvatarTools.Build
         // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/EditorUtility.GetDirtyCount.html
         internal sealed class SaveGuard : AssetModificationProcessor
         {
-            private readonly struct Stamp
+            private sealed class Stamp : IDisposable
             {
                 private readonly Shader shader;
                 private readonly (Object asset, int changes)[] contents;
                 private readonly DateTime written;
                 private readonly long length;
+                private SerializedObject beforeImport;
+
+                public void Dispose()
+                {
+                    beforeImport?.Dispose();
+                    beforeImport = null;
+                }
 
                 internal Stamp(Shader value, string path, FileInfo file)
                 {
@@ -137,7 +144,38 @@ namespace Noname.AvatarTools.Build
                     length = file.Length;
                 }
 
-                internal bool Matches(string path)
+                // Unity can dirty a shader while resolving fallbacks. Comparing an
+                // enclosing pass or snippet with DataEquals can both disagree on
+                // identical fields and rescan megabytes of source at each level.
+                // Reject different root hashes early, then compare every leaf once.
+                // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/SerializedProperty-contentHash.html
+                // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/SerializedProperty.DataEquals.html
+                private static bool SameShaderSnapshot(SerializedObject before, SerializedObject after)
+                {
+                    using var left = before.GetIterator();
+                    using var right = after.GetIterator();
+                    bool descend = true, program = false, compilerInput = false;
+                    while (left.Next(descend))
+                    {
+                        if (!right.Next(descend) || left.depth != right.depth ||
+                            left.propertyType != right.propertyType || left.name != right.name) return false;
+                        if (left.depth == 0)
+                        {
+                            if (left.contentHash != right.contentHash) return false;
+                            program |= left.name == "m_ParsedForm";
+                            compilerInput |= left.name == "m_CompileInfo";
+                        }
+                        descend = left.propertyType == SerializedPropertyType.Generic && left.hasChildren;
+                        if (descend)
+                        {
+                            if (!right.hasChildren || left.type != right.type) return false;
+                        }
+                        else if (!SerializedProperty.DataEquals(left, right)) return false;
+                    }
+                    return program && compilerInput && !right.Next(false);
+                }
+
+                internal bool Matches(string path, bool siblingWillImport)
                 {
                     if (shader == null || AssetDatabase.GetAssetPath(shader) != path) return false;
                     var file = new FileInfo(path);
@@ -150,10 +188,24 @@ namespace Noname.AvatarTools.Build
                     for (int i = 0; i < assets.Length; ++i)
                     {
                         Object current = assets[i];
-                        if (current == null || current != contents[i].asset ||
-                            EditorUtility.GetDirtyCount(current) != contents[i].changes) return false;
+                        if (current == null || current != contents[i].asset) return false;
+                        int changes = EditorUtility.GetDirtyCount(current);
+                        if (changes != contents[i].changes)
+                        {
+                            if (current != shader || beforeImport == null) return false;
+                            using var now = new SerializedObject(shader);
+                            if (!SameShaderSnapshot(beforeImport, now)) return false;
+                            contents[i] = (current, changes);
+                        }
                         found |= current == shader;
                     }
+                    // Saving a previous output can dirty every other shader as Unity
+                    // resolves its dependencies. Keep an independent snapshot only
+                    // for the affected save round, and only for the shader itself.
+                    // Hidden importer metadata and other sub-assets stay on the strict path.
+                    // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/SerializedObject.Update.html
+                    if (!siblingWillImport) Dispose();
+                    else if (found) beforeImport ??= new SerializedObject(shader);
                     return found;
                 }
             }
@@ -169,18 +221,38 @@ namespace Noname.AvatarTools.Build
                     EditorApplication.delayCall -= Clear;
                     EditorApplication.delayCall += Clear;
                 }
+                if (Pending.TryGetValue(path, out var previous)) previous.Dispose();
                 Pending[path] = new Stamp(shader, path, file);
             }
 
             internal static void Clear()
             {
+                foreach (var stamp in Pending.Values) stamp.Dispose();
                 Pending.Clear();
                 EditorApplication.delayCall -= Clear;
+            }
+
+            private static HashSet<string> OtherOutputFolders(string[] paths)
+            {
+                HashSet<string> folders = null;
+                foreach (string path in paths)
+                {
+                    if (path == null || !path.Contains("/ALTO-") || !path.EndsWith(".asset", StringComparison.Ordinal) ||
+                        Pending.ContainsKey(path)) continue;
+                    string guid = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+                    if (!string.IsNullOrEmpty(guid) && path.EndsWith("/ALTO-" + guid + ".asset", StringComparison.Ordinal) &&
+                        AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(Shader))
+                        (folders ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Add(Path.GetDirectoryName(path));
+                }
+                return folders;
             }
 
             internal static string[] OnWillSaveAssets(string[] paths)
             {
                 if (Pending.Count == 0) return paths;
+                HashSet<string> otherFolders;
+                try { otherFolders = OtherOutputFolders(paths); }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { Clear(); return paths; }
                 List<string> retained = null;
                 for (int i = 0; i < paths.Length; ++i)
                 {
@@ -188,7 +260,14 @@ namespace Noname.AvatarTools.Build
                     if (path != null && Pending.TryGetValue(path, out var stamp))
                     {
                         bool skip = false;
-                        try { skip = stamp.Matches(path); }
+                        try
+                        {
+                            // A clean member of this same output batch can also be in
+                            // the save list. It does not qualify as a previous build.
+                            bool siblingWillImport = otherFolders != null &&
+                                (otherFolders.Count > 1 || !otherFolders.Contains(Path.GetDirectoryName(path)));
+                            skip = stamp.Matches(path, siblingWillImport);
+                        }
                         catch (Exception ex) when (!(ex is OutOfMemoryException)) { /* Allow the save. */ }
                         if (skip)
                         {
@@ -199,6 +278,7 @@ namespace Noname.AvatarTools.Build
                             }
                             continue;
                         }
+                        stamp.Dispose();
                         Pending.Remove(path);
                     }
                     retained?.Add(path);

@@ -33,7 +33,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 var original = ImportDependencyShader(directory, "Owned", DependencyShaderSource("ALTO/EntryUse/" + Guid.NewGuid().ToString("N"), program));
                 var statistics = new SharedShaderConstantSource.Statistics();
                 bool result = SharedShaderConstantSource.TryCreate(original, new System.Collections.Generic.Dictionary<string, float> { ["_Shared"] = .25f },
-                    EditorUserBuildSettings.activeBuildTarget, new ShaderPropertyUsage(), out replacement, out _, out _, out string reason, statistics);
+                    SharedShaderTarget, new ShaderPropertyUsage(), out replacement, out _, out _, out string reason, statistics);
                 Assert.That(result, Is.EqualTo(conditionalCaller), reason + "; " + statistics.EntryUseDetail);
                 if (!conditionalCaller)
                 {

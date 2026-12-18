@@ -42,9 +42,7 @@ namespace Noname.AvatarTools.Materials
         {
             readers = null;
             var inputs = view.Inputs;
-            return material && material.shader && inputs.Issue == null &&
-                !inputs.Uses.DirectShaderReferences.Contains(material.shader) &&
-                (!inputs.Protected(material) || inputs.Uses.SurfaceResizeOnly.Contains(material)) &&
+            return inputs.SupportsSurfaceStorage(material) &&
                 inputs.Uses.Materials.TryGetValue(material, out readers) && readers.Count != 0;
         }
 

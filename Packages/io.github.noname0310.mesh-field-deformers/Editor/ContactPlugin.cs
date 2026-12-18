@@ -83,6 +83,8 @@ namespace Noname.AvatarTools.Editor
                     var inner = context.Observe(c, x => x.AllInnerMeshes().ToArray(), (a, b) => a.SequenceEqual(b));
                     var outer = context.Observe(c, x => ContactGroup.ActiveOuters(x).ToArray(),
                                                 (a, b) => a.SequenceEqual(b));
+                    var followers = context.Observe(c, x => ContactGroup.Followers(x).ToArray(),
+                                                    (a, b) => a.SequenceEqual(b));
                     // Request the full group before inspecting enabled on the proxies.
                     // An earlier filter can enable a renderer disabled on the original.
                     bool InAvatar(SMR r) => r != null && context.ObservePath(r.transform).Contains(root.transform);
@@ -91,11 +93,15 @@ namespace Noname.AvatarTools.Editor
                     bool hasPressure = outs.Length != 0 ||
                         context.Observe(c, x => ContactGroup.PressingLayers(x).ToArray(),
                                        (a, b) => a.SequenceEqual(b)).Any(InAvatar);
-                    if (ins.Length == 0 || !hasPressure || ins.Intersect(outs).Any())
+                    if (ins.Length == 0 || !hasPressure || ins.Intersect(outs).Any() ||
+                        followers.Length != 0 && ContactGroup.FollowerConflict(c) != null)
                         continue;
                     active.Add(c);
                     inputs.UnionWith(ins);
                     inputs.UnionWith(outs);
+                    foreach (var (source, target) in followers)
+                        if (InAvatar(source) && InAvatar(target))
+                            inputs.Add(target);
                 }
                 if (active.Count > 0)
                     groups.Add(RenderGroup.For(inputs).WithData(active.ToArray(), (a, b) => a.SequenceEqual(b)));

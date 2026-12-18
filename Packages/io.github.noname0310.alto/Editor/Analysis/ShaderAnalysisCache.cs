@@ -144,7 +144,8 @@ namespace Noname.AvatarTools.Analysis
             return Path.Combine(directory, key + ".bin");
         }
         private static object Gate(string key) => Gates[(key[0] + 17 * key[1]) % Gates.Length];
-        private static bool ReadFailure(Exception exception) => exception is IOException || exception is UnauthorizedAccessException ||
+        private static bool ReadFailure(Exception exception) => exception is IOException || exception is InvalidDataException ||
+            exception is FormatException || exception is OverflowException || exception is UnauthorizedAccessException ||
             exception is ArgumentException || exception is System.Security.SecurityException || exception is NotSupportedException;
         internal static string Digest(byte[] bytes)
         { return BitConverter.ToString(ContentDigest.Bytes(bytes)).Replace("-", "").ToLowerInvariant(); }

@@ -35,10 +35,14 @@ namespace Noname.AvatarTools.Analysis
         internal void Add(TKey key, TValue value, int itemCost)
         {
             if (itemCost < 0) throw new ArgumentOutOfRangeException(nameof(itemCost));
-            if (entries.TryGetValue(key, out var previous)) Remove(previous);
+            Invalidate(key);
             if (itemCost > maximumCost) return;
             while (entries.Count >= maximumCount || cost + itemCost > maximumCost) Remove(recent.First);
             var node = recent.AddLast(new Entry(key, value, itemCost)); entries.Add(key, node); cost += itemCost;
+        }
+        internal void Invalidate(TKey key)
+        {
+            if (entries.TryGetValue(key, out var previous)) Remove(previous);
         }
         private void Remove(LinkedListNode<Entry> node)
         { entries.Remove(node.Value.Key); cost -= node.Value.Cost; recent.Remove(node); }

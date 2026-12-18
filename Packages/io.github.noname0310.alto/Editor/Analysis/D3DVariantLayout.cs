@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -13,10 +14,36 @@ namespace Noname.AvatarTools.Analysis
     // programs and all routed reads on every variant before compilation.
     internal static class D3DVariantLayout
     {
-        internal static string Compile(string source, string entry, ShaderType stage)
+        internal static string Compile(string source, string entry, ShaderType stage) =>
+            Resolve(source, entry, stage, D3DShaderInputs.CompilerFingerprint, ContentFactCache.Shared, CompileDigest);
+
+        private static byte[] CompileDigest(string source, string entry, ShaderType stage)
         {
             if (!D3DShaderInputs.TryCompileBytecode(source, entry, stage, out var bytes, out _)) return null;
-            return Fingerprint(bytes, stage);
+            return Digest(bytes, stage);
+        }
+
+        // The same expanded HLSL can recur in different passes, material combinations
+        // and avatars. Reuse just its layout digest, never the decision to accept it.
+        internal static string Resolve(string source, string entry, ShaderType stage, string compiler,
+            ContentFactCache cache, Func<string, string, ShaderType, byte[]> compile)
+        {
+            const string kind = AnalysisCacheContracts.D3DLayoutDigest;
+            string key = !ContentFactCache.Enabled || string.IsNullOrEmpty(compiler) ? null :
+                cache.Key(kind, compiler, stage.ToString(), entry, ContentFactCache.TextDigest(source));
+            if (key != null && cache.TryRead(kind, key, ReadDigest, out byte[] saved))
+                return BitConverter.ToString(saved);
+            var digest = compile(source, entry, stage);
+            if (digest == null || digest.Length != 32) return null;
+            if (key != null) cache.Store(kind, key, writer => writer.Write(digest));
+            return BitConverter.ToString(digest);
+        }
+
+        private static byte[] ReadDigest(BinaryReader reader)
+        {
+            byte[] digest = reader.ReadBytes(32);
+            if (digest.Length != 32) throw new InvalidDataException();
+            return digest;
         }
 
         // Preserve the full input/output signatures, resource definitions
@@ -27,6 +54,12 @@ namespace Noname.AvatarTools.Analysis
         // https://llvm.org/docs/DirectX/DXContainer.html
         // https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilContainer.h
         internal static string Fingerprint(byte[] bytes, ShaderType stage)
+        {
+            var digest = Digest(bytes, stage);
+            return digest == null ? null : BitConverter.ToString(digest);
+        }
+
+        private static byte[] Digest(byte[] bytes, ShaderType stage)
         {
             if (bytes == null || bytes.Length < 32 || !BitConverter.IsLittleEndian ||
                 stage != ShaderType.Vertex && stage != ShaderType.Fragment) return null;
@@ -62,7 +95,7 @@ namespace Noname.AvatarTools.Analysis
             }
             if (!input || !output || !definitions || !instructions || next != bytes.Length) return null;
             hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            return BitConverter.ToString(hash.Hash);
+            return hash.Hash;
         }
     }
 

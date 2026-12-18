@@ -298,7 +298,8 @@ namespace Noname.AvatarTools.Analysis
             bool lookAhead = !query.UniformQuery;
             string keywordSignature = material == null ? "dynamic" : "stable:" + ShaderKeywordPlan.MaterialSignature(material);
             using var iterator = units.GetEnumerator();
-            var pending = new Queue<InspectionUnit>();
+            var pending = new Queue<PendingUnit>();
+            PendingUnit ReadCurrent() => ReadUnit(shader, iterator.Current, target, query, keywordSignature, constants);
             bool exhausted = false;
             Exception pendingFailure = null;
             void PrepareNext()
@@ -313,20 +314,21 @@ namespace Noname.AvatarTools.Analysis
                 var batch = ahead = new CompilePrefetch(this, AheadCompileLimit);
                 while (pending.Count < AheadCompileLimit * 6 && batch.Native.Count < AheadCompileLimit)
                 {
-                    InspectionUnit next;
+                    PendingUnit next;
                     try
                     {
                         if (!iterator.MoveNext()) { exhausted = true; break; }
-                        next = iterator.Current;
+                        next = ReadCurrent();
                     }
                     catch (Exception exception)
                     {
-                        // An iterator failure belongs after the queued units.
+                        // A preparation failure belongs after the queued units.
                         // An earlier counterexample must still win.
                         pendingFailure = exception; break;
                     }
                     pending.Enqueue(next);
-                    try { PrepareAhead(batch, shader, next, material, target, query, constants); }
+                    if (next.Match != null) continue;
+                    try { PrepareAhead(batch, shader, next.Unit, material, target, query, constants); }
                     catch { /* The canonical consumer diagnoses this unit. */ }
                 }
             }
@@ -334,42 +336,22 @@ namespace Noname.AvatarTools.Analysis
             {
                 while (true)
                 {
-                    InspectionUnit unit;
-                    if (pending.Count != 0) unit = pending.Dequeue();
+                    PendingUnit work;
+                    if (pending.Count != 0) work = pending.Dequeue();
                     else if (pendingFailure != null) throw pendingFailure;
-                    else if (!exhausted && iterator.MoveNext()) unit = iterator.Current;
+                    else if (!exhausted && iterator.MoveNext()) work = ReadCurrent();
                     else break;
                     inspected = true;
-                    var certificateKey = (shader, unit.Pass, unit.Stage, unit.Backend, unit.Tier, target, query.Signature, keywordSignature);
-                    string storedCertificateKey = UnitCoverageKey(unit, target, query, keywordSignature);
-                    if (!unitCertificates.TryGetValue(certificateKey, out var certificates))
+                    if (work.Match != null)
                     {
-                        if (!ContentFactCache.Shared.TryRead(UnitCoverageKind, storedCertificateKey, ReadUnitCoverage, out certificates))
-                            certificates = new();
-                        unitCertificates.Add(certificateKey, certificates);
+                        // Only consume evidence once the serial proof reaches this unit.
+                        observedConstants?.UnionWith(work.Match.Keys);
+                        UnitCertificateHits++;
+                        continue;
                     }
-                    if (certificates.Count != 0)
-                    {
-                        Dictionary<string, int> matching = null;
-                        foreach (var certificate in certificates)
-                        {
-                            bool matches = true;
-                            foreach (var pair in certificate)
-                                if (constants == null || !constants.TryGetValue(pair.Key, out float value) || FloatBits(value) != pair.Value)
-                                { matches = false; break; }
-                            if (matches) { matching = certificate; break; }
-                        }
-                        if (matching != null)
-                        {
-                            // A later live/unsupported pass must not discard completed
-                            // proofs for earlier units. Reuse the same input-use
-                            // certificate as the whole-shader cache, with stage,
-                            // backend, tier and keyword coverage kept separate.
-                            observedConstants?.UnionWith(matching.Keys);
-                            UnitCertificateHits++;
-                            continue;
-                        }
-                    }
+                    var unit = work.Unit;
+                    var certificates = work.Certificates;
+                    string storedCertificateKey = work.Key;
                     var declarations = sources.InputDemand(shader, unit.Shader, unit.Pass, new ShaderInputDemand(query), target, unit.Backend, unit.Stage, unit.Tier);
                     if (declarations.InputAbsent) continue;
                     ShaderKeywordPlan UnitPlan(ShaderPreprocessorGraph graph, Func<string, bool> representative = null)

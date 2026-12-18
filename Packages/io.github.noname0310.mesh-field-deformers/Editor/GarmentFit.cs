@@ -68,7 +68,7 @@ namespace Noname.AvatarTools.Editor
                             SurfaceNormalField previous, List<ContactEdge> selected, ContactDragPreview drag,
                             SurfaceOutput o)
         {
-            if (c.Visualization != ContactPreview.Deformed || c.AdaptSkinWeights)
+            if (c.Visualization != ContactPreview.Deformed || c.AdaptSkinWeights || o?.DrivesFollowers == true)
                 PreviewSurface = s;
             Layer = c.LayerOf(s.Original);
             if (Layer > 0)

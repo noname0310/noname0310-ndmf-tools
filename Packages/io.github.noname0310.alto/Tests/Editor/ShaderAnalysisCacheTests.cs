@@ -84,6 +84,33 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void InvalidRecordHeaderOrInventoryRetriesCompilation()
+        {
+            var cache = Cache();
+            var key = cache.Key("source", "main", ShaderType.Vertex, "v1");
+            cache.Compile(key, () => (Facts(), null));
+            string file = Directory.GetFiles(directory, "*.bin").Single();
+            var bytes = File.ReadAllBytes(file);
+            for (int i = 4; i < 9; i++) bytes[i] = 0x80;
+            File.WriteAllBytes(file, bytes);
+            int calls = 0;
+            cache.Compile(key, () => { calls++; return (Facts(), null); });
+            // Also exercise an intact envelope from an incompatible inventory writer.
+            byte[] payload = BitConverter.GetBytes(-1);
+            using (var writer = new BinaryWriter(File.Create(file)))
+            {
+                writer.Write(BitConverter.ToInt32(bytes, 0));
+                writer.Write(key);
+                writer.Write(ShaderAnalysisCache.Digest(payload));
+                writer.Write(payload.Length);
+                writer.Write(payload);
+            }
+            cache.Compile(key, () => { calls++; return (Facts(), null); });
+            Assert.That(calls, Is.EqualTo(2));
+            Assert.That(Cache().Compile(key, () => throw new Exception("Must reuse repaired record")).Inputs, Is.Not.Empty);
+        }
+
+        [Test]
         public void ShaderCacheIsOptionalWhenStorageIsUnavailable()
         {
             File.WriteAllText(directory, "A file cannot contain cache records.");

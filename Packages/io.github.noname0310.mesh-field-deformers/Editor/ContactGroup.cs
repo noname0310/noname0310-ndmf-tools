@@ -11,6 +11,8 @@ namespace Noname.AvatarTools.Editor
     {
         internal readonly List<ContactDeformation> Members = new();
         internal readonly Dictionary<SMR, ContactDeformation> Owners = new();
+        // Dependent outputs never contribute contact surfaces or visibility switches.
+        internal readonly Dictionary<SMR, SMR> FollowerSources = new();
         internal readonly HashSet<SMR> Inner;
         internal ContactDeformation First => Members[0];
         internal int Budget, Levels;
@@ -21,6 +23,43 @@ namespace Noname.AvatarTools.Editor
         internal static IEnumerable<SMR> PressingLayers(ContactDeformation c) =>
             c.AdditionalLayers.Where(l => l != null && l.ApplyPressure)
              .SelectMany(l => l.Meshes.Where(r => r != null && l.PressureWeightFor(r) > 0));
+
+        internal static IEnumerable<(SMR source, SMR target)> Followers(ContactDeformation c)
+        {
+            foreach (var entry in c.InnerMeshSettings)
+                if (entry?.Renderer != null && entry.SurfaceFollowers?.Count > 0 && c.InnerMeshes.Contains(entry.Renderer))
+                    foreach (var target in entry.SurfaceFollowers)
+                        if (target != null)
+                            yield return (entry.Renderer, target);
+            foreach (var layer in c.AdditionalLayers)
+                if (layer != null)
+                    foreach (var entry in layer.MeshSettings)
+                        if (entry?.Renderer != null && entry.SurfaceFollowers?.Count > 0 && layer.Meshes.Contains(entry.Renderer))
+                            foreach (var target in entry.SurfaceFollowers)
+                                if (target != null)
+                                    yield return (entry.Renderer, target);
+            foreach (var entry in c.OuterMeshWeights)
+                if (entry?.Renderer != null && entry.SurfaceFollowers?.Count > 0 &&
+                    c.OuterMeshes.Contains(entry.Renderer) && c.GetOuterWeight(entry.Renderer) > 0)
+                    foreach (var target in entry.SurfaceFollowers)
+                        if (target != null)
+                            yield return (entry.Renderer, target);
+        }
+
+        internal static string FollowerConflict(ContactDeformation c)
+        {
+            Dictionary<SMR, SMR> linked = null;
+            foreach (var (source, target) in Followers(c))
+            {
+                if (c.AllInnerMeshes().Contains(target) || ActiveOuters(c).Contains(target))
+                    return $"'{target.name}' cannot be both a surface follower and a contact surface.";
+                linked ??= new Dictionary<SMR, SMR>();
+                if (linked.TryGetValue(target, out var other) && other != source)
+                    return $"'{target.name}' must follow only one surface. Choose '{other.name}' or '{source.name}'.";
+                linked[target] = source;
+            }
+            return null;
+        }
 
         // Keep inactive animated renderers available to build-time analysis.
         // During preview NDMF combines renderer and hierarchy visibility on
@@ -45,6 +84,8 @@ namespace Noname.AvatarTools.Editor
             Members.Add(c);
             foreach (var r in ActiveOuters(c))
                 Owners[r] = c;
+            foreach (var (source, target) in Followers(c))
+                FollowerSources[target] = source;
             if (c.AdaptiveTessellation && c.AdditionalTriangles > 0)
             {
                 Budget = Mathf.Max(Budget, c.AdditionalTriangles);
@@ -52,7 +93,8 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        internal bool Touches(SMR r) => r != null && (Inner.Contains(r) || Owners.ContainsKey(r));
+        internal bool Touches(SMR r) => r != null &&
+            (Inner.Contains(r) || Owners.ContainsKey(r) || FollowerSources.ContainsKey(r));
 
         private bool SameLayers(ContactDeformation c)
         {
@@ -79,6 +121,9 @@ namespace Noname.AvatarTools.Editor
 
         private bool CanShare(ContactDeformation c)
         {
+            foreach (var (source, target) in Followers(c))
+                if (Touches(target) && (!FollowerSources.TryGetValue(target, out var existing) || existing != source))
+                    return false;
             // A different displacement axis or a different sampling policy needs
             // a separate solve. A shell must have exactly one fit in a solve.
             return Inner.Count > 0 && Inner.SetEquals(c.AllInnerMeshes().Where(r => r != null)) && SameLayers(c) &&
@@ -105,7 +150,8 @@ namespace Noname.AvatarTools.Editor
                 for (int i = result.Count - 1; i >= 0; i--)
                 {
                     var previous = result[i];
-                    if (!c.AllInnerMeshes().Any(previous.Touches) && !ActiveOuters(c).Any(previous.Touches))
+                    if (!c.AllInnerMeshes().Any(previous.Touches) && !ActiveOuters(c).Any(previous.Touches) &&
+                        !Followers(c).Any(pair => previous.Touches(pair.target)))
                         continue;
                     if (previous.CanShare(c))
                         match = previous;

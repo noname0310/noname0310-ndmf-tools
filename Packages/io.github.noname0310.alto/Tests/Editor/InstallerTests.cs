@@ -94,6 +94,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().BakeConstantShaderInputs, Is.False);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().OptimizeTextureStorage, Is.True);
             var materials = template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>();
+            Assert.That(materials.ShareStreamingTextures, Is.True);
             Assert.That(materials.MergeCompatibleMaterials, Is.False);
             Assert.That(template.GetComponentInChildren<ALTOTraceAndOptimizeMaterials>().RemoveUnusedMaterialResources, Is.True);
             var initialization = template.GetComponentInChildren<ALTOOptimizationPolicy>();

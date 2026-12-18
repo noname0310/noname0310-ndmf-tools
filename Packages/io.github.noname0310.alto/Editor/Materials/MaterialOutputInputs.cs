@@ -74,6 +74,10 @@ namespace Noname.AvatarTools.Materials
         internal bool Protected(Material material) => material == null || material.shader == null ||
             Uses.BlockedMaterials.ContainsKey(material) || Uses.DirectShaderReferences.Contains(material.shader);
 
+        internal bool SupportsSurfaceStorage(Material material) =>
+            material && material.shader && Issue == null && !Uses.DirectShaderReferences.Contains(material.shader) &&
+            (!Uses.BlockedMaterials.ContainsKey(material) || Uses.RestrictedSurfaces.Contains(material));
+
         internal TextureSamplingAnalysis Samples(Shader shader)
         {
             if (!programs.Samples.TryGetValue(shader, out var info))

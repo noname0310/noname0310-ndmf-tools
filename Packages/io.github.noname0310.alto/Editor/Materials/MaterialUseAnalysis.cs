@@ -21,11 +21,10 @@ namespace Noname.AvatarTools.Materials
         internal readonly Dictionary<Material, HashSet<Renderer>> Materials = new();
         internal readonly Dictionary<Shader, string> Blocked = new();
         internal readonly Dictionary<Material, string> BlockedMaterials = new();
-        // A dedicated mip reduction can tolerate unrelated property blocks
-        // and ordinary particle draws. This never grants general permission
-        // to rewrite a material, redirect a sampler or share its storage.
-        // An independent ownership failure always revokes the exception.
-        internal readonly HashSet<Material> SurfaceResizeOnly = new();
+        // Ordinary particle surfaces and draws with property blocks admit only
+        // exact aliases or a separately verified mip reduction. Any independent
+        // ownership failure revokes these exceptions for all consumers.
+        internal readonly HashSet<Material> RestrictedSurfaces = new();
         internal readonly HashSet<Shader> DirectShaderReferences = new();
         internal readonly HashSet<Texture> ExternalTextures = new();
         internal readonly HashSet<Shader> ReferencedShaders = new();
@@ -34,7 +33,7 @@ namespace Noname.AvatarTools.Materials
         internal void Block(Material material, string reason)
         {
             if (material == null) return;
-            SurfaceResizeOnly.Remove(material);
+            RestrictedSurfaces.Remove(material);
             BlockedMaterials.TryAdd(material, reason);
             BlockShader(material.shader, reason);
         }
@@ -89,7 +88,7 @@ namespace Noname.AvatarTools.Materials
                     else if ((!mesh || renderer.HasPropertyBlock()) && !result.BlockedMaterials.ContainsKey(pair.Key))
                     {
                         result.Block(pair.Key, "preserved/unsupported renderer or MaterialPropertyBlock");
-                        result.SurfaceResizeOnly.Add(pair.Key);
+                        result.RestrictedSurfaces.Add(pair.Key);
                     }
                 }
             }

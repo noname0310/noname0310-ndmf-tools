@@ -143,6 +143,75 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             return path;
         }
 
+        private string[] RecordOverlappingSaves()
+        {
+            string previousId = Guid.NewGuid().ToString("N");
+            var previous = ShaderUtil.CreateShaderAsset("Shader \"Hidden/ALTO/Tests/" + previousId +
+                "\" { SubShader { Pass {} } }", true);
+            try
+            {
+                string sibling = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "PreviousAvatar"));
+                Assert.IsTrue(GeneratedShaderAssets.TrySave(previous, sibling, previousId));
+                string[] paths = { AssetDatabase.GetAssetPath(previous), RecordShader() };
+                CollectionAssert.AreEqual(new[] { paths[0] }, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+                return paths;
+            }
+            finally { if (previous != null && !EditorUtility.IsPersistent(previous)) Object.DestroyImmediate(previous); }
+        }
+
+        [Test]
+        public void PriorShaderSaveMayDirtyUnchangedSiblingOnlyForThatRound()
+        {
+            var paths = RecordOverlappingSaves();
+            for (int i = 0; i < 3; ++i)
+            {
+                EditorUtility.SetDirty(shader);
+                CollectionAssert.AreEqual(new[] { paths[0] }, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+            }
+            var onlyCurrent = new[] { paths[1] };
+            EditorUtility.SetDirty(shader);
+            Assert.IsEmpty(GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(onlyCurrent));
+            EditorUtility.SetDirty(shader);
+            Assert.AreSame(onlyCurrent, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(onlyCurrent));
+        }
+
+        [Test]
+        public void SiblingSaveDoesNotHideShaderMetadataEdits()
+        {
+            var paths = RecordOverlappingSaves();
+            shader.hideFlags ^= HideFlags.HideInInspector;
+            EditorUtility.SetDirty(shader);
+            Assert.AreSame(paths, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+        }
+
+        private string ShaderSource(string intensity, string cull = "Back") =>
+            "Shader \"Hidden/ALTO/Tests/" + guid + "\" { SubShader { Pass { Cull " + cull +
+            "\nCGPROGRAM\n#pragma vertex vert\n#pragma fragment frag\n" +
+            "float4 vert(float4 p : POSITION) : SV_POSITION { return p; }\n" +
+            "float4 frag() : SV_Target { return float4(" + intensity + ",0,0,1); }\nENDCG\n} } }";
+
+        [TestCase("1", "Off")]
+        [TestCase("0.5", "Back")]
+        public void SiblingSaveDoesNotHidePassOrProgramEdits(string intensity, string cull)
+        {
+            ShaderUtil.UpdateShaderAsset(shader, ShaderSource("1"), true);
+            var paths = RecordOverlappingSaves();
+            ShaderUtil.UpdateShaderAsset(shader, ShaderSource(intensity, cull), true);
+            EditorUtility.SetDirty(shader);
+            Assert.AreSame(paths, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+            AssetDatabase.SaveAssetIfDirty(shader);
+            Assert.AreSame(paths, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+        }
+
+        [Test]
+        public void SiblingSaveDoesNotHideAddedSubAssets()
+        {
+            var paths = RecordOverlappingSaves();
+            var clip = new AnimationClip { name = "Added" };
+            AssetDatabase.AddObjectToAsset(clip, shader);
+            Assert.AreSame(paths, GeneratedShaderAssets.SaveGuard.OnWillSaveAssets(paths));
+        }
+
         [Test]
         public void RepeatedSavesOnlySkipUnchangedOutputWithinCurrentBatch()
         {

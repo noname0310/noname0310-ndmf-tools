@@ -28,6 +28,14 @@ For separate controls on the same body, add one component per garment and give t
 
 The largest enabled extra triangle budget is shared across the group. Each garment requests detail using its own refinement settings. Adjusting one garment can redistribute the budget and change the tessellation of another after release. For a joint solve, match the radial direction, animated shape sampling and **Ignore collapsed inner faces** settings. A repeated garment, different inner mesh set, incompatible axes or samples, or a dependency between layers of clothing keeps the affected fits in hierarchy order. Use different renderers on each side, on the same avatar. Contact requires triangle meshes and an invertible skinning transform.
 
+### Surface followers
+
+Expand an inner, intermediate or outer renderer and use **Surface Followers → Add renderer or drop here** to attach a skinned detail such as a decal, raised embroidery or a patch. Drop several renderers together or add them individually. Assign each follower to one source and leave it out of the contact lists on that component.
+
+The binding uses the closest triangle on the refined setup surface. Each vertex keeps its original offset from its anchor, including any intentional gap. The offset turns with the surface. Neighboring triangles share the rotation across connected edges. The detail follows the contact result without exerting pressure, taking a share of the triangle budget or adding a visibility switch. Use an intermediate layer when the item should take part in collisions.
+
+Keep existing shape sync for body customization. The build adds only the contact correction to the follower and shares the source's animation controls. **Adjust bone weights** also applies to compatible bones on followers. Independent bone motion and animated poses between samples can change the gap. The binding does not repair existing intersections or keep a minimum distance from other surfaces.
+
 ### Layered clothing
 
 For tights under an outfit, put the body in **Inner meshes**, click **Add intermediate layer** and drop the tights into **Layer 1**. Put the garments pressing on the tights in **Outer meshes**. Add further layers from the body outward. Meshes in the same list are peers. Use separate layers to enforce their order. A partial lining affects only the areas it covers.

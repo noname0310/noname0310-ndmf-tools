@@ -141,7 +141,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             part.sharedMesh.SetUVs(0, uv);
             if (explicitLastChannel) part.sharedMesh.SetUVs(7, uv);
             var candidate = VertexIdCandidate(part, Track(new Material(Shader.Find("Hidden/Noname/Vertex ID UV Alias"))));
-            using var plan = VertexIdMergePlan.Create(new[] { candidate }, true, 3);
+            using var plan = VertexIdMergePlan.Create(new[] { candidate }, true, 3, SharedShaderTarget);
             Assert.That(plan.AttributeChannel, Is.EqualTo(explicitLastChannel ? 6 : -1),
                 "An absent TEXCOORD7 must not start reading the original-ID stream through UV aliasing.");
             using var assembly = SkinnedMeshAssembler.Create(new[] { part }, true, removeUnusedData: true, vertexIds: plan);

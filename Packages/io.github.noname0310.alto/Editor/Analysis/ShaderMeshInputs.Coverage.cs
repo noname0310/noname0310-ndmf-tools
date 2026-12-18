@@ -120,6 +120,50 @@ namespace Noname.AvatarTools.Analysis
                 unit.Tier.ToString(), target.ToString(), query.Signature, keywords);
         }
 
+        // Read coverage once, before any speculative preprocessing. The queue
+        // carries the evidence so the consumer can still visit units in order.
+        private readonly struct PendingUnit
+        {
+            internal readonly InspectionUnit Unit;
+            internal readonly string Key;
+            internal readonly List<Dictionary<string, int>> Certificates;
+            internal readonly Dictionary<string, int> Match;
+
+            internal PendingUnit(InspectionUnit unit, string key, List<Dictionary<string, int>> certificates,
+                IReadOnlyDictionary<string, float> constants)
+            {
+                Unit = unit; Key = key; Certificates = certificates; Match = null;
+                foreach (var certificate in certificates)
+                {
+                    bool matches = true;
+                    foreach (var pair in certificate)
+                    {
+                        if (constants != null && constants.TryGetValue(pair.Key, out float value) &&
+                            FloatBits(value) == pair.Value) continue;
+                        matches = false;
+                        break;
+                    }
+                    if (!matches) continue;
+                    Match = certificate;
+                    break;
+                }
+            }
+        }
+
+        private PendingUnit ReadUnit(Shader shader, InspectionUnit unit, BuildTarget target, ShaderInputQuery query,
+            string keywords, IReadOnlyDictionary<string, float> constants)
+        {
+            var identity = (shader, unit.Pass, unit.Stage, unit.Backend, unit.Tier, target, query.Signature, keywords);
+            string key = UnitCoverageKey(unit, target, query, keywords);
+            if (!unitCertificates.TryGetValue(identity, out var certificates))
+            {
+                if (!ContentFactCache.Shared.TryRead(UnitCoverageKind, key, ReadUnitCoverage, out certificates))
+                    certificates = new();
+                unitCertificates.Add(identity, certificates);
+            }
+            return new PendingUnit(unit, key, certificates, constants);
+        }
+
         private static List<Dictionary<string, int>> ReadUnitCoverage(BinaryReader reader)
         {
             int count = ContentFactCache.Count(reader, 32);

@@ -18,6 +18,7 @@ namespace Noname.AvatarTools.Materials
             internal readonly Texture2D Source;
             internal readonly List<(Material Material, string Name)> Uses = new();
             internal bool Protected;
+            internal bool ExactOnly;
             internal Texture2D Result;
             internal Image(Texture2D source) { Source = Result = source; }
 
@@ -68,35 +69,57 @@ namespace Noname.AvatarTools.Materials
 
         // The content hash only selects candidates. Compare the entire byte
         // chain after checking all sampling settings, even for equal hashes.
-        private static void Share(List<Image> images, MaterialOutputProcessor processor)
+        private static void Share(List<Image> images, MaterialOutputProcessor processor, bool shareStreaming)
         {
             var candidates = new Dictionary<(Hash128, int, int, TextureFormat, int), List<Texture2D>>();
             foreach (var image in images)
             {
-                // Streamed textures can have different per-renderer requests.
-                // Preserve each residency decision even for identical bytes.
-                if (image.Protected || image.Source.streamingMipmaps) continue;
+                if (image.Protected || !shareStreaming && image.Source.streamingMipmaps) continue;
                 var texture = image.Result;
                 var hash = texture.imageContentsHash;
                 if (!hash.isValid && !texture.isReadable) continue;
                 var key = (hash, texture.width, texture.height, texture.format, texture.mipmapCount);
                 if (!candidates.TryGetValue(key, out var list)) candidates.Add(key, list = new());
                 foreach (var existing in list)
-                    if (TexturePayload.Equal(existing, texture) && image.Accepts(processor, existing))
+                    if (TexturePayload.Equal(existing, texture, shareStreaming) && image.Accepts(processor, existing))
                     { image.Result = existing; break; }
                 if (image.Result == texture) list.Add(texture);
             }
         }
 
+        // An exact alias between existing, unanimated particle surfaces only
+        // changes serialized ownership. It cannot change a mesh slot, the set
+        // of shader inputs, or a material animation. The packing worklist still
+        // invalidates references and observes the new users on its next pass.
+        internal static bool OnlySharesStaticParticleMaterials(MaterialOutputInputs before, OptimizationChanges change)
+        {
+            if (change.Domains != AnalysisDomain.Materials || change.ReferenceOwners == null ||
+                change.ReferenceOwners.Count == 0) return false;
+            foreach (var owner in change.ReferenceOwners)
+            {
+                if (!(owner is ParticleSystemRenderer renderer) || before.Index.ForObject(renderer).Count != 0) return false;
+                foreach (var material in renderer.sharedMaterials)
+                {
+                    if (material == null) continue;
+                    if (!before.Uses.RestrictedSurfaces.Contains(material) ||
+                        !before.Uses.Materials.TryGetValue(material, out var users)) return false;
+                    foreach (var user in users)
+                        if (!(user is ParticleSystemRenderer) || before.Index.ForObject(user).Count != 0) return false;
+                }
+            }
+            return true;
+        }
+
         internal static OptimizationChanges Apply(MaterialOutputInputs inputs, bool shareMaterials,
-            Action<Object> save, IList<string> diagnostics, MaterialOutputProcessor processor = null)
+            Action<Object> save, IList<string> diagnostics, MaterialOutputProcessor processor = null,
+            bool shareStreaming = true)
         {
             if (inputs.Issue != null) return default;
             var images = new Dictionary<Texture2D, Image>();
             foreach (var pair in inputs.Uses.Materials)
             {
                 var material = pair.Key;
-                bool protectedUse = inputs.Protected(material);
+                bool protectedUse = !inputs.SupportsSurfaceStorage(material);
                 foreach (var resource in UnusedMaterialResources.Textures(material))
                 {
                     if (!(resource.Texture is Texture2D texture)) continue;
@@ -107,6 +130,7 @@ namespace Noname.AvatarTools.Materials
                             !TexturePayload.Supported(texture, readStreaming: true) || processor?.Retain(texture) == true;
                     }
                     image.Protected |= protectedUse || !material.HasProperty(resource.Property);
+                    image.ExactOnly |= inputs.Uses.RestrictedSurfaces.Contains(material);
                     image.Uses.Add((material, resource.Property));
                 }
             }
@@ -118,7 +142,7 @@ namespace Noname.AvatarTools.Materials
                 var ordered = images.Values.ToList();
                 foreach (var image in ordered)
                 {
-                    if (image.Protected || !SharedShaderConstantSource.SupportedTarget(inputs.Target)) continue;
+                    if (image.Protected || image.ExactOnly || !SharedShaderConstantSource.SupportedTarget(inputs.Target)) continue;
                     Texture2D result;
                     if (image.Source.format == TextureFormat.DXT5)
                     {
@@ -136,7 +160,7 @@ namespace Noname.AvatarTools.Materials
                     created.Add(result);
                     if (image.Accepts(processor, result)) image.Result = result;
                 }
-                Share(ordered, processor);
+                Share(ordered, processor, shareStreaming);
 
                 var copies = new Dictionary<Material, Material>();
                 long before = 0, after = 0;
@@ -165,7 +189,7 @@ namespace Noname.AvatarTools.Materials
                     var groups = new Dictionary<Shader, List<Material>>();
                     foreach (var original in inputs.Uses.Materials.Keys)
                     {
-                        if (inputs.Protected(original)) continue;
+                        if (!inputs.SupportsSurfaceStorage(original)) continue;
                         if (!copies.TryGetValue(original, out var copy)) copy = original;
                         if (!groups.TryGetValue(copy.shader, out var group)) groups.Add(copy.shader, group = new());
                         var canonical = group.Find(m => SavedMaterialProperties.Equivalent(m, copy));

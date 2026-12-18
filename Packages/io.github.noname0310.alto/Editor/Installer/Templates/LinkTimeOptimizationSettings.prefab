@@ -542,6 +542,7 @@ MonoBehaviour:
   RemoveUnusedMaterialResources: 1
   ShareEquivalentMaterials: 1
   OptimizeTextureStorage: 1
+  ShareStreamingTextures: 1
   MergeCompatibleMaterials: 0
   MergeStrategy: 0
   PreserveMaterials: []

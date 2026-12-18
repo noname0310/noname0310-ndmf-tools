@@ -1238,6 +1238,10 @@ again. Only successful compiler artifacts are persisted.
 Proven `UsePass` aliases share the effective pass's compiler artifact while each
 consumer retains its own coverage checks. Dependency records use a deterministic
 ordering, independent of Unity object discovery order.
+When merging materials on Windows, ALTO can reuse the compiled D3D layout of
+an identical expanded program across passes and avatars. The entry point, stage,
+compiler and flags must match. Each variant still needs its original and rewritten
+programs checked, and Unity verifies each new interface for the target tier.
 Completed keyword-coverage proofs can be reused for individual passes/stages,
 even when a later pass remains unsupported or reads the input. These certificates
 retain every source and native constant premise actually used in the proof;
@@ -1306,8 +1310,15 @@ draw checks run on the resulting geometry and material assignments.
   also reduce mask channels, remove redundant opaque BC3 alpha blocks or
   collapse a uniform point-filtered image. Streaming images can change storage
   format when the entire mip chain is available. ALTO retains their mip levels
-  and streaming priority and keeps independent streaming requests separate.
-  Uncertain or externally used images retain the original data.
+  and streaming priority. Uncertain or externally used images retain the original
+  data. Ordinary particle surfaces and renderers with property blocks can share
+  exact copies without changing their per-renderer settings.
+  - **Share Streaming Textures** (ON by default) also shares streaming images
+    when their full mip chains, priority, format and sampling settings match.
+    The renderers then request mip levels for one image. Disable this option
+    to keep separate streaming requests for distinct images. With **Share
+    Equivalent Materials** enabled, sharing textures can also turn duplicate
+    materials into a single asset in the avatar bundle.
 - **Bake Constant Shader Inputs** replaces verified immutable scalar floating-point uniforms
   with constants after material processing and late generators. Every material
   using that shader, including animation replacements, must agree on the exact

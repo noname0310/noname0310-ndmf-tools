@@ -100,13 +100,16 @@ namespace Noname.AvatarTools.Materials
             return result;
         }
 
-        internal static bool Equal(Texture2D a, Texture2D b)
+        internal static bool Equal(Texture2D a, Texture2D b, bool shareStreaming = false)
         {
             if (a == b) return true;
-            if (!Supported(a) || !Supported(b) || !SameStorage(a, b)) return false;
-            var left = Read(a);
+            if (!Supported(a, shareStreaming) || !Supported(b, shareStreaming) || !SameStorage(a, b) ||
+                a.streamingMipmaps != b.streamingMipmaps ||
+                a.streamingMipmaps && a.streamingMipmapsPriority != b.streamingMipmapsPriority) return false;
+            // The serialized-block fallback also covers imported, non-readable BC textures.
+            var left = TextureMipChain.ReadAllLevels(a);
             if (left == null) return false;
-            var right = Read(b);
+            var right = TextureMipChain.ReadAllLevels(b);
             return right != null && left.AsSpan().SequenceEqual(right);
         }
 

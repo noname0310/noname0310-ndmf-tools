@@ -96,6 +96,36 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 Is.Not.EqualTo(after.Key("compiler", "program")));
         }
 
+        [Test] public void ReplacingAnOrdinaryRecordWithABlobEvictsTheResidentValue()
+        {
+            var cache = new ContentFactCache(directory, "v1");
+            var key = cache.Key("kind", "program");
+            cache.Store("kind", key, writer => writer.Write((byte)1));
+            Assert.That(cache.TryRead("kind", key, r => r.ReadByte(), out byte original));
+            Assert.That(original, Is.EqualTo(1));
+            var bytes = new byte[] { 2 };
+            cache.StoreBlob("kind", key, bytes);
+            bytes[0] = 3;
+            Assert.That(cache.TryRead("kind", key, r => r.ReadByte(), out byte updated));
+            Assert.That(updated, Is.EqualTo(2));
+        }
+
+        [Test] public void InvalidStringPrefixCannotAbortFactLookup()
+        {
+            var cache = new ContentFactCache(directory, "v1");
+            var key = cache.Key("kind", "program");
+            cache.Store("kind", key, writer => writer.Write(1));
+            var file = Directory.GetFiles(directory, "*.bin").Single();
+            var bytes = File.ReadAllBytes(file);
+            for (int i = 4; i < 9; i++) bytes[i] = 0x80;
+            File.WriteAllBytes(file, bytes);
+            cache = new ContentFactCache(directory, "v1");
+            Assert.That(cache.TryRead("kind", key, r => r.ReadInt32(), out _), Is.False);
+            cache.Store("kind", key, writer => writer.Write(2));
+            Assert.That(new ContentFactCache(directory, "v1").TryRead("kind", key, r => r.ReadInt32(), out int n));
+            Assert.That(n, Is.EqualTo(2));
+        }
+
         [Test] public void PersistentFactContractsAreExplicit()
         {
             foreach (string kind in new[] { "shader lexical summary", "shaderlab summary", "shader declarations",
@@ -105,9 +135,42 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 "shader source rewrite dependencies", "source shader constants", "runtime shared shader constants",
                 "runtime shared shader constants retained", AnalysisCacheContracts.MaterialRowValidation,
                 AnalysisCacheContracts.NativeVariantSources, AnalysisCacheContracts.MaterialBindingLayout,
-                AnalysisCacheContracts.ShaderDeclarationAccess })
+                AnalysisCacheContracts.ShaderDeclarationAccess, AnalysisCacheContracts.D3DLayoutDigest })
                 Assert.That(AnalysisCacheContracts.Revision(kind), Is.Not.Null.And.Not.Empty, kind);
             Assert.That(AnalysisCacheContracts.Revision("unknown producer"), Is.Null);
+        }
+
+        [Test] public void LayoutDigestPersistsOnlyForTheExactSuccessfulD3DRequest()
+        {
+            var cache = new ContentFactCache(directory, "test", AnalysisCacheContracts.Revision);
+            int calls = 0;
+            byte[] Compile(string s, string e, ShaderType t) => ++calls == 1 ? null :
+                Enumerable.Repeat((byte)calls, 32).ToArray();
+            string Resolve(string text = "static float x=1;", string entry = "vert", ShaderType stage = ShaderType.Vertex,
+                string compiler = "compiler and flags") => D3DVariantLayout.Resolve(text, entry, stage, compiler, cache, Compile);
+            Assert.That(Resolve(), Is.Null);
+            string baseline = Resolve();
+            Assert.That(baseline, Is.Not.Null);
+            cache = new ContentFactCache(directory, "test", AnalysisCacheContracts.Revision);
+            Assert.That(Resolve(), Is.EqualTo(baseline));
+            Assert.That(calls, Is.EqualTo(2));
+            Assert.That(Resolve("static float x=0;"), Is.Not.EqualTo(baseline));
+            Assert.That(Resolve(entry: "vert2"), Is.Not.EqualTo(baseline));
+            Assert.That(Resolve(stage: ShaderType.Fragment), Is.Not.EqualTo(baseline));
+            Assert.That(Resolve(compiler: "different flags"), Is.Not.EqualTo(baseline));
+            Assert.That(Resolve(compiler: null), Is.Not.EqualTo(Resolve(compiler: null)));
+            Assert.That(calls, Is.EqualTo(8));
+            ContentFactCache.Enabled = false;
+            Assert.That(Resolve(), Is.Not.EqualTo(baseline));
+            ContentFactCache.Enabled = true;
+            Assert.That(Resolve(), Is.EqualTo(baseline));
+            string key = cache.Key(AnalysisCacheContracts.D3DLayoutDigest, "compiler and flags", "Vertex",
+                "vert", ContentFactCache.TextDigest("static float x=1;"));
+            cache.Store(AnalysisCacheContracts.D3DLayoutDigest, key, w => w.Write((byte)0));
+            var repaired = Resolve();
+            Assert.That(repaired, Is.Not.Null.And.Not.EqualTo(baseline));
+            Assert.That(Resolve(), Is.EqualTo(repaired));
+            Assert.That(calls, Is.EqualTo(10));
         }
 
         [Test] public void NativeVariantSourcesRequireCompletePagesAndTheExactCompilerInputs()

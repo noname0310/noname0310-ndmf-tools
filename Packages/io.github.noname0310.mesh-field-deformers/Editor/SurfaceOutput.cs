@@ -46,6 +46,7 @@ namespace Noname.AvatarTools.Editor
         internal readonly Mesh Source;
         internal Transform[] HiddenPalette;
         internal ContactSkin Skin;
+        internal bool DrivesFollowers;
         private Mesh retained;
         internal Mesh PreviewSource => retained != null ? retained : Source;
         internal Mesh Result, Draft;
@@ -105,16 +106,24 @@ namespace Noname.AvatarTools.Editor
         internal void ApplyPose(Mesh mesh, ref Vector3[] p, ref Vector3[] n, ref Vector4[] t) =>
             SkinnedSurface.ApplyShapePose(mesh, weights, ref p, ref n, ref t);
 
-        internal void LocalizeAxes(Vector3[] axis)
+        internal Matrix4x4[] DraftInverse(Vector3[] axis)
         {
             try
             {
-                inverse = SkinnedSurface.InverseSkinning(Renderer, axis, inverse);
+                return inverse = SkinnedSurface.InverseSkinning(Renderer, axis, inverse);
             }
             catch (InvalidOperationException)
             {
                 // An unused singular bone must not invalidate an otherwise valid
                 // exact pose. Keep this draft stationary when it cannot be inverted.
+                return null;
+            }
+        }
+
+        internal void LocalizeAxes(Vector3[] axis)
+        {
+            if (DraftInverse(axis) == null)
+            {
                 Array.Clear(axis, 0, axis.Length);
                 return;
             }

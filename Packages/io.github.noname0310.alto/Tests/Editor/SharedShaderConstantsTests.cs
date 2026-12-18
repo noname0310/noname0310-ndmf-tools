@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.Analysis;
 using Noname.AvatarTools.Materials;
@@ -155,7 +154,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             settings.ScopeRoot = protectedInput ? destination.transform : root.transform;
             settings.BakeConstantShaderInputs = true;
             settings.RemoveUnusedSavedProperties = settings.ShareEquivalentMaterials = settings.BakeLilToonMainTextures = false;
-            var context = new BuildContext(root, null);
+            var context = BuildContextForTarget(SharedShaderTarget);
             MaterialOptimizationPass.Capture(context); MaterialOptimizationPass.Prepare(context);
             var state = context.GetState<MaterialOptimizationState>();
             int sourceIndex = Array.IndexOf(settings.BuildInputRenderers, source); Assert.That(sourceIndex, Is.GreaterThanOrEqualTo(0));
@@ -177,7 +176,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             RequireRuntimeShaderTarget(); MaterialDescriptor();
             var material = SharedShaderMaterial(renderer);
             var settings = root.AddComponent<ALTOTraceAndOptimizeMaterials>(); settings.BakeConstantShaderInputs = enabled;
-            var context = new BuildContext(root, null);
+            var context = BuildContextForTarget(SharedShaderTarget);
             MaterialOptimizationPass.Capture(context); MaterialOptimizationPass.Prepare(context);
             MaterialOptimizationPass.SpecializeFinal(context, SharedShaderControllers(), new ResolvedParameterPolicy(), null, asset => Track(asset));
             Assert.That(renderer.sharedMaterial == material, Is.EqualTo(!enabled));

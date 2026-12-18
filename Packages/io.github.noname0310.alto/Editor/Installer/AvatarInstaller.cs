@@ -234,6 +234,7 @@ namespace Noname.AvatarTools.Installer
             var materials = Get<ALTOTraceAndOptimizeMaterials>();
             materials.BakeConstantShaderInputs = draft.BakeConstantShaderInputs;
             materials.OptimizeTextureStorage = draft.OptimizeTextureStorage;
+            materials.ShareStreamingTextures = draft.ShareStreamingTextures;
             materials.MergeCompatibleMaterials = draft.MergeCompatibleMaterials;
             materials.MergeStrategy = draft.MergeStrategy;
             MaterialInstallerExtension.Install(draft, materials);

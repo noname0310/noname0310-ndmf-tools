@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.8
+
+- Add **Surface Followers** to inner, intermediate and outer renderers in **Contact Deformation**. Attach skinned details such as patches or embroidery to a surface and keep their offsets as it deforms. Followers share the source's contact animation without adding pressure or using the refinement budget.
+- Fix a first-build discrepancy that could change contact corrections while Burst was compiling. Each parallel contact scan now uses the same calculation method from start to finish.
+
 ## 0.0.7
 
 - Set **Pressure Weight** independently for each outer mesh and for each renderer in an intermediate layer with **Apply Pressure** enabled. A weight of zero skips that renderer's fit and corrective animation.

@@ -642,6 +642,11 @@ namespace Noname.AvatarTools.Installer
                     "Keep textures only when a shader, animation or Safety Fallback can use them. Uncertain uses are preserved."), draft.RemoveUnusedMaterialResources);
                 draft.OptimizeTextureStorage = EditorGUILayout.Toggle(new GUIContent("Reduce texture memory",
                     "Share identical textures and store supported masks in fewer channels without resampling or changing UVs."), draft.OptimizeTextureStorage);
+                if (draft.OptimizeTextureStorage)
+                    using (new EditorGUI.IndentLevelScope())
+                        draft.ShareStreamingTextures = EditorGUILayout.Toggle(new GUIContent("Share streaming textures",
+                            "Store identical mip chains once. Renderers using the same texture share its loading decisions."),
+                            draft.ShareStreamingTextures);
                 draft.MergeCompatibleMaterials = EditorGUILayout.Toggle(new GUIContent("Combine compatible draws on PC",
                     "Use a generated shader to draw compatible material slots together. Requires compatible render state. Compatible safety images are preserved unless a selected extension replaces them. Initial shader compilation can take longer."), draft.MergeCompatibleMaterials);
                 if (draft.MergeCompatibleMaterials)

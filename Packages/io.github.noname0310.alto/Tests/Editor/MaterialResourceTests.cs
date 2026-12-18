@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using nadena.dev.ndmf;
 using nadena.dev.ndmf.animator;
 using Noname.AvatarTools.Analysis;
 using Noname.AvatarTools.AnimatorOptimization;
@@ -245,7 +244,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             MaterialDescriptor();
             var settings = root.AddComponent<ALTOTraceAndOptimizeMaterials>(); settings.RemoveUnusedMaterialResources = enabled;
             settings.BakeConstantShaderInputs = false;
-            var context = new BuildContext(root, null); MaterialOptimizationPass.Capture(context); MaterialOptimizationPass.Prepare(context);
+            var context = BuildContextForTarget(SharedShaderTarget);
+            MaterialOptimizationPass.Capture(context); MaterialOptimizationPass.Prepare(context);
             var entries = SharedShaderControllers();
             int count = MaterialOptimizationPass.SpecializeFinal(context, entries, new ResolvedParameterPolicy(), null, asset => Track(asset));
             Assert.That(count > 0, Is.EqualTo(enabled));

@@ -14,6 +14,7 @@ namespace Noname.AvatarTools.Analysis
         internal const string MaterialBindingLayout = "compiled material texture layout";
         internal const string MaterialRowValidation = "material row shader validation";
         internal const string MaterialStageValidation = "material program stage validation";
+        internal const string D3DLayoutDigest = "compiled D3D layout digest";
 
         private const string Lexical = "lexical/1";
         private const string Imported = Lexical + "/imported-programs/1";
@@ -57,6 +58,9 @@ namespace Noname.AvatarTools.Analysis
             ShaderDeclarationAccess => Rewrite + "/declaration-access/1",
             MaterialBindingProbe => Revision(MaterialRowValidation) + "/default-sharing/1",
             MaterialBindingLayout => NativeProgram + "/" + Coverage + "/binding-layout/1",
+            // This worker sees the exact expanded program after all rewrites.
+            // The caller still owns the original/generated proof and Unity tier checks.
+            D3DLayoutDigest => "dxbc-layout/1",
             MaterialStageValidation => Rewrite + "/" + Coverage + "/row-stage/1",
             MaterialRowValidation => Revision(MaterialStageValidation) + "/row-validation/4",
             "runtime shared shader constants" => Rewrite + "/" + Coverage + "/runtime-constants/1",

@@ -137,7 +137,8 @@ namespace Noname.AvatarTools.Analysis
                 diskBudget.Used(PathFor(key));
                 return hit = true;
             }
-            catch (Exception e) when (StorageFailure(e)) { result = default; return false; }
+            // A damaged 7-bit length prefix can fail before the checksum is available.
+            catch (Exception e) when (StorageFailure(e) || e is FormatException) { result = default; return false; }
             finally
             {
                 lock (gate) { var s = Stats(kind); if (hit) s.Hits++; else s.Misses++; s.ReadMilliseconds += Elapsed(start); }
@@ -177,6 +178,7 @@ namespace Noname.AvatarTools.Analysis
                     if (previous.Exists) File.Replace(temporary, path, null); else File.Move(temporary, path);
                     temporary = null;
                     if (blob == null) memory.Add(key, payload, payload.Length);
+                    else memory.Invalidate(key);
                     Stats(kind).Writes++;
                     diskBudget.Stored(new FileInfo(path).Length, replacedBytes);
                 }

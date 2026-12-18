@@ -55,6 +55,18 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<ContactAnimation.Pose, GarmentFit[]> fitted =
             new Dictionary<ContactAnimation.Pose, GarmentFit[]>();
 
+        // Followers are output-only. They share their source's poses, clips and
+        // switch masks and cannot change the pressure solve or its cache keys.
+        private sealed class Follower
+        {
+            internal SurfaceOutput Output;
+            internal SurfaceBinding Binding;
+            internal Vector3[] Pose;
+            internal readonly Dictionary<int, Vector3[]> Terms = new();
+        }
+
+        private readonly Dictionary<SurfaceOutput, List<Follower>> followers;
+
         internal ContactBatch(ContactDeformation settings, Transform root, int serial,
                               AnimatorServicesContext services = null, Dictionary<SMR, SMR> proxies = null,
                               ComputeContext preview = null)
@@ -116,6 +128,28 @@ namespace Noname.AvatarTools.Editor
             profiles = outside.Select(o => group.Owners[o.Original]).Concat(Enumerable.Repeat(c, pressing.Length)).ToArray();
             Outputs.AddRange(inside);
             Outputs.AddRange(outside);
+            if (group.FollowerSources.Count != 0)
+            {
+                foreach (var profile in group.Members)
+                {
+                    var conflict = ContactGroup.FollowerConflict(profile);
+                    if (conflict != null)
+                        throw new InvalidOperationException("Contact Deformation: " + conflict);
+                }
+                var sources = Outputs.ToDictionary(o => o.Original);
+                followers = new Dictionary<SurfaceOutput, List<Follower>>();
+                foreach (var pair in group.FollowerSources)
+                {
+                    if (!sources.TryGetValue(pair.Value, out var source) || !Valid(pair.Key))
+                        continue;
+                    if (!followers.TryGetValue(source, out var list))
+                        followers.Add(source, list = new List<Follower>());
+                    var target = Wrap(pair.Key);
+                    source.DrivesFollowers = true;
+                    list.Add(new Follower { Output = target });
+                    Outputs.Add(target);
+                }
+            }
             foreach (var pose in animation.Poses)
                 if (pose.Driver != null)
                     foreach (var output in pose.Driver.Outputs)
@@ -130,7 +164,9 @@ namespace Noname.AvatarTools.Editor
             try
             {
                 using var visible = new SkinnedSurface.VisiblePose();
-                foreach (var o in Outputs)
+                foreach (var o in inside)
+                    o.HiddenPalette = visible.Sample(o.Renderer);
+                foreach (var o in outside)
                     o.HiddenPalette = visible.Sample(o.Renderer);
                 Subdivide(true, default).GetAwaiter().GetResult();
                 foreach (var o in inside)
@@ -203,6 +239,8 @@ namespace Noname.AvatarTools.Editor
                 foreach (var pair in unconditional)
                     pair.Key.CommitFrame(pair.Value, null);
                 unconditional.Clear();
+                if (followers != null && c.AdaptSkinWeights)
+                    FitFollowerSkin();
                 foreach (var o in Outputs)
                 {
                     // Keep the meshes sampled by all poses unchanged until the
@@ -387,10 +425,17 @@ namespace Noname.AvatarTools.Editor
                 }
             }
             bool layered = layers.Any(l => l > 0);
+            if (split == null && followers != null)
+            {
+                for (int i = 0; i < inside.Length; i++)
+                    PrepareFollowers(inside[i], body[i].G, pose);
+                for (int j = 0; j < outside.Length; j++)
+                    PrepareFollowers(outside[j], shells[j].PreviewSurface?.G, pose);
+            }
             if (split == null && !layered)
                 for (int i = 0; i < outside.Length; i++)
                 {
-                    Save(outside[i], 0, pose, shells[i].Delta);
+                    SaveMotion(outside[i], 0, pose, shells[i].Delta);
                     Colorize(outside[i], shells[i].PreviewSurface, shells[i].Delta, profiles[i]);
                 }
             var projected = split == null ? new SurfaceContact[body.Length][] : null;
@@ -508,7 +553,7 @@ namespace Noname.AvatarTools.Editor
                 }
             }
             Colorize(inside[i], shown, result.Delta);
-            Save(inside[i], mask, pose, Contribution(result.Delta, mask, terms));
+            SaveMotion(inside[i], mask, pose, result.Delta, terms);
         }
 
         private async ValueTask SolveMasks(ContactAnimation.Pose pose, ContactSurface[] body, ContactSurface[] shown,
@@ -560,14 +605,13 @@ namespace Noname.AvatarTools.Editor
                 {
                     ReusedSolves++;
                     for (int i = 0; i < body.Length; i++)
-                        if (baseline.TryGetValue((inside[first + i], mask), out var term))
-                            terms[i].Add(mask, term);
+                        ReuseTerm(inside[first + i], mask, terms[i]);
                     for (int j = 0; j < garmentTerms.Length; j++)
                     {
                         if (mask == 0 && shells[j].Group != 0)
                             SaveGarment(pose, mask, j, shells[j], null, garmentTerms[j]);
-                        else if (baseline.TryGetValue((outside[j], mask), out var correction))
-                            garmentTerms[j].Add(mask, correction);
+                        else
+                            ReuseTerm(outside[j], mask, garmentTerms[j]);
                     }
                     continue;
                 }
@@ -625,15 +669,83 @@ namespace Noname.AvatarTools.Editor
             if (mask == 0)
             {
                 motion ??= shell.Delta;
-                terms.Add(0, motion);
-                Save(output, 0, pose, motion);
+                SaveMotion(output, 0, pose, motion, terms);
                 Colorize(output, shell.PreviewSurface, motion, profiles[j]);
                 return;
             }
             if (motion == null && terms.Count == 1 && terms[0] == shell.Delta &&
                 (pose.Driver == null || !baseline.ContainsKey((output, mask))))
                 return;
-            Save(output, mask, pose, Contribution(motion ?? shell.Delta, mask, terms));
+            SaveMotion(output, mask, pose, motion ?? shell.Delta, terms);
+        }
+
+        private void FitFollowerSkin()
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var pair in followers)
+            {
+                if (pair.Key.Skin == null)
+                    continue;
+                foreach (var follower in pair.Value)
+                {
+                    var target = follower.Output;
+                    if (target.Result == null)
+                        continue;
+                    target.Skin = ContactSkin.Read(target);
+                    if (target.Skin != null)
+                        follower.Binding.FitSkin(target.Skin, pair.Key.Skin);
+                }
+            }
+            WeightMilliseconds += timer.ElapsedMilliseconds;
+        }
+
+        private void PrepareFollowers(SurfaceOutput source, SurfaceGraph graph, ContactAnimation.Pose pose)
+        {
+            if (!followers.TryGetValue(source, out var list))
+                return;
+            graph = graph.Unfitted ?? graph;
+            foreach (var f in list)
+            {
+                f.Terms.Clear();
+                f.Pose = graph.P;
+                if (pose.Driver != null || !graph.HasSurface)
+                    continue;
+                SkinnedSurface.BakeWorld(f.Output.Renderer, out var positions, out _);
+                f.Binding = new SurfaceBinding(graph.Field, graph.P, graph.ContactTriangles, positions, graph.Rep);
+            }
+        }
+
+        private void ReuseTerm(SurfaceOutput source, int mask, Dictionary<int, Vector3[]> terms)
+        {
+            if (baseline.TryGetValue((source, mask), out var term))
+                terms.Add(mask, term);
+            if (followers != null && followers.TryGetValue(source, out var list))
+                foreach (var f in list)
+                    if (baseline.TryGetValue((f.Output, mask), out term))
+                        f.Terms.Add(mask, term);
+        }
+
+        private void SaveMotion(SurfaceOutput source, int mask, ContactAnimation.Pose pose, Vector3[] motion,
+                                Dictionary<int, Vector3[]> terms = null)
+        {
+            var term = terms == null ? motion : Contribution(motion, mask, terms);
+            if (!animation.TryOutputGate(source.Original, mask, pose, out int gate))
+                return;
+            Save(source, mask, pose, term, gate);
+            if (followers == null || !followers.TryGetValue(source, out var list))
+                return;
+            foreach (var f in list)
+            {
+                if (f.Binding == null)
+                    continue;
+                // Offset rotation is nonlinear. Evaluate the full contact first,
+                // then decompose the follower's own switch interaction terms.
+                var moved = new Vector3[f.Output.Source.vertexCount];
+                f.Binding.Transfer(f.Pose, motion, moved);
+                if (pose.Driver == null && mask == 0)
+                    Drag?.Follow(source, f.Output, f.Binding, f.Pose, motion, moved);
+                Save(f.Output, mask, pose, terms == null ? moved : Contribution(moved, mask, f.Terms), gate);
+            }
         }
 
         private IEnumerable<int> Combinations(ContactSurface[] surfaces, GarmentFit[] shells, SurfaceContact[][] contacts)
@@ -688,12 +800,8 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private void Save(SurfaceOutput o, int mask, ContactAnimation.Pose pose, Vector3[] data)
+        private void Save(SurfaceOutput o, int mask, ContactAnimation.Pose pose, Vector3[] data, int outputMask)
         {
-            // Never rewrite the inclusion-exclusion basis used by other terms.
-            // A hidden output needs neither a residual nor a normal frame.
-            if (!animation.TryOutputGate(o.Original, mask, pose, out int outputMask))
-                return;
             var key = (o, mask);
             if (pose.Driver == null)
             {

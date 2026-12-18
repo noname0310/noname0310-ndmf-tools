@@ -89,6 +89,16 @@ namespace Noname.AvatarTools.Editor
             return commit;
         }
 
+        internal static SerializedProperty AddWeight(SerializedProperty weights, SMR renderer)
+        {
+            int index = weights.arraySize++;
+            var item = weights.GetArrayElementAtIndex(index);
+            item.FindPropertyRelative(nameof(OuterMeshWeight.Renderer)).objectReferenceValue = renderer;
+            item.FindPropertyRelative(nameof(OuterMeshWeight.Weight)).floatValue = 1;
+            item.FindPropertyRelative(LayerMeshControl.FollowersKey).ClearArray();
+            return item;
+        }
+
         internal static void SetWeight(SerializedProperty weights, SMR renderer, float value)
         {
             var item = LayerMeshControl.Find(weights, renderer);
@@ -96,9 +106,7 @@ namespace Noname.AvatarTools.Editor
             {
                 if (value == 1)
                     return;
-                weights.arraySize++;
-                item = weights.GetArrayElementAtIndex(weights.arraySize - 1);
-                item.FindPropertyRelative(nameof(OuterMeshWeight.Renderer)).objectReferenceValue = renderer;
+                item = AddWeight(weights, renderer);
             }
             item.FindPropertyRelative(nameof(OuterMeshWeight.Weight)).floatValue = Mathf.Clamp01(value);
         }
