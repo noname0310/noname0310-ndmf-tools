@@ -145,7 +145,8 @@ namespace Noname.AvatarTools.Analysis
         internal static bool IdentifierStart(char c) => c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
         internal static bool IdentifierPart(char c) => IdentifierStart(c) || c >= '0' && c <= '9';
 
-        internal static List<PpToken> Lex(string source, string file = "", int firstLine = 1, bool trackOffsets = false)
+        internal static List<PpToken> Lex(string source, string file = "", int firstLine = 1, bool trackOffsets = false,
+            bool directivesOnly = false)
         {
             string input = source; List<int> lines = null, offsets = null; int line = firstLine;
             // Most native output and token-paste operands need no translation.
@@ -166,7 +167,7 @@ namespace Noname.AvatarTools.Analysis
                 input = text.ToString(); line = firstLine;
             }
             var result = new List<PpToken>();
-            LexInto(input, 0, input.Length, file, firstLine, trackOffsets, lines, offsets, result);
+            LexInto(input, 0, input.Length, file, firstLine, trackOffsets, lines, offsets, result, directivesOnly: directivesOnly);
             return result;
         }
 
@@ -184,9 +185,9 @@ namespace Noname.AvatarTools.Analysis
         }
 
         private static void LexInto(string input, int begin, int end, string file, int line, bool trackOffsets,
-            List<int> lines, List<int> offsets, List<PpToken> result, List<string> words = null)
+            List<int> lines, List<int> offsets, List<PpToken> result, List<string> words = null, bool directivesOnly = false)
         {
-            bool space = false;
+            bool space = false, first = true, directive = false;
             for (int i = begin; i < end;)
             {
                 char c = input[i];
@@ -195,7 +196,7 @@ namespace Noname.AvatarTools.Analysis
                 {
                     if (words != null) words.Add("\n");
                     else result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i], space));
-                    i++; line++; space = false; continue;
+                    i++; line++; space = false; first = true; continue;
                 }
                 if (char.IsWhiteSpace(c)) { space = true; i++; continue; }
                 if (c == '/' && i + 1 < end && input[i + 1] == '/')
@@ -210,7 +211,7 @@ namespace Noname.AvatarTools.Analysis
                         {
                             if (words != null) words.Add("\n");
                             else result.Add(new PpToken("\n", PpTokenKind.Newline, file, lines == null ? line : lines[i]));
-                            line++;
+                            line++; first = true;
                         }
                         i++;
                     }
@@ -259,6 +260,18 @@ namespace Noname.AvatarTools.Analysis
                         length = op.Length; break;
                     }
                     i += length;
+                }
+                // Still scan ordinary lines for malformed literals, line splices and
+                // multi-line comments. Only a leading # (or its digraph) can start
+                // a directive, so other tokens need no spelling or source map.
+                if (directivesOnly)
+                {
+                    if (first)
+                    {
+                        directive = c == '#' && i - start == 1 || c == '%' && i - start == 2 && input[start + 1] == ':';
+                        first = false;
+                    }
+                    if (!directive) { space = false; continue; }
                 }
                 string value = i - start == 1 && input[start] < Characters.Length ? Characters[input[start]] : input.Substring(start, i - start);
                 value = value switch { "%:" => "#", "%:%:" => "##", "<:" => "[", ":>" => "]", "<%" => "{", "%>" => "}", _ => value };

@@ -46,7 +46,7 @@ namespace Noname.AvatarTools.Editor
         private readonly ContactSolveInputs inputs;
         private readonly int[] relevant;
         private readonly int firstSurface;
-        private readonly bool rest, warnings;
+        private readonly bool rest, building;
         private readonly ContactPressureCache pressure;
         private readonly ContactSolveCache cache;
         private readonly ContactSolveKeys keys;
@@ -55,6 +55,7 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<int, (Hash128 key, ContactMotions hit)> jobs = new();
         private readonly Dictionary<(int surface, int mask), int> uses = new();
         private readonly Dictionary<(int surface, int mask), ContactSolution> saved = new();
+        private readonly Dictionary<int, ContactSolveInputs> prepared = new();
         private readonly List<SurfaceContact>[] contacts;
         private LayerCoupling coupling;
         private GarmentClearance.Limits[] limits;
@@ -70,7 +71,7 @@ namespace Noname.AvatarTools.Editor
             this.inputs = inputs;
             this.firstSurface = firstSurface;
             this.rest = rest;
-            warnings = build;
+            building = build;
             this.pressure = pressure;
             this.cache = build ? cache : null;
             if (this.cache != null)
@@ -108,6 +109,64 @@ namespace Noname.AvatarTools.Editor
                 }
         }
 
+        private void Gather(ContactSolveInputs active, int i, int mask, List<SurfaceContact> sets)
+        {
+            for (int j = 0; j < inputs.Shells.Length; j++)
+                if (inputs.HasShell(j, mask) && inputs.HasPressure(i, j))
+                    sets.Add(active.Projected[i][j]);
+        }
+
+        // Only look ahead within this pose. Keep the order of fold selection,
+        // cache ownership, coupling and emission identical to the serial path.
+        // A hit needs neither projected contact lists nor pressure scratch space.
+        internal void PrepareWindow(IReadOnlyList<int> order, int start)
+        {
+            if (!building || pressure == null || prepared.Count != 0 || jobs.Count < 2 ||
+                jobs[order[start]].hit != null ||
+                Environment.ProcessorCount < 2) return;
+            const long budget = 64L * 1024 * 1024;
+            long estimate = 0;
+            int width = Math.Min(4, Environment.ProcessorCount);
+            var batch = new ContactSolver.Batch();
+            var results = new List<(int surface, int mask, List<SurfaceContact> sets, ContactSolver solver)>();
+            folds ??= new ContactFoldDirections(inputs);
+            for (int k = start; k < order.Count && prepared.Count < width && estimate < budget; k++)
+            {
+                int mask = order[k];
+                if (!jobs.TryGetValue(mask, out var job) || job.hit != null) continue;
+                var active = folds.ForMask(mask);
+                prepared.Add(mask, active);
+                for (int i = 0; i < inputs.Bodies.Length; i++)
+                {
+                    var patch = (surface: i, mask: mask & relevant[i]);
+                    if (!inputs.HasBody(i, mask) || saved.ContainsKey(patch)) continue;
+                    var sets = new List<SurfaceContact>(inputs.Shells.Length);
+                    Gather(active, i, mask, sets);
+                    if (sets.Count == 0) continue;
+                    var body = sets[0].Body;
+                    var profile = sets[0].Profile;
+                    var reused = pressure.Reuse(i + firstSurface, patch.mask, rest, body, sets, profile);
+                    if (reused != null)
+                    {
+                        saved.Add(patch, reused);
+                        continue;
+                    }
+                    // Estimate live springs, stencils, planes and working arrays.
+                    // Oversized patches fall through to the ordinary single solve.
+                    long bytes = 512L * body.G.Count;
+                    foreach (var set in sets) bytes += 80L * set.Planes.Length;
+                    estimate += bytes;
+                    if (estimate > budget) break;
+                    bool recover = !inputs.Layered || inputs.Levels[i] == 0;
+                    saved.Add(patch, null); // reserve the first consumer of this pressure patch
+                    results.Add((i, patch.mask, sets, batch.Prepare(body, sets, profile, recover)));
+                }
+            }
+            batch.Run();
+            foreach (var (i, mask, sets, solver) in results)
+                saved[(i, mask)] = pressure.Publish(i + firstSurface, mask, rest, sets, solver);
+        }
+
         private async ValueTask<ContactSolution> Pressure(int i, int mask, PreviewWork work)
         {
             var patch = (surface: i, mask: mask & relevant[i]);
@@ -140,7 +199,7 @@ namespace Noname.AvatarTools.Editor
             // A hidden garment must not change how an active one moves the
             // surface. Adapt the basis only after selecting the visible loads.
             folds ??= new ContactFoldDirections(inputs);
-            var next = folds.ForMask(mask);
+            var next = prepared.Remove(mask, out var selected) ? selected : folds.ForMask(mask);
             if (next != Active)
             {
                 Active = next;
@@ -153,9 +212,7 @@ namespace Noname.AvatarTools.Editor
                 Solutions[i] = null;
                 if (!inputs.HasBody(i, mask))
                     continue;
-                for (int j = 0; j < inputs.Shells.Length; j++)
-                    if (inputs.HasShell(j, mask) && inputs.HasPressure(i, j))
-                        sets.Add(Active.Projected[i][j]);
+                Gather(Active, i, mask, sets);
                 if (inputs.Layered || sets.Count != 0)
                     Solutions[i] = await Pressure(i, mask, work);
                 await work.Checkpoint();
@@ -174,7 +231,7 @@ namespace Noname.AvatarTools.Editor
                 else
                     gap = Settle(mask, releases);
 
-                if (warnings)
+                if (building)
                     for (int j = 0; j < releases.Length; j++)
                         if (releases[j] != null)
                             GarmentClearance.UpdateWarnings(inputs.Shells[j], releases[j], j, Solutions, contacts,

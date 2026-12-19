@@ -1455,6 +1455,25 @@ ENDCG
             StringAssert.Contains(reason, e.Message);
         }
         [Test]
+        public void LinkedNumericReadsHonorMacroParametersOnAPerFieldBasis()
+        {
+            var shader = LinkedShader("MASK(_Power)", "#define MASK(_Power) (_Power + _TintVector.x)");
+            var a = Own(new Material(shader));
+            var b = Own(new Material(a));
+            b.SetFloat("_Power", 0.37f);
+            b.SetVector("_TintVector", new Vector4(0.4f, 0.5f, 0.6f, 0.7f));
+            var plan = new MaterialDrawContract(a, new ShaderPropertyUsage(), new HashSet<string>(), new VrcFallbackPropertyContract());
+            Assert.That(plan.TryAppend(b, out var issue), Is.True, issue);
+            using var rows = new MaterialRowBindings(plan, MaterialMergeStrategy.MinimizeMaterialSlots, linked: true);
+            var text = MaterialRowShader.Generate(new MaterialProgramSource(shader, true), plan, rows,
+                new MaterialRowShader.Carrier(1));
+            StringAssert.Contains("#define MASK(_Power) (_Power + ", text);
+            StringAssert.DoesNotContain("_Power + _TintVector.x", text);
+            StringAssert.DoesNotContain("MASK(_Power) *", text);
+            StringAssert.Contains("float _Power;", text);
+        }
+
+        [Test]
         public void SignedLanesAreNeverReinterpretedAsUnorm()
         {
             const UnityEngine.Experimental.Rendering.GraphicsFormat signed =

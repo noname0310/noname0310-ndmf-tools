@@ -113,7 +113,7 @@ namespace Noname.AvatarTools.Analysis
         internal readonly List<string> Includes = new();
         internal bool MayImportKeywordPragmas;
         internal int TokenCount;
-        internal PpDocument(string id, string source)
+        internal PpDocument(string id, string source, bool directivesOnly = false)
         {
             Id = id;
             // Non-backslash trigraphs inside comments cannot affect tokenization.
@@ -123,11 +123,19 @@ namespace Noname.AvatarTools.Analysis
             for (int i = 0; i + 2 < uncommented.Length; i++)
                 if (uncommented[i] == '?' && uncommented[i + 1] == '?' && "=/'()!<>-".IndexOf(uncommented[i + 2]) >= 0)
                     throw new PpException("Trigraph spelling requires compiler-specific preprocessing in " + id);
-            var tokens = PpLexer.Lex(source, id); TokenCount = tokens.Count;
+            var tokens = PpLexer.Lex(source, id, directivesOnly: directivesOnly); TokenCount = tokens.Count;
             var lines = new List<PpToken[]>(); int start = 0;
             for (int i = 0; i <= tokens.Count; i++)
                 if (i == tokens.Count || tokens[i].Kind == PpTokenKind.Newline)
-                { lines.Add(tokens.Skip(start).Take(i - start).ToArray()); start = i + 1; }
+                {
+                    if (i > start)
+                    {
+                        var line = new PpToken[i - start];
+                        tokens.CopyTo(start, line, 0, line.Length);
+                        lines.Add(line);
+                    }
+                    start = i + 1;
+                }
             int cursor = 0; Body = Parse(lines, ref cursor, false);
         }
         private List<PpInstruction> Parse(List<PpToken[]> lines, ref int cursor, bool nested)

@@ -371,7 +371,7 @@ namespace Noname.AvatarTools.Materials
         // Unity supplies dimensions and HDR decoding information for the
         // physical binding. Do not bake them from the editor import settings.
         // https://docs.unity3d.com/2022.3/Documentation/Manual/SL-PropertiesInPrograms.html
-        private static void RouteMetadata(Program p, Resource resource, int index, string suffix, Edits edits,
+        private static void RouteMetadata(Resource resource, int index, string suffix, NumericReads reads,
             StringBuilder header, HashSet<string> shared)
         {
             if (resource.HasDecoder || !resource.SeparateFirst)
@@ -391,24 +391,44 @@ namespace Noname.AvatarTools.Materials
                 if (i + 1 < resource.Images.Length) header.Append(" : ");
             }
             header.Append("; }\n");
-            ReplaceNumericReads(p, resource.Name + suffix, "float4", read, edits);
+            reads.Add(resource.Name + suffix, "float4", read);
         }
 
-        private static void ReplaceNumericReads(Program p, string name, string type, string read, Edits edits)
+        // A linked program can contain hundreds of fields. Scan its token
+        // stream once, retaining the per-replacement parameter scope of macros.
+        private sealed class NumericReads
         {
-            foreach (var tokens in p.Expressions(name))
+            private readonly Dictionary<string, (string Type, string Read)> fields = new(StringComparer.Ordinal);
+
+            internal void Add(string name, string type, string read)
             {
-                string At(int i) => (uint)i < tokens.Length ? tokens[i].Text : "";
-                for (int i = 0; i < tokens.Length; i++)
+                if (!fields.TryAdd(name, (type, read + "()")))
+                    throw new InvalidOperationException("duplicate routed field " + name);
+            }
+
+            internal void Apply(Program p, Edits edits)
+            {
+                if (fields.Count == 0) return;
+                Visit(p.Tokens, null);
+                if (fields.Keys.Any(p.Directives.Contains))
+                    foreach (var macro in p.Macros) Visit(macro.Tokens, macro);
+
+                void Visit(PpToken[] tokens, Program.Macro macro)
                 {
-                    if (At(i) != name) continue;
-                    if (At(i + 1) == ";" && (At(i - 1) == type || p.Definitions.Contains(At(i - 1)))) continue;
-                    // Inactive branches may declare their own local default.
-                    // The expanded proof still rejects active shadows or writes.
-                    if (At(i + 1) == "=" && ShaderInputProgram.IsNumericType(At(i - 1))) continue;
-                    if (At(i - 1) == "." || At(i + 1) == "=")
-                        throw new InvalidOperationException("scoped or writable field " + name);
-                    edits.Replace(tokens[i], tokens[i], read + "()");
+                    string At(int i) => (uint)i < tokens.Length ? tokens[i].Text : "";
+                    for (int i = 0; i < tokens.Length; i++)
+                    {
+                        string name = tokens[i].Text;
+                        if (!fields.TryGetValue(name, out var field)) continue;
+                        if (macro != null && (!p.Directives.Contains(name) || macro.Parameters?.Contains(name) == true)) continue;
+                        if (At(i + 1) == ";" && (At(i - 1) == field.Type || p.Definitions.Contains(At(i - 1)))) continue;
+                        // Inactive branches may declare their own local default.
+                        // The expanded proof still rejects active shadows or writes.
+                        if (At(i + 1) == "=" && ShaderInputProgram.IsNumericType(At(i - 1))) continue;
+                        if (At(i - 1) == "." || At(i + 1) == "=")
+                            throw new InvalidOperationException("scoped or writable field " + name);
+                        edits.Replace(tokens[i], tokens[i], field.Read);
+                    }
                 }
             }
         }
@@ -417,6 +437,7 @@ namespace Noname.AvatarTools.Materials
             string face, SamplerDispatch dispatch)
         {
             var edits = new Edits();
+            var reads = new NumericReads();
             LinkEntries(p, edits, carrier, face == null ? null : rows.Value(plan.Fields.Single(f => f.Name == face)), dispatch);
             var sharedBindings = rows.SharesBindings ? new HashSet<string>(StringComparer.Ordinal) : null;
             var header = new StringBuilder("\nstatic uint " + HeaderStart + ";\n").Append(rows.Header());
@@ -427,8 +448,8 @@ namespace Noname.AvatarTools.Materials
                 if (field.Texture)
                 {
                     var resource = rows.Textures[field.Name];
-                    if (resource.RouteTexelSize) RouteMetadata(p, resource, f, "_TexelSize", edits, header, sharedBindings);
-                    if (resource.RouteHdr) RouteMetadata(p, resource, f, "_HDR", edits, header, sharedBindings);
+                    if (resource.RouteTexelSize) RouteMetadata(resource, f, "_TexelSize", reads, header, sharedBindings);
+                    if (resource.RouteHdr) RouteMetadata(resource, f, "_HDR", reads, header, sharedBindings);
                 }
                 if (!p.Identifiers.Contains(field.Name) && !p.Directives.Contains(field.Name)) continue;
                 if (field.Texture)
@@ -438,8 +459,9 @@ namespace Noname.AvatarTools.Materials
                 }
                 string type = rows.InputType(field);
                 header.Append(type).Append(' ').Append(ReadName(f)).Append("() { return ").Append(rows.Value(field)).Append("; }\n");
-                ReplaceNumericReads(p, field.Name, type, ReadName(f), edits);
+                reads.Add(field.Name, type, ReadName(f));
             }
+            reads.Apply(p, edits);
             dispatch?.Declare(header);
             header.Append("static uint ").Append(HeaderEnd).Append(";\n");
             return header + RouteSamplers(edits.Apply(p.Body), rows.Textures.Values, dispatch);

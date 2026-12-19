@@ -191,6 +191,54 @@ namespace Noname.AvatarTools.Editor
             return new ContactSolution(solver);
         }
 
+        // The numeric sweeps of distinct visibility masks own all their writes.
+        // Preparation, AnimationCurve/Transform sampling and publication remain
+        // on the editor thread. Both barriers complete before returning to Unity.
+        internal sealed class Batch
+        {
+            private readonly List<(ContactSolver solver, Pass pass)> items = new();
+            private bool recovery;
+
+            internal ContactSolver Prepare(ContactSurface body, IReadOnlyList<SurfaceContact> sources,
+                                           ContactDeformation settings, bool recover)
+            {
+                var solver = new ContactSolver(body, sources, settings, recover, out var pass);
+                if (pass.Sources != null)
+                {
+                    recovery |= pass.Seeds != null;
+                    items.Add((solver, pass));
+                }
+                return solver;
+            }
+
+            internal void Run()
+            {
+                if (items.Count == 0) return;
+                if (items.Count == 1)
+                {
+                    var (solver, pass) = items[0];
+                    solver.Execute(pass, default).GetAwaiter().GetResult();
+                    return;
+                }
+                if (recovery)
+                {
+                    Parallel.For(0, items.Count, i =>
+                    {
+                        var (solver, pass) = items[i];
+                        if (pass.Seeds != null) solver.Solve();
+                    });
+                    foreach (var (solver, pass) in items)
+                        if (pass.Seeds != null)
+                            solver.Recover(pass.Seeds, pass.Seeded, solver.SupportDistances, pass.Closest);
+                }
+                Parallel.For(0, items.Count, i =>
+                {
+                    var (solver, pass) = items[i];
+                    solver.Finish(pass);
+                });
+            }
+        }
+
         private unsafe ContactSolver(ContactSurface body, IReadOnlyList<SurfaceContact> sources, ContactDeformation c,
                                      bool recoverVolume, out Pass pass)
         {

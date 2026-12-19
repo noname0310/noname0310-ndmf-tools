@@ -122,6 +122,15 @@ namespace Noname.AvatarTools.Editor
             return copy;
         }
 
+        // Garment projection overwrites supporting normals and hem weights.
+        // Do not carry either across samples when a previously valid hit disappears.
+        internal ContactSurface ForFit()
+        {
+            var copy = WithDirections((Vector3[])Direction.Clone());
+            copy.Edge = (float[])Edge.Clone();
+            return copy;
+        }
+
         // An active layer already spent some of its travel on its own fit.
         // Solve |fit + normal * u| <= limit for the remaining inward motion.
         // A fit within the separate pull budget can always stay where it is.
@@ -137,7 +146,8 @@ namespace Noname.AvatarTools.Editor
         internal readonly SkinnedMeshRenderer Original;
         internal Vector3[] Direction { get; private set; }
         internal readonly Vector3[] Axis;
-        internal readonly float[] Softness, Pull, Pressure, Recovery, Edge, Pin;
+        internal readonly float[] Softness, Pull, Pressure, Recovery, Pin;
+        internal float[] Edge { get; private set; }
         internal readonly float[] TrimSupport;
         internal readonly GarmentTrim.Link[] TrimLinks;
         internal float FitPull(int i) => Mathf.Clamp01(Pull[i]) * (TrimSupport?[i] ?? 1);

@@ -56,7 +56,7 @@ namespace Noname.AvatarTools.Analysis
             "shader source rewrite dependencies" => Rewrite,
             "source shader constants" => Rewrite,
             // Shared by full-program and individual pass/stage certificates.
-            PassVariantDirectives => Preprocessing + "/pass-variant-directives/1",
+            PassVariantDirectives => Preprocessing + "/pass-variant-directives/2",
             ShaderDeclarationAccess => Rewrite + "/declaration-access/1",
             MaterialBindingProbe => Revision(MaterialRowValidation) + "/default-sharing/1",
             MaterialBindingLayout => NativeProgram + "/" + Coverage + "/binding-layout/1",

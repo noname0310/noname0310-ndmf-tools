@@ -55,7 +55,7 @@ namespace Noname.AvatarTools.Materials
             return inputs;
         }
 
-        private static string[][] DrawVariants(Shader generated, ShaderData.Pass pass, int subshader, int index,
+        private static string[][] DrawVariants(Shader generated, ShaderVariantDirectives directives, int subshader, int index,
             ShaderType stage, Dictionary<string, NativeShaderVariants> inventories, PassType? type,
             AvatarShaderVariants excluded, IReadOnlyDictionary<string, bool> inputs)
         {
@@ -67,7 +67,7 @@ namespace Noname.AvatarTools.Materials
             var local = keys.Where(k => !BuiltinStereo(k) && !excluded.Excludes(k)).ToArray();
             var modes = StereoAlternatives(stereo);
             int limit = MaximumVariants / modes.Length;
-            var declarations = new ShaderKeywordPlan.DeclarationSet(pass.SourceCode, stage, ShaderCompilerPlatform.D3D, false);
+            var declarations = new ShaderKeywordPlan.DeclarationSet(directives, stage, ShaderCompilerPlatform.D3D, false);
             var known = new Dictionary<string, bool>(StringComparer.Ordinal);
             if (inputs != null)
                 foreach (var key in local)

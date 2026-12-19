@@ -113,53 +113,26 @@ namespace Noname.AvatarTools.Materials
         internal AvatarShaderVariants ForPass(string source, PassType? type)
         {
             if ((!NoLightmaps && !NoInstancing) || string.IsNullOrEmpty(source)) return default;
-            var available = PassDirectives(source);
-            return new AvatarShaderVariants(
-                NoLightmaps && type == PassType.ForwardBase && available.NoLightmaps,
-                NoInstancing && available.NoInstancing);
+            return ForPass(ShaderVariantDirectives.Read(source), type);
         }
 
-        // Only cache facts about the exact imported text. A shared program can
-        // be used by several passes, materials and scenes with different
-        // lightmap or instancing requirements. Reapply those checks on every hit.
-        private static AvatarShaderVariants PassDirectives(string source)
+        internal AvatarShaderVariants ForPass(ShaderVariantDirectives source, PassType? type)
         {
-            const string kind = AnalysisCacheContracts.PassVariantDirectives;
-            var cache = ContentFactCache.Shared;
-            string key = ContentFactCache.Enabled && source.Length >= 16384
-                ? cache.Key(kind, ContentFactCache.TextDigest(source)) : null;
-            if (key != null && cache.TryRead(kind, key, reader => reader.ReadByte(), out byte flags) && flags <= 3)
-                return new AvatarShaderVariants((flags & 1) != 0, (flags & 2) != 0);
-
-            bool forward = false, instancing = false, customLightmap = false, customInstancing = false, unknown = false;
-            void Visit(IEnumerable<PpInstruction> instructions, bool conditional)
+            if ((!NoLightmaps && !NoInstancing) || !source.Complete || source.HasPragmaIncludes) return default;
+            bool forward = false, instancing = false, customLightmap = false, customInstancing = false;
+            foreach (var (conditional, words) in source.Pragmas)
             {
-                foreach (var step in instructions)
+                if (!conditional && words[0] == "multi_compile_fwdbase") forward = true;
+                if (!conditional && words[0] == "multi_compile_instancing") instancing = true;
+                foreach (string word in words)
                 {
-                    if (step.Directive == "conditional")
-                    {
-                        foreach (var branch in step.Branches) Visit(branch.Body, true);
-                        continue;
-                    }
-                    if (step.Directive == "include_with_pragmas") { unknown = true; continue; }
-                    if (step.Directive != "pragma" || step.Tokens.Length == 0) continue;
-                    string name = step.Tokens[0].Text;
-                    if (!conditional && name == "multi_compile_fwdbase") forward = true;
-                    if (!conditional && name == "multi_compile_instancing") instancing = true;
-                    foreach (var token in step.Tokens)
-                    {
-                        if (Lightmap(token.Text)) customLightmap = true;
-                        if (token.Text == "INSTANCING_ON") customInstancing = true;
-                    }
+                    if (Lightmap(word)) customLightmap = true;
+                    if (word == "INSTANCING_ON") customInstancing = true;
                 }
             }
-            try { Visit(new PpDocument("<shader bundle declarations>", source).Body, false); }
-            catch (PpException) { return default; }
-            if (unknown) return default;
-            var result = new AvatarShaderVariants(forward && !customLightmap, instancing && !customInstancing);
-            if (key != null)
-                cache.Store(kind, key, writer => writer.Write((byte)((result.NoLightmaps ? 1 : 0) | (result.NoInstancing ? 2 : 0))));
-            return result;
+            return new AvatarShaderVariants(
+                NoLightmaps && type == PassType.ForwardBase && forward && !customLightmap,
+                NoInstancing && instancing && !customInstancing);
         }
 
         internal bool Excludes(string name) => NoLightmaps && Lightmap(name) || NoInstancing && name == "INSTANCING_ON";

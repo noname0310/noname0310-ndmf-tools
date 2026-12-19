@@ -317,21 +317,22 @@ namespace Noname.AvatarTools.Materials
                 for (int p = 0; p < a.PassCount; p++)
                 {
                     var first = a.GetPass(p);
-                    ShaderData.Pass current = default;
+                    ShaderVariantDirectives directives = null;
                     PassType? type = null;
                     AvatarShaderVariants excluded = default;
                     if (rows != null)
                     {
                         // Compare Unity's imported pass inventory before any
                         // variant proof. One render cannot exercise every pass.
-                        current = generated.GetSerializedSubshader(s).GetPass(p);
+                        var current = generated.GetSerializedSubshader(s).GetPass(p);
                         var tag = new ShaderTagId("LightMode");
                         var mode = current.FindTagValue(tag);
                         if (first.Name != current.Name || first.IsGrabPass != current.IsGrabPass ||
                             !first.FindTagValue(tag).Equals(mode))
                             throw new InvalidOperationException("generated draw pass identity changed");
                         type = NativeShaderVariants.LightMode(mode.name);
-                        excluded = scope.ForPass(current.SourceCode, type);
+                        directives = ShaderVariantDirectives.Read(current.SourceCode);
+                        excluded = scope.ForPass(directives, type);
                     }
                     foreach (var stage in ShaderMeshInputs.Stages)
                     {
@@ -341,13 +342,14 @@ namespace Noname.AvatarTools.Materials
                         string[][] alternatives;
                         if (rows != null)
                         {
-                            alternatives = DrawVariants(rows, current, s, p, stage, inventories, type, excluded, localInputs);
+                            alternatives = DrawVariants(rows, directives, s, p, stage, inventories, type, excluded, localInputs);
                         }
                         else
                         {
                             var keywords = sources.SharedConstantPassKeywords(original, s, p, stage);
-                            var variants = ShaderKeywordPlan.Create(first.SourceCode, stage, keywords,
-                                null, false, MaximumVariants, backend: ShaderCompilerPlatform.D3D);
+                            directives ??= ShaderVariantDirectives.Read(first.SourceCode);
+                            var declarations = new ShaderKeywordPlan.DeclarationSet(directives, stage, ShaderCompilerPlatform.D3D, false);
+                            var variants = ShaderKeywordPlan.Create(declarations, keywords, null, false, MaximumVariants);
                             alternatives = variants.Issue == null ? variants.Variants :
                                 (importedVariants ??= NativeShaderVariants.Read(original, MaximumVariants)).Project(keywords, MaximumVariants);
                         }

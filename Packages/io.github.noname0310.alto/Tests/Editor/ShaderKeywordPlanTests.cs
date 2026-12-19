@@ -32,6 +32,53 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         }
 
         [Test]
+        public void VariantDirectivesShareOnlySyntaxAcrossStagesAndImportProofs()
+        {
+            string source = "#pragma multi_compile_vertex _ A B\n#pragma multi_compile_fragment _ C D\n" +
+                "#include \"normal.hlsl\"\n#pragma skip_variants OMIT\n//" + new string('x', 18240);
+            for (int i = 0; i < 2; i++)
+            {
+                var syntax = ShaderVariantDirectives.Read(source);
+                var vertex = new ShaderKeywordPlan.DeclarationSet(syntax, ShaderType.Vertex, ShaderCompilerPlatform.D3D, true);
+                var fragment = new ShaderKeywordPlan.DeclarationSet(syntax, ShaderType.Fragment, ShaderCompilerPlatform.D3D, true);
+                var unverified = new ShaderKeywordPlan.DeclarationSet(syntax, ShaderType.Vertex, ShaderCompilerPlatform.D3D, false);
+                CollectionAssert.AreEquivalent(new[] { "A", "B" }, vertex.Names);
+                CollectionAssert.AreEquivalent(new[] { "C", "D" }, fragment.Names);
+                CollectionAssert.AreEquivalent(new[] { "OMIT" }, vertex.Skipped);
+                Assert.That(unverified.Groups, Is.Empty);
+                Assert.That(unverified.Skipped, Is.Empty);
+                Assert.That(vertex.Groups, Has.Count.EqualTo(1));
+            }
+        }
+
+        [TestCase("float x = 3; #pragma skip_variants FAKE\n")]
+        [TestCase("float x; /* a\n #pragma skip_variants FAKE\n */")]
+        [TestCase("float x; \\\r\n#pragma skip_variants FAKE\n")]
+        [TestCase("float x; // x \\\n#pragma skip_variants FAKE\n")]
+        [TestCase("##pragma skip_variants FAKE\n%:%:pragma skip_variants FAKE\n")]
+        [TestCase("const char* x = \"#pragma skip_variants FAKE\";\r\n")]
+        public void DirectiveProjectionRespectsLogicalLinesAndDigraphs(string preamble)
+        {
+            var syntax = ShaderVariantDirectives.Read(preamble + "\n%:pragma skip_variants OMIT\n" +
+                "#if 1\n#pragma skip_variants OPTIONAL\n#endif\n#pragma multi_compile _ A \\\n B\n");
+            Assert.That(syntax.Complete, Is.True);
+            var parsed = new ShaderKeywordPlan.DeclarationSet(syntax, ShaderType.Vertex, ShaderCompilerPlatform.D3D, true);
+            CollectionAssert.AreEquivalent(new[] { "OMIT" }, parsed.Skipped);
+            CollectionAssert.AreEquivalent(new[] { "A", "B" }, parsed.Names);
+        }
+
+        [TestCase("#if X\n")]
+        [TestCase("float x; /* unclosed")]
+        [TestCase("float x; \"broken\n")]
+        [TestCase("#define F(x,x) x\n")]
+        public void InvalidPassCannotContributePartialVariantFacts(string invalid)
+        {
+            var syntax = ShaderVariantDirectives.Read("#pragma skip_variants A\n" + invalid);
+            Assert.That(syntax.Complete, Is.False);
+            Assert.That(syntax.Pragmas, Is.Empty);
+        }
+
+        [Test]
         public void ShaderKeywordMetalVertexAndTessellationSetsShareCoverage()
         {
             ShaderKeywordPlan.Declarations("#pragma multi_compile_vertex _ A B\n#pragma multi_compile_domain _ A C\n",

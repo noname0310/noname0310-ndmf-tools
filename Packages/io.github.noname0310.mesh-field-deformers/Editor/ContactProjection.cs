@@ -67,6 +67,9 @@ namespace Noname.AvatarTools.Editor
             // unrelated face may enter. Include the whole incident triangle,
             // not just its changed corner. Refit preserves BVH traversal order.
             affected = new Box(Vector3.positiveInfinity, Vector3.negativeInfinity);
+            if (shell.Fitted == Shell.Fitted && shell.Delta == Shell.Delta &&
+                shell.Direction == Shell.Direction && shell.Pressure == Shell.Pressure)
+                return true;
             var f = shell.Faces;
             bool Moved(int v) => !shell.Fitted[v].Equals(Shell.Fitted[v]) ||
                                   !shell.Delta[v].Equals(Shell.Delta[v]) ||

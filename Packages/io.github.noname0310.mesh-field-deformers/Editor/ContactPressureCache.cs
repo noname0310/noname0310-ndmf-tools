@@ -25,22 +25,32 @@ namespace Noname.AvatarTools.Editor
         internal ContactSolution Solve(int surface, int mask, bool rest, ContactSurface body,
                                        List<SurfaceContact> contacts, ContactDeformation profile, bool recover)
         {
-            var key = (surface, mask);
-            if (!rest && patches.TryGetValue(key, out var previous) && Same(previous, body, contacts, profile))
+            return Reuse(surface, mask, rest, body, contacts, profile) ??
+                Publish(surface, mask, rest, contacts, new ContactSolver(body, contacts, profile, recover));
+        }
+
+        internal ContactSolution Reuse(int surface, int mask, bool rest, ContactSurface body,
+                                       List<SurfaceContact> contacts, ContactDeformation profile)
+        {
+            if (!rest && patches.TryGetValue((surface, mask), out var previous) && Same(previous, body, contacts, profile))
             {
                 Hits++;
                 return new ContactSolution(previous.Rest);
             }
+            return null;
+        }
 
-            var solved = new ContactSolver(body, contacts, profile, recover);
+        internal ContactSolution Publish(int surface, int mask, bool rest, List<SurfaceContact> contacts, ContactSolver solved)
+        {
+            var key = (surface, mask);
             var result = new ContactSolution(solved);
-            long size = 17L * body.G.Count + 8L * contacts.Count;
+            long size = 17L * solved.Delta.Length + 8L * contacts.Count;
             // Shared profiles can select a different owner at each vertex.
             // Those solutions carry references to the current posed inputs.
             if (rest && solved.SupportDistances != null && solved.Influence == null && size <= remaining &&
                 !patches.ContainsKey(key))
             {
-                var support = new bool[body.G.Count];
+                var support = new bool[solved.Delta.Length];
                 for (int i = 0; i < support.Length; i++)
                     support[i] = float.IsFinite(solved.SupportDistances[i]);
                 patches.Add(key, new Patch { Contacts = contacts.ToArray(), Support = support,

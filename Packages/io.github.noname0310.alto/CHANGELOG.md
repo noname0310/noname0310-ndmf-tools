@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.44
+
+- Speed up material merging by sharing shader directive analysis across passes with identical source. ALTO still checks each shader stage, graphics API, lighting configuration and material keyword set separately.
+- Reduce the time spent rewriting material properties by finding numeric property reads in a single scan. Macro parameters that shadow a property keep their original meaning.
+
 ## 0.0.43
 
 - Fix missed constant BlendShape baking when a fixed selection always enters the default state and cannot leave it. This includes Modular Avatar Shape Changer setups that generate an empty fallback state. Toggles that can still change keep their animation.

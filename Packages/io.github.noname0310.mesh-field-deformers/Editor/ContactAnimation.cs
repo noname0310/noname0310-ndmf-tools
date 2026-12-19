@@ -138,6 +138,17 @@ namespace Noname.AvatarTools.Editor
             internal FrameRange Range;
             internal int FrameIndex;
 
+            // A sample changes only the renderer weights written by this signal.
+            // Other animated renderers have already been restored by Reset.
+            internal bool Changes(SMR renderer)
+            {
+                if (Driver != null)
+                    foreach (var output in Driver.Outputs)
+                        if (output.renderer == renderer)
+                            return true;
+                return false;
+            }
+
             internal void Apply()
             {
                 if (Driver == null)

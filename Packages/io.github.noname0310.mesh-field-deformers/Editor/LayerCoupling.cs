@@ -186,19 +186,26 @@ namespace Noname.AvatarTools.Editor
         // reserves slack in every active outer contact, including shared ones.
         internal unsafe float Solve(int mask, ContactSolution[] results, List<SurfaceContact>[] contacts, bool checkPull)
         {
+            Settled = null;
+            // With the last lining hidden the bare solve is already final.
+            // Do not build the attachment graph or reserve clearance for it.
+            int top = 0;
+            for (int i = 0; i < surfaces.Length; i++)
+                if (level[i] > top && Enabled(i, mask))
+                    top = level[i];
+            if (top == 0)
+                return 0;
+
             if (!initialized)
             {
                 PrepareSurfaces();
                 initialized = true;
             }
-            Settled = null;
             var rows = Bind(mask);
-            int top = 0;
             for (int i = 0; i < surfaces.Length; i++)
             {
                 if (!Enabled(i, mask))
                     continue;
-                top = Mathf.Max(top, level[i]);
                 var s = surfaces[i];
                 var u = results[i].Displacement;
                 int offset = start[i];
@@ -220,9 +227,6 @@ namespace Noname.AvatarTools.Editor
                     fixed (ContactPlane* rowsForSurface = set.Planes)
                         ReserveClearance(rowsForSurface, set.Planes.Length, values, bounds + offset);
             }
-            // With the last lining hidden, use the same fit as the bare solve.
-            if (top == 0)
-                return 0;
             if (rows.Length != 0)
             {
                 if (multipliers.Length < rows.Length)

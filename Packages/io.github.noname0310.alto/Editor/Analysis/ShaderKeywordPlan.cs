@@ -27,6 +27,9 @@ namespace Noname.AvatarTools.Analysis
             internal readonly HashSet<string> Names, Skipped;
             internal readonly List<string[]> Groups;
             internal DeclarationSet(string source, ShaderType stage, ShaderCompilerPlatform? backend, bool includesVerified)
+                : this(ShaderVariantDirectives.Read(source), stage, backend, includesVerified) { }
+
+            internal DeclarationSet(ShaderVariantDirectives source, ShaderType stage, ShaderCompilerPlatform? backend, bool includesVerified)
             {
                 Names = Declarations(source, stage, out var groups, out var skipped, backend, includesVerified);
                 Groups = groups; Skipped = skipped;
@@ -70,49 +73,38 @@ namespace Noname.AvatarTools.Analysis
         internal static HashSet<string> Declarations(string source, ShaderType stage,
             out List<string[]> groups, out HashSet<string> skipped, ShaderCompilerPlatform? backend = null,
             bool includesVerified = false)
+            => Declarations(ShaderVariantDirectives.Read(source), stage, out groups, out skipped, backend, includesVerified);
+
+        private static HashSet<string> Declarations(ShaderVariantDirectives source, ShaderType stage,
+            out List<string[]> groups, out HashSet<string> skipped, ShaderCompilerPlatform? backend, bool includesVerified)
         {
             var parsedGroups = new List<string[]>(); var parsedSkipped = new HashSet<string>(StringComparer.Ordinal);
             groups = parsedGroups; skipped = parsedSkipped;
             var declared = new HashSet<string>(StringComparer.Ordinal);
             var conditionalNames = new HashSet<string>(StringComparer.Ordinal);
-            bool importedPragmas = false;
-            void Visit(IEnumerable<PpInstruction> instructions, bool conditional)
+            if (!source.Complete) return declared;
+            bool importedPragmas = source.HasPragmaIncludes || source.HasIncludes && !includesVerified;
+            foreach (var (conditional, words) in source.Pragmas)
             {
-                foreach (var instruction in instructions)
+                if (!conditional && words[0] == "skip_variants" && words.Skip(1).All(n => Identifier.IsMatch(n)))
+                { parsedSkipped.UnionWith(words.Skip(1)); continue; }
+                var pragma = VariantPragma.Match(words[0]);
+                string[] options;
+                if (!pragma.Success)
                 {
-                    if (instruction.Directive == "conditional")
-                    { foreach (var arm in instruction.Branches) Visit(arm.Body, true); continue; }
-                    if (instruction.Directive == "include_with_pragmas" || instruction.Directive == "include" && !includesVerified)
-                        importedPragmas = true;
-                    if (instruction.Directive != "pragma") continue;
-                    var words = instruction.Tokens.Select(t => t.Text).ToArray();
-                    if (words.Length == 0) continue;
-                    if (!conditional && words[0] == "skip_variants" && words.Skip(1).All(n => Identifier.IsMatch(n)))
-                    { parsedSkipped.UnionWith(words.Skip(1)); continue; }
-                    var pragma = VariantPragma.Match(words[0]);
-                    string[] options;
-                    if (!pragma.Success)
-                    {
-                        if (words[0] != "multi_compile_fog") continue;
-                        options = new[] { "", "FOG_LINEAR", "FOG_EXP", "FOG_EXP2" };
-                    }
-                    else
-                    {
-                        if (pragma.Groups[2].Success && !StageApplies(pragma.Groups[2].Value, stage, backend)) continue;
-                        options = words.Skip(1).ToArray();
-                        if (options.Length == 0 || options.Any(n => !Identifier.IsMatch(n))) continue;
-                        declared.UnionWith(options.Where(n => n.Any(c => c != '_')));
-                    }
-                    options = options.Select(n => n.All(c => c == '_') ? "" : n).Append("").Distinct().ToArray();
-                    if (conditional) conditionalNames.UnionWith(options.Where(n => n.Length != 0));
-                    else parsedGroups.Add(options);
+                    if (words[0] != "multi_compile_fog") continue;
+                    options = new[] { "", "FOG_LINEAR", "FOG_EXP", "FOG_EXP2" };
                 }
-            }
-            try { Visit(new PpDocument("<shader keyword declarations>", source ?? "").Body, false); }
-            catch (PpException)
-            {
-                // Partial parsing is not a proof of exclusive choices or stripping.
-                parsedGroups.Clear(); parsedSkipped.Clear(); declared.Clear(); return declared;
+                else
+                {
+                    if (pragma.Groups[2].Success && !StageApplies(pragma.Groups[2].Value, stage, backend)) continue;
+                    options = words.Skip(1).ToArray();
+                    if (options.Length == 0 || options.Any(n => !Identifier.IsMatch(n))) continue;
+                    declared.UnionWith(options.Where(n => n.Any(c => c != '_')));
+                }
+                options = options.Select(n => n.All(c => c == '_') ? "" : n).Append("").Distinct().ToArray();
+                if (conditional) conditionalNames.UnionWith(options.Where(n => n.Length != 0));
+                else parsedGroups.Add(options);
             }
             // A second declaration may enable a name together with another member
             // of an earlier set. Preserve that possibility even when the second

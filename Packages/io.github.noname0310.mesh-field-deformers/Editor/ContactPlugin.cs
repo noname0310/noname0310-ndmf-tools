@@ -43,7 +43,11 @@ namespace Noname.AvatarTools.Editor
                 batch.Run();
                 ContactPreparation.Commit(context, batch);
                 Debug.Log(
-                    $"[Mesh Field Deformers] {c.name}, {group.Members.Count} profiles, {batch.Poses} poses, {batch.Shapes} corrective shapes ({batch.ShapeFrames} frames), {batch.TrianglesAdded} extra triangles, {batch.CachedMasks} cached solves, {batch.ReweightedVertices} reweighted vertices in {batch.WeightMilliseconds} ms, {batch.MaxResidual*1000:F3} mm max contact residual, {watch.ElapsedMilliseconds} ms.",
+                    $"[Mesh Field Deformers] {c.name}, {group.Members.Count} profiles, {batch.Poses} poses, " +
+                    $"{batch.Shapes} corrective shapes ({batch.ShapeFrames} frames), {batch.TrianglesAdded} extra triangles, " +
+                    $"{batch.CachedMasks} cached solves, {batch.ReusedFits} reused garment fits, {batch.ReusedPatches} reused pressure patches, " +
+                    $"{batch.ReweightedVertices} reweighted vertices in {batch.WeightMilliseconds} ms, " +
+                    $"{batch.MaxResidual*1000:F3} mm max contact residual, {watch.ElapsedMilliseconds} ms.",
                     c);
             }
             foreach (var c in inputs)

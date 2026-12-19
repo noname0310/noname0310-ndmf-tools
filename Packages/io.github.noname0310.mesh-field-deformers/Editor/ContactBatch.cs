@@ -18,11 +18,12 @@ namespace Noname.AvatarTools.Editor
         internal int ReweightedVertices;
         internal long WeightMilliseconds;
         internal int ReusedFaces, ReusedPlanes;
-        internal int ReusedPatches, UnreachableCombinations, CachedMasks;
+        internal int ReusedPatches, ReusedFits, UnreachableCombinations, CachedMasks;
         internal ContactSolveCache Cache = ContactSolveCache.Shared;
         private ContactPressureCache pressure;
         private readonly Dictionary<(int inner, int outer), ContactProjection> projections = new();
         private readonly Dictionary<(SurfaceOutput output, int mask), SurfaceOutput.Frame> pending = new();
+        private readonly Dictionary<SurfaceOutput, SurfaceOutput.ShadingPose> shadingPoses = new();
         private readonly Dictionary<(SurfaceOutput output, int mask), SurfaceOutput.Frame.Sample[]> samples = new();
         private ContactAnimation.FrameRange currentRange;
         private readonly Dictionary<SurfaceOutput, SurfaceOutput.Frame> unconditional = new();
@@ -47,7 +48,7 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<SurfaceOutput, SurfaceNormalField> trees =
             new Dictionary<SurfaceOutput, SurfaceNormalField>();
         // Invariant inputs within this solve. Nothing survives the build or preview node.
-        private readonly HashSet<SMR> animated = new HashSet<SMR>();
+        private readonly GarmentFit.Reference[] restFits;
         private readonly Dictionary<(SurfaceOutput, ContactDeformation), ContactSurface> fixedBodies =
             new Dictionary<(SurfaceOutput, ContactDeformation), ContactSurface>();
         // The authored surface defines the fit. Refinement changes the inner mesh
@@ -150,10 +151,8 @@ namespace Noname.AvatarTools.Editor
                     Outputs.Add(target);
                 }
             }
-            foreach (var pose in animation.Poses)
-                if (pose.Driver != null)
-                    foreach (var output in pose.Driver.Outputs)
-                        animated.Add(output.renderer);
+            if (animation.Poses.Count > 1 && preview == null)
+                restFits = new GarmentFit.Reference[profiles.Length];
         }
 
         internal void Prepare(ContactTopology plan)
@@ -225,6 +224,7 @@ namespace Noname.AvatarTools.Editor
                     }
                     finally
                     {
+                        shadingPoses.Clear();
                         pose.Reset();
                     }
                 }
@@ -258,8 +258,6 @@ namespace Noname.AvatarTools.Editor
                 }
                 GeneratedLayers = animation.Bind(bindings);
                 ReusedPatches = pressure?.Hits ?? 0;
-                pressure = null;
-                projections.Clear();
                 if (preview == null && MaxResidual > .00025f)
                     Debug.LogWarning(
                         $"Contact Deformation on {c.name} has an unresolved contact of {MaxResidual*1000:F2} mm. {worstSample}",
@@ -270,6 +268,15 @@ namespace Noname.AvatarTools.Editor
                 foreach (var o in Outputs)
                     o.Restore();
                 throw;
+            }
+            finally
+            {
+                pressure = null;
+                projections.Clear();
+                fixedBodies.Clear();
+                fitted.Clear();
+                trees.Clear();
+                if (restFits != null) Array.Clear(restFits, 0, restFits.Length);
             }
         }
 
@@ -340,7 +347,7 @@ namespace Noname.AvatarTools.Editor
             ContactSurface Snapshot(SurfaceOutput o, ContactDeformation profile, bool inner,
                                     SurfaceGraph existing = null)
             {
-                bool constant = inner && animation.Poses.Count > 1 && !animated.Contains(o.Renderer);
+                bool constant = inner && animation.Poses.Count > 1 && !pose.Changes(o.Renderer);
                 if (constant && fixedBodies.TryGetValue((o, profile), out var found))
                     return found;
                 var g = existing ?? new SurfaceGraph(o.Renderer, inner && profile.IgnoreCollapsedInnerFaces);
@@ -354,6 +361,23 @@ namespace Noname.AvatarTools.Editor
                 if (constant)
                     fixedBodies[(o, profile)] = input;
                 return input;
+            }
+            GarmentFit Fit(int slot, SurfaceOutput output, ContactSurface[] supports, int gate,
+                           SurfaceNormalField previous, ContactDragPreview drag, SurfaceGraph graph = null)
+            {
+                var profile = profiles[slot];
+                GarmentFit.Reference reference = null;
+                if (restFits != null && drag == null && !pose.Changes(output.Renderer))
+                {
+                    reference = restFits[slot];
+                    // Intermediate garments can be subdivided between levels.
+                    if (reference == null || graph != null && reference.Source.G != graph)
+                        restFits[slot] = reference = new GarmentFit.Reference(Snapshot(output, profile, false, graph), profile);
+                }
+                var garment = reference?.Source.ForFit() ?? Snapshot(output, profile, false, graph);
+                var fit = new GarmentFit(garment, supports, profile, gate, previous, Prepared?.Loops, drag, output, reference);
+                if (fit.Reused) ReusedFits++;
+                return fit;
             }
             // A split was created at the setup pose. Only a driver sample
             // can have changed the renderer's weights since that bake.
@@ -381,8 +405,7 @@ namespace Noname.AvatarTools.Editor
                     var supports = bodies[profile];
                     if (gates.Any(bit => bit != 0))
                         supports = supports.Where((_, index) => gates[index] == 0).ToArray();
-                    shells[i] = new GarmentFit(Snapshot(o, profile, false), supports, profile,
-                                               animation.Groups[o.Original], old, Prepared?.Loops, Drag, o);
+                    shells[i] = Fit(i, o, supports, animation.Groups[o.Original], old, Drag);
                     trees[o] = shells[i].Field;
                     await work.Checkpoint();
                 }
@@ -404,9 +427,9 @@ namespace Noname.AvatarTools.Editor
                     var o = inside[i];
                     var supports = body.Where((_, j) => layers[j] < layers[i] &&
                         (gates[j] == 0 || gates[j] == gates[i])).ToArray();
-                    var garment = Snapshot(o, c, false, body[i].G);
-                    shells[outside.Length + k] = new GarmentFit(garment, supports, c, gates[i],
-                        null, Prepared?.Loops, split == null && pose.Driver == null ? Drag : null, o);
+                    int slot = outside.Length + k;
+                    shells[slot] = Fit(slot, o, supports, gates[i], null,
+                        split == null && pose.Driver == null ? Drag : null, body[i].G);
                     await work.Checkpoint();
                 }
                 // All fits start from the same authored pose, so a lower
@@ -599,8 +622,9 @@ namespace Noname.AvatarTools.Editor
             for (int j = 0; j < garmentTerms.Length; j++)
                 garmentTerms[j] = new Dictionary<int, Vector3[]>();
             CachedMasks += solver.Hits;
-            foreach (int mask in combinations)
+            for (int k = 0; k < combinations.Count; k++)
             {
+                int mask = combinations[k];
                 if (!solver.Scheduled(mask))
                 {
                     ReusedSolves++;
@@ -615,6 +639,7 @@ namespace Noname.AvatarTools.Editor
                     }
                     continue;
                 }
+                solver.PrepareWindow(combinations, k);
                 var motions = await solver.Solve(mask, work);
                 for (int j = 0; j < garmentTerms.Length; j++)
                     SaveGarment(pose, mask, j, shells[j], motions.Releases[j], garmentTerms[j]);
@@ -819,7 +844,9 @@ namespace Noname.AvatarTools.Editor
             // Keep each independent effect intact. Only its residual relative
             // to the sum of the contributing effects can consume the budget.
             bool interaction = mask != 0 && (pose.Driver != null || (mask & (mask - 1)) != 0);
-            var frame = o.PrepareFrame(data, true, interaction ? toleranceMm : 0);
+            if (!shadingPoses.TryGetValue(o, out var shading))
+                shadingPoses.Add(o, shading = new SurfaceOutput.ShadingPose());
+            var frame = o.PrepareFrame(data, true, interaction ? toleranceMm : 0, shading);
             if (frame == null)
                 return;
             var target = (o, outputMask);

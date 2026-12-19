@@ -266,7 +266,15 @@ namespace Noname.AvatarTools.Editor
             return true;
         }
 
-        internal Frame PrepareFrame(Vector3[] world, bool defer, float toleranceMm = 0)
+        // All mask terms for a sampled pose use the same authored surface.
+        // The batch discards this snapshot before restoring any driver weights.
+        internal sealed class ShadingPose
+        {
+            internal Vector3[] Points, Normals;
+            internal Vector4[] Tangents;
+        }
+
+        internal Frame PrepareFrame(Vector3[] world, bool defer, float toleranceMm = 0, ShadingPose sample = null)
         {
             float peak = 0;
             for (int i = 0; i < world.Length; i++)
@@ -286,14 +294,17 @@ namespace Noname.AvatarTools.Editor
                 subdividedInput = Result;
                 Result = copy;
             }
-            var pose = new float[weights.Length];
-            for (int i = 0; i < pose.Length; i++)
-                pose[i] = Renderer.GetBlendShapeWeight(i);
+            sample ??= new ShadingPose();
+            float[] pose = null;
+            if (sample.Points == null)
+            {
+                // EnsureCopy can bind a replacement and reset the renderer.
+                pose = new float[weights.Length];
+                for (int i = 0; i < pose.Length; i++)
+                    pose[i] = Renderer.GetBlendShapeWeight(i);
+            }
             EnsureCopy();
             inverse = SkinnedSurface.InverseSkinning(Renderer, world, inverse);
-            var vertices = Result.vertices;
-            var normals = Result.normals;
-            var tangents = Result.tangents;
             var delta = new Vector3[world.Length];
             var dn = new Vector3[delta.Length];
             var dt = new Vector3[delta.Length];
@@ -305,15 +316,19 @@ namespace Noname.AvatarTools.Editor
                 if (!SurfaceNormalField.Finite(delta[i]))
                     throw new InvalidOperationException("Invalid inverse skinning on " + Original.name);
             }
-            if (normals.Length != 0 || tangents.Length != 0)
+            if (sample.Points == null)
             {
-                shading ??= new ContactShading(Result, vertices, normals, ShadingMetric);
-                var points = vertices;
-                var shadingNormals = normals;
-                var shadingTangents = tangents;
-                SkinnedSurface.ApplyShapePose(Result, pose, ref points, ref shadingNormals, ref shadingTangents);
-                shading.Rotate(points, delta, shadingNormals, shadingTangents, dn, dt, ShadingRadius);
+                sample.Points = Result.vertices;
+                sample.Normals = Result.normals;
+                sample.Tangents = Result.tangents;
+                if (sample.Normals.Length != 0 || sample.Tangents.Length != 0)
+                {
+                    shading ??= new ContactShading(Result, sample.Points, sample.Normals, ShadingMetric);
+                    SkinnedSurface.ApplyShapePose(Result, pose, ref sample.Points, ref sample.Normals, ref sample.Tangents);
+                }
             }
+            if (sample.Normals.Length != 0 || sample.Tangents.Length != 0)
+                shading.Rotate(sample.Points, delta, sample.Normals, sample.Tangents, dn, dt, ShadingRadius);
             if (toleranceMm > 0 && peak <= toleranceMm * toleranceMm * 1e-6f &&
                 CorrectionBudget.TryOmit(world, dn, dt, toleranceMm))
                 return null;

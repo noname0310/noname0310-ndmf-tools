@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 
 namespace Noname.AvatarTools.Editor
@@ -14,8 +15,52 @@ namespace Noname.AvatarTools.Editor
         internal readonly SurfaceNormalField Field;
         internal readonly int Group;
         internal readonly int Layer;
+        internal readonly bool Reused;
         internal readonly float LayerGapMm, InnerTargetMm;
         internal readonly float Weight;
+
+        // One baseline per garment/profile within a synchronous batch. This
+        // never owns a preview or crosses a change of the garment topology.
+        // Test the actual fit inputs after sampling *all* supporting layers.
+        internal sealed class Reference
+        {
+            internal readonly ContactSurface Source;
+            private readonly ContactDeformation profile;
+            private GarmentFit result;
+            private float[] edge, gap, valid, target;
+
+            internal Reference(ContactSurface source, ContactDeformation profile)
+            {
+                Source = source;
+                this.profile = profile;
+            }
+
+            internal bool Owns(ContactSurface surface, ContactDeformation settings) =>
+                profile == settings && surface.G == Source.G && surface.Pin == Source.Pin &&
+                surface.Pressure == Source.Pressure && surface.Pull == Source.Pull;
+
+            private static bool Same<T>(T[] a, T[] b) where T : struct =>
+                MemoryMarshal.AsBytes(a.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(b.AsSpan()));
+
+            internal GarmentFit Match(ContactSurface surface, float[] distance, float[] validity, float[] offset)
+            {
+                if (result == null || !Same(gap, distance) || !Same(valid, validity) ||
+                    !Same(target, offset) || !Same(result.Direction, surface.Direction) || !Same(edge, surface.Edge))
+                    return null;
+                return result;
+            }
+
+            internal void Store(ContactSurface surface, float[] distance, float[] validity, float[] offset,
+                                GarmentFit fit)
+            {
+                if (result != null) return;
+                edge = surface.Edge;
+                gap = distance;
+                valid = validity;
+                target = offset;
+                result = fit;
+            }
+        }
 
         // Refit the same contact faces and material weights after relaxing a pull.
         internal GarmentFit(GarmentFit original, Vector3[] motion)
@@ -66,7 +111,7 @@ namespace Noname.AvatarTools.Editor
 
         internal GarmentFit(ContactSurface s, ContactSurface[] inside, ContactDeformation c, int group,
                             SurfaceNormalField previous, List<ContactEdge> selected, ContactDragPreview drag,
-                            SurfaceOutput o)
+                            SurfaceOutput o, Reference reference = null)
         {
             if (c.Visualization != ContactPreview.Deformed || c.AdaptSkinWeights || o?.DrivesFollowers == true)
                 PreviewSurface = s;
@@ -79,8 +124,6 @@ namespace Noname.AvatarTools.Editor
             Weight = c.GetPressureWeight(s.Original);
             var g = s.G;
             int n = g.Count;
-            Delta = new Vector3[n];
-            Fitted = new Vector3[n];
             Pressure = s.Pressure;
             var offsetTarget = new float[n];
             var influence = drag != null ? new float[n] : null;
@@ -94,7 +137,11 @@ namespace Noname.AvatarTools.Editor
             foreach (var b in inside)
                 hasBody |= b.G.Field != null;
             if (!hasBody || !g.HasSurface)
+            {
+                Fitted = new Vector3[n];
+                Delta = new Vector3[n];
                 return;
+            }
             var load = c.AdditionalLayers.Count > 0 && c.PullOuterMeshIn && (requestedOffset < 0 || drag != null)
                            ? new LayerPressure(inside, c, n)
                            : null;
@@ -160,32 +207,53 @@ namespace Noname.AvatarTools.Editor
                                       ? -Mathf.Min(.001f * Mathf.Max(.1f, c.MaximumIndentMm), indent)
                                       : target * valid[i];
             }
-            GarmentArap fit = null;
-            if (c.PullOuterMeshIn)
+            // The deformation solver and foldover guard are deterministic
+            // functions of this garment, configuration and projected constraints.
+            // Layer releases, skinning and the final shading still use this pose.
+            if (reference != null && (drag != null || !reference.Owns(s, c)))
+                reference = null;
+            var same = reference?.Match(s, gap, valid, offsetTarget);
+            if (same == null)
             {
-                fit = new GarmentArap(s, c, gap, valid, Delta, offsetTarget, drag != null);
-                if (s.TrimLinks != null)
-                    GarmentTrim.Follow(s, c, valid, gap, offsetTarget, Delta);
-                if (c.PreventFoldovers)
-                    SurfaceOrientation.Limit(g, Delta);
-            }
-            // Apply the same weight to fit travel and the contact bounds. LayerCoupling
-            // still enforces the authored gap and the mesh's response to higher layers.
-            float fitScale = Layer == 0 ? Weight : Weight * Mathf.Min(1, c.GetSoftnessScale(s.Original));
-            if (fitScale < 1)
+                Delta = new Vector3[n];
+                GarmentArap fit = null;
+                if (c.PullOuterMeshIn)
+                {
+                    fit = new GarmentArap(s, c, gap, valid, Delta, offsetTarget, drag != null);
+                    if (s.TrimLinks != null)
+                        GarmentTrim.Follow(s, c, valid, gap, offsetTarget, Delta);
+                    if (c.PreventFoldovers)
+                        SurfaceOrientation.Limit(g, Delta);
+                }
+                // LayerCoupling still enforces the authored gap and the mesh's response to higher layers.
+                float fitScale = Layer == 0 ? Weight : Weight * Mathf.Min(1, c.GetSoftnessScale(s.Original));
+                if (fitScale < 1)
+                    for (int i = 0; i < n; i++)
+                        Delta[i] *= fitScale;
+                drag?.Garment(c, o, s, gap, valid, influence, offsetTarget, fit, load, Delta);
+                g.Scatter(Delta);
+                Fitted = new Vector3[n];
                 for (int i = 0; i < n; i++)
-                    Delta[i] *= fitScale;
-            drag?.Garment(c, o, s, gap, valid, influence, offsetTarget, fit, load, Delta);
-            g.Scatter(Delta);
-            for (int i = 0; i < n; i++)
-                Fitted[i] = g.P[i] + Delta[i];
+                    Fitted[i] = g.P[i] + Delta[i];
+            }
+            else
+            {
+                Reused = true;
+                Direction = same.Direction;
+                Delta = same.Delta;
+                Fitted = same.Fitted;
+            }
             // Intermediate fits are already part of the joint displacement
             // solve. Only independent outer meshes need a separate release.
             if (Layer == 0 && c.AdditionalLayers.Count != 0 && c.PullOuterMeshIn && c.ResolvePenetration &&
                 Array.Exists(Delta, d => d.sqrMagnitude > 1e-12f))
                 Movable = s;
-            if (SurfaceNormalField.HasSurface(Fitted, Faces))
+            // Reuse the tree only when a refit would retain its traversal order.
+            if (same != null && previous != null && previous.SameTraversal(same.Field))
+                Field = same.Field;
+            else if (SurfaceNormalField.HasSurface(Fitted, Faces))
                 Field = previous?.Refit(Fitted, g.N, Faces) ?? new SurfaceNormalField(Fitted, g.N, Faces);
+            reference?.Store(s, gap, valid, offsetTarget, this);
         }
     }
 }

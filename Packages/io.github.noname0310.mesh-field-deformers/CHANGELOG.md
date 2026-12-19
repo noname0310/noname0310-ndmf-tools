@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.9
+
+- Speed up **Contact Deformation** builds for animated clothing and layered outfits. Reuse unchanged garment fits, surface data and shading inputs while preserving intermediate BlendShape frames.
+- Solve independent clothing visibility combinations in parallel within a memory budget. Build logs now show how many garment fits and pressure patches were reused.
+
 ## 0.0.8
 
 - Add **Surface Followers** to inner, intermediate and outer renderers in **Contact Deformation**. Attach skinned details such as patches or embroidery to a surface and keep their offsets as it deforms. Followers share the source's contact animation without adding pressure or using the refinement budget.
