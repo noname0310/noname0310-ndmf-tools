@@ -8,6 +8,7 @@ NDMF tools for various avatar modifications.
 | [BlendShape Pose Override](Packages/io.github.noname0310.blendshape-pose-override/README.md) | Replace blendshapes with poses authored in animation clips. | NDMF, Modular Avatar, VRChat Avatars SDK |
 | [ALTO](Packages/io.github.noname0310.alto/README.md) | Static analysis-based optimization of avatar logic, parameters, meshes, materials and physics. | NDMF, VRChat Avatars SDK |
 | [TENOR](Packages/io.github.noname0310.tenor/README.md) | Reduce texture memory and encode texture samples for shared material slots. | ALTO, NDMF, VRChat Avatars SDK, TexTransTool |
+| [OSC Avatar Startup](Packages/io.github.noname0310.osc-avatar-startup/README.md) | Control object visibility while waiting for OSC, after receiving a signal and after a timeout. | NDMF, VRChat Avatars SDK |
 
 ## Development
 
@@ -32,7 +33,8 @@ Add these entries to the existing `dependencies` object:
 "io.github.noname0310.mesh-field-deformers": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.mesh-field-deformers",
 "io.github.noname0310.blendshape-pose-override": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.blendshape-pose-override",
 "io.github.noname0310.alto": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.alto",
-"io.github.noname0310.tenor": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.tenor"
+"io.github.noname0310.tenor": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.tenor",
+"io.github.noname0310.osc-avatar-startup": "file:../../noname0310-ndmf-tools/Packages/io.github.noname0310.osc-avatar-startup"
 ```
 
 Paths are relative to the directory containing `manifest.json`. For a different
@@ -49,12 +51,13 @@ To expose the package tests, merge these names into the host manifest's top-leve
   "io.github.noname0310.mesh-field-deformers",
   "io.github.noname0310.blendshape-pose-override",
   "io.github.noname0310.alto",
-  "io.github.noname0310.tenor"
+  "io.github.noname0310.tenor",
+  "io.github.noname0310.osc-avatar-startup"
 ]
 ```
 
 Run `Noname.MeshFieldDeformers.Tests`, `Noname.BlendShapePoseOverride.Tests`,
-`Noname.ALTO.Tests` and `Noname.TENOR.Tests` in Unity Test Runner's EditMode.
+`Noname.ALTO.Tests`, `Noname.TENOR.Tests` and `Noname.OscAvatarStartup.Tests` in Unity Test Runner's EditMode.
 The test assemblies require a VRChat Avatars SDK project.
 With Modular Avatar installed, also run `Noname.ALTO.ModularAvatar.Tests`
 to verify platform-filter integration.

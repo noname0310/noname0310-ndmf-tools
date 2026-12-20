@@ -1,0 +1,7 @@
+{
+  "name": "Noname.OscAvatarStartup",
+  "rootNamespace": "Noname.AvatarTools",
+  "references": ["nadena.dev.ndmf.runtime"],
+  "overrideReferences": true,
+  "precompiledReferences": ["VRCSDKBase.dll"]
+}

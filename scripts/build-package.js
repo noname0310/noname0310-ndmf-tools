@@ -15,6 +15,7 @@ const PACKAGES = {
   'blendshape-pose-override': 'io.github.noname0310.blendshape-pose-override',
   'alto': 'io.github.noname0310.alto',
   'tenor': 'io.github.noname0310.tenor',
+  'osc-avatar-startup': 'io.github.noname0310.osc-avatar-startup',
 };
 
 const readJson = (filename) => JSON.parse(readFileSync(filename, 'utf8'));

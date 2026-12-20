@@ -12,6 +12,7 @@ on:
           - blendshape-pose-override
           - alto
           - tenor
+          - osc-avatar-startup
 
 permissions:
   contents: read
