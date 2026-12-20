@@ -448,9 +448,24 @@ namespace Noname.AvatarTools.Meshes
                 group.ToDictionary(c => c.Renderer, c => c.IsolatedMaterialSlots));
             var rewrites = new List<(AvatarAnimationIndex.BindingUse Use, EditorCurveBinding? Replacement)>();
             var materialRewrites = new List<(AvatarAnimationIndex.BindingUse Use, EditorCurveBinding Replacement, ObjectReferenceKeyframe[] Keys)>();
+            var guardedClips = new HashSet<VirtualClip>();
             foreach (var candidate in group)
                 foreach (var use in candidate.Bindings)
                 {
+                    if (candidate.OffscreenGuard.HasValue && use.Binding.propertyName == MeshMergeAnalysis.UpdateWhenOffscreenProperty)
+                    {
+                        // Take the union of the explicit zero writes. A clip can
+                        // guard more than one input. Prefer its destination curve
+                        // and preserve the original duration of every edited clip.
+                        bool first = guardedClips.Add(use.Clip);
+                        if (candidate == group[0]) continue;
+                        var guard = use.Binding;
+                        guard.path = destinationPath;
+                        if (first && use.Clip.GetFloatCurve(guard) != null)
+                            throw new InvalidOperationException("An offscreen guard would overwrite an existing animation binding.");
+                        rewrites.Add((use, first ? guard : (EditorCurveBinding?)null));
+                        continue;
+                    }
                     if (candidate.MaterialSwaps.TryGetValue(use, out int slot))
                     {
                         var binding = use.Binding; binding.path = destinationPath; binding.type = typeof(SkinnedMeshRenderer);
@@ -498,8 +513,8 @@ namespace Noname.AvatarTools.Meshes
                     }
                     // Missing morph tracks have no output on the fixed source mesh.
                     // Visibility and changing offscreen-update writers already
-                    // exist on the destination with matching evaluation. Default-valued
-                    // offscreen-update tracks are redundant. Object activation tracks remain.
+                    // exist on the destination with matching evaluation.
+                    // Object activation tracks remain.
                     rewrites.Add((use, replacement));
                 }
             // Validate the complete relocation before changing either the mesh

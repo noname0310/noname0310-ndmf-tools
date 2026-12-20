@@ -71,8 +71,42 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var output = controller.AllReachableNodes().OfType<VirtualClip>().Single();
             Assert.That(output.GetFloatCurveBindings().Any(b => b.path == "Second"), Is.False);
             Assert.That(output.GetFloatCurve(binding) != null, Is.EqualTo(animatedDestination));
+            if (!initial)
+            {
+                var fixedBounds = output.GetFloatCurveBindings().Single(b => b.propertyName == MeshMergeAnalysis.UpdateWhenOffscreenProperty);
+                Assert.That(fixedBounds.path, Is.EqualTo("First"));
+                Assert.That(fixedBounds.isDiscreteCurve, Is.True);
+                Assert.That(output.GetFloatCurve(fixedBounds).Evaluate(1), Is.Zero);
+            }
             Assert.That(MotionAnalysis.EndTime(output), Is.EqualTo(2));
             Assert.That(AnimationUtility.GetEditorCurve(clip, binding), Is.Not.Null, "Source assets must remain unchanged.");
+        }
+
+        [Test]
+        public void MeshMergeRelocatesOffscreenGuardsOncePerClipAndKeepsDuration()
+        {
+            var pair = MergePair();
+            var first = Clip(); var second = Clip();
+            var source = Controller(first);
+            source.layers[0].stateMachine.AddState("Hidden").motion = second;
+            var binding = EditorCurveBinding.FloatCurve("First", typeof(SkinnedMeshRenderer), MeshMergeAnalysis.UpdateWhenOffscreenProperty);
+            var moved = binding; moved.path = "Second";
+            AnimationUtility.SetEditorCurve(first, binding, AnimationCurve.Constant(0, 1, 0));
+            AnimationUtility.SetEditorCurve(first, moved, AnimationCurve.Constant(0, 3, 0));
+            AnimationUtility.SetEditorCurve(second, moved, AnimationCurve.Constant(0, 2, 0));
+            var controller = new CloneContext(GenericPlatformAnimatorBindings.Instance).Clone(source);
+            var candidates = MergeCandidates(new[] { pair.First, pair.Second }, controller);
+            Assert.That(MeshMergeAnalysis.Group(candidates, true).Count, Is.EqualTo(1));
+            MeshOptimizationPass.Merge(candidates, "First", true, mesh => Track(mesh));
+            var clips = controller.AllReachableNodes().OfType<VirtualClip>().ToArray();
+            Assert.That(clips.Select(MotionAnalysis.EndTime), Is.EquivalentTo(new[] { 2f, 3f }));
+            foreach (var output in clips)
+            {
+                var guard = output.GetFloatCurveBindings().Single(b => b.propertyName == binding.propertyName);
+                Assert.That(guard, Is.EqualTo(binding));
+                Assert.That(output.GetFloatCurve(guard).Evaluate(0), Is.Zero);
+            }
+            Assert.That(AnimationUtility.GetEditorCurve(second, binding), Is.Null);
         }
 
         [TestCase(false)] [TestCase(true)]

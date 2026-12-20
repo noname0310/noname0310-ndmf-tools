@@ -37,6 +37,39 @@ namespace Noname.AvatarTools.Materials
 
         private sealed class ValidationPlan
         {
+            private readonly Shader original;
+            private readonly ShaderPropertyUsage sources;
+            private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> inputIdentities = new();
+
+            internal ValidationPlan(Shader original, ShaderPropertyUsage sources)
+            {
+                this.original = original;
+                this.sources = sources;
+            }
+
+            // Input inspection, constant folding and multiple candidate row
+            // layouts can all ask Unity for the very same original program.
+            // Only the plain text is shared. The consuming proof, generated
+            // pass, target, entry point and resource checks stay independent.
+            internal string PreprocessOriginal(ShaderData.Pass pass, int subshader, int index,
+                ShaderType stage, string[] keywords, BuildTarget target, GraphicsTier tier)
+            {
+                if (!inputIdentities.TryGetValue((pass, target), out var identity))
+                {
+                    identity = sources.NativePreprocessIdentity(original, original, pass,
+                        new PassIdentifier((uint)subshader, (uint)index), UnityShaderCompilerIdentity.D3D, target);
+                    inputIdentities.Add((pass, target), identity);
+                }
+                const ShaderCompilerPlatform backend = ShaderCompilerPlatform.D3D;
+                string signature = string.Join(";", keywords);
+                if (sources.Artifacts.TryPreprocessed(identity, stage, signature, backend, target, tier, out var cached))
+                    return cached;
+                var native = pass.PreprocessVariant(stage, keywords, backend, target, tier, false);
+                if (!native.Success || string.IsNullOrWhiteSpace(native.PreprocessedCode)) return null;
+                sources.Artifacts.StorePreprocessed(identity, stage, signature, backend, target, tier, true, native.PreprocessedCode);
+                return native.PreprocessedCode;
+            }
+
             internal int[] PassCounts;
             internal GraphicsTier[] Tiers = ShaderMeshInputs.Tiers;
             internal string Keywords;
@@ -289,7 +322,7 @@ namespace Noname.AvatarTools.Materials
             var before = ShaderUtil.GetShaderData(original);
             if (before.SerializedSubshaderCount > before.SubshaderCount)
                 throw new InvalidOperationException("original subshader layout is incomplete");
-            var result = new ValidationPlan { PassCounts = new int[before.SerializedSubshaderCount], Keywords = KeywordContract(original) };
+            var result = new ValidationPlan(original, sources) { PassCounts = new int[before.SerializedSubshaderCount], Keywords = KeywordContract(original) };
             NativeShaderVariants importedVariants = null;
             var inventories = rows != null ? new Dictionary<string, NativeShaderVariants>(StringComparer.Ordinal) : null;
             var generated = rows == null ? default : ShaderUtil.GetShaderData(rows);
@@ -406,12 +439,12 @@ namespace Noname.AvatarTools.Materials
                     var originalKey = (unit.Subshader, unit.Pass, unit.Stage, tier, string.Join(";", keywords));
                     if (!plan.Originals.TryGetValue(originalKey, out var original))
                     {
-                        var originalProgram = unit.Original.PreprocessVariant(unit.Stage, keywords, ShaderCompilerPlatform.D3D, target, tier, false);
+                        var originalProgram = plan.PreprocessOriginal(unit.Original, unit.Subshader, unit.Pass, unit.Stage, keywords, target, tier);
                         if (statistics != null) statistics.PreprocessMilliseconds += timer.Elapsed.TotalMilliseconds;
-                        if (!originalProgram.Success || string.IsNullOrWhiteSpace(originalProgram.PreprocessedCode))
+                        if (string.IsNullOrWhiteSpace(originalProgram))
                             throw new InvalidOperationException("an original shader variant has no verified native preprocessing output");
                         var compilation = Compile(plan, unit.Original, unit.Stage, keywords, target, tier, true, statistics);
-                        original = (originalProgram.PreprocessedCode, compilation);
+                        original = (originalProgram, compilation);
                         plan.Originals.Add(originalKey, original, original.Source.Length * 2 + (compilation.ShaderData?.Length ?? 0));
                     }
                     timer.Restart();

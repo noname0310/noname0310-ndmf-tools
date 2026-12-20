@@ -122,28 +122,7 @@ namespace Noname.AvatarTools.Materials
             if (source.Contains("hardware_tier_variants") ||
                 shader.keywordSpace.keywords.Any(k => k.name.StartsWith("UNITY_HARDWARE_TIER", StringComparison.Ordinal)))
                 return tiers;
-            // Tier settings can differ in CPU-only fields. For programs
-            // independent of the tier identifier, compare the actual compiler
-            // inputs Unity uses for CompileVariant and PreprocessVariant.
-            // https://github.com/Unity-Technologies/UnityCsReference/blob/2022.3/Editor/Mono/ShaderUtil.cs
-            var proof = sources.Get(original);
-            var programs = sources.GetPrograms(original);
-            if (programs.Uncertain != null || !programs.NativeDependenciesComplete || proof.UnknownTokens ||
-                proof.MayExpandName("hardware_tier_variants") ||
-                Enumerable.Range(1, 3).Any(i => proof.MayExpandName("UNITY_HARDWARE_TIER" + i))) return tiers;
-            // A missing literal include cannot cause a tier-specific
-            // expansion by itself. With no tier selector in the preceding
-            // tokens, every equivalent tier reaches that include together
-            // and native preprocessing must succeed before we publish.
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var distinct = new List<GraphicsTier>();
-            foreach (var tier in tiers)
-            {
-                var flags = ShaderUtil.GetShaderPlatformKeywordsForBuildTarget(ShaderCompilerPlatform.D3D, target, tier);
-                if (flags == null) return tiers;
-                if (seen.Add(string.Join(",", flags.OrderBy(f => f)))) distinct.Add(tier);
-            }
-            return distinct.ToArray();
+            return sources.CompilerTiers(original, target).Distinct;
         }
 
         private const string RowValidationKind = AnalysisCacheContracts.MaterialRowValidation;
@@ -294,6 +273,8 @@ namespace Noname.AvatarTools.Materials
                     : null;
                 using var checks = entry == null || stage.Stage != ShaderType.Vertex && stage.Stage != ShaderType.Fragment
                     ? null : new D3DVariantChecks(Verify, code => D3DVariantLayout.Compile(code, entry, stage.Stage), width, layouts);
+                var alternatives = checks != null && stage.Keywords.Length > 1
+                    ? new HashSet<string>(stage.Keywords.SelectMany(row => row), StringComparer.Ordinal) : null;
                 for (int i = 0; i < stage.Keywords.Length; i++)
                 for (int t = 0; t < plan.Tiers.Length; t++)
                 {
@@ -305,10 +286,10 @@ namespace Noname.AvatarTools.Materials
                         string original = originals?.Read(i, t);
                         if (original == null)
                         {
-                            var before = stage.Original.PreprocessVariant(stage.Stage, keywords, ShaderCompilerPlatform.D3D, target, tier, false);
-                            if (!before.Success || string.IsNullOrWhiteSpace(before.PreprocessedCode))
+                            original = plan.PreprocessOriginal(stage.Original, stage.Subshader, stage.Pass,
+                                stage.Stage, keywords, target, tier);
+                            if (string.IsNullOrWhiteSpace(original))
                                 throw new InvalidOperationException("unavailable preprocessed shader variant");
-                            original = before.PreprocessedCode;
                             originals?.Record(i, t, original);
                         }
                         var current = pass.PreprocessVariant(stage.Stage, keywords, ShaderCompilerPlatform.D3D, target, tier, false);
@@ -318,7 +299,8 @@ namespace Noname.AvatarTools.Materials
                         if (checks != null)
                         {
                             int passIndex = stage.Pass;
-                            checks.Enqueue(generated, keywords, tier, code => proof.Validate(original, code, passIndex, certificate));
+                            checks.Enqueue(generated, keywords, tier, code => ShaderVariantPrelude.LayoutInput(
+                                code, proof.Validate(original, code, passIndex, certificate), alternatives));
                             continue;
                         }
                         proof.Validate(original, generated, stage.Pass, certificate);

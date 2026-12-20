@@ -47,6 +47,7 @@ namespace Noname.AvatarTools.Analysis
             (D3DShaderInputs.Input[] Inputs, string Error, string[] Constants, bool HitLimit)> nativeConstantFacts = new();
         private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> passCompilerIdentities = new();
         private readonly Dictionary<(ShaderData.Pass, BuildTarget), string> preprocessingIdentities = new();
+        private readonly Dictionary<ShaderData.Pass, Shader> compilerOwners = new();
         private static readonly Lazy<string> UnityCompilerIdentity = new(() => UnityShaderCompilerIdentity.D3D);
         private readonly Dictionary<(ShaderData.Pass, ShaderType, ShaderCompilerPlatform, bool), ShaderKeywordPlan.DeclarationSet> keywordDeclarations = new();
         private readonly Dictionary<(ShaderData.Pass, ShaderType, ShaderCompilerPlatform, bool), LocalKeyword[]> passKeywords = new();
@@ -273,7 +274,7 @@ namespace Noname.AvatarTools.Analysis
                             ContentFactCache.TextDigest(generatedSource) : string.IsNullOrEmpty(asset) ? null : AssetDatabase.GetAssetDependencyHash(asset).ToString();
                         passCompilerIdentities[(p.Pass, target)] = UnityCompilerIdentity.Value == null || sourceIdentity == null || sources.NativeEnvironment(target) == null ? null :
                             UnityCompilerIdentity.Value + "/" + sourceIdentity + "/" + sources.NativeEnvironment(target) + "/" + ContentFactCache.TextDigest(PassSource(p.Pass));
-                        preprocessingIdentities[(p.Pass, target)] = sources.NativePreprocessIdentity(shader, p.Shader, p.Pass, id, UnityCompilerIdentity.Value, target);
+                        RegisterCompilerPass(shader, p.Shader, p.Pass, id, target);
                     }
                     // Unity 2022's pass-keyword API cannot address imported
                     // UsePass entries or built-in fallback pass indices reliably.
@@ -668,6 +669,17 @@ namespace Noname.AvatarTools.Analysis
             program = default;
             issue = null;
             CountNativeProgramRequest(pass, stage, keywords, backend, target, tier);
+            // Keep the original tier for coverage, budgets, and every
+            // persistent artifact. Only an already successful native result
+            // from this snapshot can stand in for an equivalent request.
+            var equivalent = CompilerTier(pass, backend, target, tier, keywords);
+            if (equivalent != tier && nativePrograms.TryGetValue((pass, stage, key.Item3, backend, target, equivalent),
+                    out var alias) && alias.Error == null)
+            {
+                program = alias.Program;
+                nativePrograms.Add(key, alias);
+                return true;
+            }
             // Capture the complete compiler artifact before applying any query or
             // material constants. A new value domain needs evaluation, not another
             // Unity compiler invocation. Imported ownership remains freshly proved.
@@ -914,12 +926,31 @@ namespace Noname.AvatarTools.Analysis
             return issue;
         }
 
+        private void RegisterCompilerPass(Shader root, Shader owner, ShaderData.Pass pass, PassIdentifier id, BuildTarget target)
+        {
+            preprocessingIdentities[(pass, target)] = sources.NativePreprocessIdentity(root, owner, pass, id, UnityCompilerIdentity.Value, target);
+            compilerOwners[pass] = owner;
+        }
+
+        private GraphicsTier CompilerTier(ShaderData.Pass pass, ShaderCompilerPlatform backend, BuildTarget target,
+            GraphicsTier tier, string[] keywords)
+        {
+            if (backend != ShaderCompilerPlatform.D3D || tier == GraphicsTier.Tier1 ||
+                !preprocessingIdentities.TryGetValue((pass, target), out var identity) || identity == null) return tier;
+            foreach (string keyword in keywords)
+                if (keyword.StartsWith("UNITY_HARDWARE_TIER", StringComparison.Ordinal)) return tier;
+            return sources.CompilerTiers(compilerOwners[pass], target).Representative(tier);
+        }
+
         private (bool Success, string Code) NativePreprocess(ShaderData.Pass pass, ShaderType stage, string[] keywords,
             ShaderCompilerPlatform backend, BuildTarget target, GraphicsTier tier)
         {
             preprocessingIdentities.TryGetValue((pass, target), out string identity);
             string signature = string.Join(";", keywords);
             if (artifacts.TryPreprocessed(identity, stage, signature, backend, target, tier, out string previous))
+            { NativePreprocessCacheHits++; return (true, previous); }
+            var equivalent = CompilerTier(pass, backend, target, tier, keywords);
+            if (equivalent != tier && artifacts.TryPreprocessed(identity, stage, signature, backend, target, equivalent, out previous))
             { NativePreprocessCacheHits++; return (true, previous); }
             var timer = Stopwatch.StartNew();
             var value = pass.PreprocessVariant(stage, keywords, backend, target, tier, false);

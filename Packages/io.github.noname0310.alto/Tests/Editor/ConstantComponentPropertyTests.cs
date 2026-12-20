@@ -22,6 +22,21 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
     public sealed partial class BlendShapeOptimizationTests
     {
         [TestCase(false)] [TestCase(true)]
+        public void ConstantComponentProperties_VrchatKeepsFixedBoundsGuard(bool initial)
+        {
+            Mesh("Shape"); root.AddComponent<VRCAvatarDescriptor>();
+            var settings = ObjectSettings();
+            renderer.updateWhenOffscreen = initial;
+            var binding = EditorCurveBinding.FloatCurve("", typeof(SkinnedMeshRenderer), "m_UpdateWhenOffscreen");
+            var index = ConstantOutputIndex(Controller(StaticCurve(binding, 0)), out var controller);
+            Assert.That(ConstantComponentProperties.Apply(index, settings, _ => true, new List<string>()), Is.Zero);
+            var output = CommitAnimator(controller, root);
+            renderer.updateWhenOffscreen = true;
+            output.animationClips.Single().SampleAnimation(root, 0);
+            Assert.That(renderer.updateWhenOffscreen, Is.False, "The client can turn on per-frame bounds before the animation runs.");
+        }
+
+        [TestCase(false)] [TestCase(true)]
         public void ConstantComponentProperties_OffscreenOutputMatchesAnimator(bool allowInitialChanges)
         {
             Mesh("Shape"); var settings = ObjectSettings(); renderer.updateWhenOffscreen = false;

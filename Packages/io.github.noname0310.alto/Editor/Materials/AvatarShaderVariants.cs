@@ -50,7 +50,7 @@ namespace Noname.AvatarTools.Materials
 
                 // Automatic stripping can depend on the loaded scene even for
                 // AssetBundles. Never infer it just from the current renderer.
-                bool EmptyLighting()
+                bool EmptyLighting(bool allowTransientScenes)
                 {
                     var active = SceneManager.GetActiveScene();
                     if (!active.IsValid() || !active.isLoaded || Lightmapping.isRunning ||
@@ -58,7 +58,9 @@ namespace Noname.AvatarTools.Materials
                     for (int i = 0; i < SceneManager.sceneCount; i++)
                     {
                         var other = SceneManager.GetSceneAt(i);
-                        if (other != active && (!other.isLoaded || other.rootCount != 0)) return false;
+                        if (other == active) continue;
+                        if (!other.isLoaded || other.rootCount != 0 &&
+                            (!allowTransientScenes || !IsUnlitPreviewScene(other))) return false;
                     }
                     return true;
                 }
@@ -70,10 +72,10 @@ namespace Noname.AvatarTools.Materials
                     if (!EditorApplication.isPlaying || !EditorApplication.isPlayingOrWillChangePlaymode ||
                         avatar == null || !Application.IsPlaying(avatar) ||
                         SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11) return default;
-                    return ForPlayMode(avatar, animations, avatar.scene == SceneManager.GetActiveScene() && EmptyLighting() &&
+                    return ForPlayMode(avatar, animations, avatar.scene == SceneManager.GetActiveScene() && EmptyLighting(false) &&
                         (LightmapSettings.lightProbes == null || LightmapSettings.lightProbes.count == 0));
                 }
-                bool plain = Mode("m_LightmapStripping", "Automatic") && EmptyLighting() ||
+                bool plain = Mode("m_LightmapStripping", "Automatic") && EmptyLighting(true) ||
                     Mode("m_LightmapStripping", "Custom") && Disabled("Plain") && Disabled("DirCombined") &&
                     Disabled("DynamicPlain") && Disabled("DynamicDirCombined") && Disabled("ShadowMask") && Disabled("Subtractive");
                 // A generated shader belongs only to the new materials. The
@@ -82,6 +84,52 @@ namespace Noname.AvatarTools.Materials
                 return new AvatarShaderVariants(plain, nonInstanced);
             }
             catch (Exception) { return default; }
+        }
+
+        // An additive editor preview can contain hundreds of renderer proxies.
+        // Only treat it like the empty scene when there is no authored lighting
+        // dependency, no build content and no mapped or contributing geometry.
+        // https://docs.unity3d.com/2022.3/Documentation/ScriptReference/HideFlags.DontSaveInBuild.html
+        internal static bool IsUnlitPreviewScene(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded || scene.isDirty ||
+                scene == SceneManager.GetActiveScene() || string.IsNullOrEmpty(scene.path)) return false;
+            var dependencies = AssetDatabase.GetDependencies(scene.path, true);
+            if (dependencies.Length != 1 || dependencies[0] != scene.path) return false;
+            return HasOnlyTransientProxies(scene.GetRootGameObjects());
+        }
+
+        internal static bool HasOnlyTransientProxies(GameObject[] roots)
+        {
+            var components = new List<Component>();
+            foreach (var root in roots)
+            {
+                if ((root.hideFlags & HideFlags.DontSave) != HideFlags.DontSave) return false;
+                root.GetComponentsInChildren(true, components);
+                foreach (var component in components)
+                {
+                    if (component == null) return false;
+                    switch (component)
+                    {
+                        case Transform transform:
+                            if (transform.gameObject.isStatic) return false;
+                            break;
+                        case SkinnedMeshRenderer skinned:
+                            if (skinned.lightmapIndex != -1 || skinned.realtimeLightmapIndex != -1) return false;
+                            break;
+                        case MeshRenderer mesh:
+                            if (mesh.lightmapIndex != -1 || mesh.realtimeLightmapIndex != -1) return false;
+                            break;
+                        case MeshFilter _:
+                        case MonoBehaviour _:
+                            break;
+                        default:
+                            // Lights, terrains, probes and unknown native components.
+                            return false;
+                    }
+                }
+            }
+            return true;
         }
 
         // No player stripping assumptions in Play Mode. Retain mixed lighting

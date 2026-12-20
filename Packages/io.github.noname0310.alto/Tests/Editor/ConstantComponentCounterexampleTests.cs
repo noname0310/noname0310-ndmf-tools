@@ -30,8 +30,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             }
             var binding = EditorCurveBinding.FloatCurve("", typeof(SkinnedMeshRenderer), property);
             var index = ConstantOutputIndex(Controller(StaticCurve(binding, identical ? 0 : 1)), out _);
+            // The client can enable dynamic bounds before Animator evaluation.
+            bool canDrop = identical && property != "m_UpdateWhenOffscreen";
             Assert.That(ConstantComponentProperties.Apply(index, settings, _ => true, new List<string>()),
-                Is.EqualTo(identical ? 1 : 0), "A change in visibility can start or stop the Animator and its state behaviours");
+                Is.EqualTo(canDrop ? 1 : 0), "Keep changes to visibility and explicit client bounds guards.");
             using var result = new SerializedObject(renderer);
             Assert.That(ConstantOutputValue.TryRead(result.FindProperty(property), out var value), Is.True);
             Assert.That(value.Number, Is.Zero);

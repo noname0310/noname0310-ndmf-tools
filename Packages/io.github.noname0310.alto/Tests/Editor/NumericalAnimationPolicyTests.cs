@@ -573,11 +573,13 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(renderer.sharedMesh, Is.SameAs(original));
         }
 
-        [TestCase(AnimatorCullingMode.CullUpdateTransforms, false)]
-        [TestCase(AnimatorCullingMode.CullUpdateTransforms, true)]
-        [TestCase(AnimatorCullingMode.CullCompletely, false)]
-        [TestCase(AnimatorCullingMode.CullCompletely, true)]
-        public void NumericalAnimationPolicy_FixedCullingBoundsPermitExistingMorphBaking(AnimatorCullingMode culling, bool reset)
+        [TestCase(AnimatorCullingMode.CullUpdateTransforms, false, false)]
+        [TestCase(AnimatorCullingMode.CullUpdateTransforms, true, false)]
+        [TestCase(AnimatorCullingMode.CullCompletely, false, false)]
+        [TestCase(AnimatorCullingMode.CullCompletely, true, false)]
+        [TestCase(AnimatorCullingMode.CullUpdateTransforms, false, true)]
+        [TestCase(AnimatorCullingMode.CullCompletely, true, true)]
+        public void NumericalAnimationPolicy_FixedCullingBoundsPermitExistingMorphBaking(AnimatorCullingMode culling, bool reset, bool enforce)
         {
             var original = Mesh("First", "Second");
             renderer.SetBlendShapeWeight(0, 37); renderer.SetBlendShapeWeight(1, 23);
@@ -590,6 +592,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             var context = LateShapeContext();
             var before = AssemblyWorldVertices(renderer); var bounds = renderer.localBounds; var world = renderer.bounds;
             var clip = reset ? Clip("First", "Second") : Clip();
+            if (enforce) AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(
+                AnimationUtility.CalculateTransformPath(renderer.transform, root.transform), typeof(SkinnedMeshRenderer),
+                "m_UpdateWhenOffscreen"), AnimationCurve.Constant(0, 1, 0));
             var entries = LateShapeEntries(Controller(clip));
             Assert.That(LateShapes(context, entries), Is.EqualTo(reset ? 1 : 2));
             Assert.That(renderer.sharedMesh.blendShapeCount, Is.EqualTo(reset ? 1 : 0));
@@ -601,7 +606,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(root.GetComponent<Animator>().cullingMode, Is.EqualTo(culling));
             Assert.That(AssemblyWorldVertices(renderer).Zip(before, Vector3.Distance).Max(), Is.LessThan(1e-6));
             Assert.That(original.blendShapeCount, Is.EqualTo(2));
-            Assert.That(AnimationUtility.GetCurveBindings(clip).Length, Is.EqualTo(reset ? 2 : 0));
+            Assert.That(AnimationUtility.GetCurveBindings(clip).Length, Is.EqualTo((reset ? 2 : 0) + (enforce ? 1 : 0)));
         }
 
         [Test]

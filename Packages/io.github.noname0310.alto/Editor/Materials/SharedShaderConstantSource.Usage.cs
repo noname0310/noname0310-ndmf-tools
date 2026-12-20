@@ -64,11 +64,11 @@ namespace Noname.AvatarTools.Materials
                     var proof = ShaderInputVariantProof.Analyze(query, entry, enabled =>
                     {
                         var timer = System.Diagnostics.Stopwatch.StartNew();
-                        var native = unit.Original.PreprocessVariant(unit.Stage, enabled, ShaderCompilerPlatform.D3D, target, tier, false);
+                        var native = validation.PreprocessOriginal(unit.Original, unit.Subshader, unit.Pass, unit.Stage, enabled, target, tier);
                         if (statistics != null) statistics.PreprocessMilliseconds += timer.Elapsed.TotalMilliseconds;
-                        if (!native.Success || string.IsNullOrWhiteSpace(native.PreprocessedCode))
+                        if (string.IsNullOrWhiteSpace(native))
                             return new ShaderInputVariantProof.Sample { Issue = "entry-use native preprocessing unavailable" };
-                        latest = ShaderEntryUse.Analyze(new ShaderInputProgram(native.PreprocessedCode,
+                        latest = ShaderEntryUse.Analyze(new ShaderInputProgram(native,
                             ShaderPropertyUsage.ProgramSourceId(shader)), entry, query, out bool live);
                         return new ShaderInputVariantProof.Sample { InputLive = live, Issue = latest.Issue };
                     }, demand => sources.InputDemand(shader, shader, unit.Original, demand,

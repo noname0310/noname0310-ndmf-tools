@@ -53,6 +53,7 @@ namespace Noname.AvatarTools.Meshes
         internal readonly List<MeshAnimationSignal> Visibility = new();
         internal readonly Dictionary<string, MeshAnimationSignal> Properties = new(StringComparer.Ordinal);
         internal MeshAnimationSignal UpdateWhenOffscreen;
+        internal EditorCurveBinding? OffscreenGuard;
         internal AvatarAnimationIndex.BindingUse[] Bindings;
         internal readonly HashSet<string> ReservedShapeNames = new(StringComparer.Ordinal);
     }
@@ -204,10 +205,21 @@ namespace Noname.AvatarTools.Meshes
                 {
                     invariants ??= new InvariantComponentSettings(animations,
                         animations.Reachability, animations.ControllerEntries);
-                    // A default-valued curve is only redundant when its entire evaluation
-                    // context preserves that value, including Blend Tree weights and layers.
+                    // Equality with the serialized setting permits a merge. A write
+                    // forcing fixed bounds still has to survive on the merged skin:
+                    // VRChat can enable dynamic bounds after the avatar is loaded.
                     if (invariants.IsConstantProperty(renderer, UpdateWhenOffscreenProperty))
-                        offscreenWriters = Array.Empty<AvatarAnimationIndex.BindingUse>();
+                    {
+                        if (renderer.updateWhenOffscreen)
+                            offscreenWriters = Array.Empty<AvatarAnimationIndex.BindingUse>();
+                        else if (offscreenWriters.All(w => MotionAnalysis.Constant(w.Curve, out float value) && value == 0))
+                        {
+                            result.OffscreenGuard = offscreenWriters[0].Binding;
+                            offscreenWriters = Array.Empty<AvatarAnimationIndex.BindingUse>();
+                        }
+                        // A value proved only through weighting or reachability
+                        // must keep its full writer signature.
+                    }
                     else if (policy?.ExpandBounds != true)
                         return "animated per-frame bounds depend on the original skinned vertex set";
                 }
@@ -327,6 +339,9 @@ namespace Noname.AvatarTools.Meshes
             if (a.MaskCoverage != b.MaskCoverage) return "different Animator mask coverage";
             if (!SameVisibility(a, b)) return "different activation or enabled signals";
             if (!a.UpdateWhenOffscreen.Equals(b.UpdateWhenOffscreen)) return "different offscreen-update animation signals";
+            if (a.OffscreenGuard is EditorCurveBinding firstGuard && b.OffscreenGuard is EditorCurveBinding secondGuard &&
+                (firstGuard.type != secondGuard.type || firstGuard.isDiscreteCurve != secondGuard.isDiscreteCurve))
+                return "different offscreen-update guard binding types";
             if (!(policy?.CoordinatesMatch(a, b) ?? MeshMergePolicy.CoordinateRoot(x) == MeshMergePolicy.CoordinateRoot(y)))
                 return "different coordinate systems or independent animated scale signs";
             if (policy?.ExpandBounds != true && !a.Bounds.Equals(b.Bounds)) return "different bounds with expansion disabled";

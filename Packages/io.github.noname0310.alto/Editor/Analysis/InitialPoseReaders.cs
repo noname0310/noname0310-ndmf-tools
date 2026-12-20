@@ -85,6 +85,20 @@ namespace Noname.AvatarTools.Analysis
                     if (key.value is Component || key.value is GameObject || key.value is ScriptableObject) Read(key.value);
                 }
             bool hasCulledAnimator = false;
+            InvariantComponentSettings boundsSettings = null;
+            bool MayUseDeformedBounds(SkinnedMeshRenderer skin)
+            {
+                if (skin.updateWhenOffscreen || animations == null) return true;
+                const string update = "m_UpdateWhenOffscreen";
+                if (!animations.Writes(skin, update)) return false;
+                if (animations.UnsafeReason != null) return true;
+                // An animation enforcing the fixed AABB is not a reader of
+                // deformed geometry. Keep the curve, but prove its output
+                // independently before allowing approximate morph arithmetic.
+                boundsSettings ??= new InvariantComponentSettings(animations, animations.Reachability,
+                    animations.ControllerEntries, sharedConstants: animations.ConstantOutputs);
+                return !boundsSettings.IsConstantProperty(skin, update);
+            }
             foreach (var animator in avatar.GetComponentsInChildren<Animator>(true))
             {
                 if (animator.cullingMode == AnimatorCullingMode.AlwaysAnimate) continue;
@@ -96,8 +110,7 @@ namespace Noname.AvatarTools.Analysis
                     if (renderer is SkinnedMeshRenderer skin)
                     {
                         Skin(skin, result.CullingFrames);
-                        if (skin.updateWhenOffscreen || animations == null ||
-                            animations.Writes(skin, "m_UpdateWhenOffscreen"))
+                        if (MayUseDeformedBounds(skin))
                             result.DeformedCullingBounds.Add(skin);
                     }
                 }

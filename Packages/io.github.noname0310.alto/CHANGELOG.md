@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.45
+
+- Preserve animations that keep **Update When Offscreen** disabled on VRChat avatars, including after a mesh merge. This keeps fixed bounds in effect when the client would otherwise recalculate them and hide visible meshes.
+- Speed up Windows shader analysis by reusing preprocessed source and equivalent graphics tier results. ALTO still validates each generated material layout.
+- Skip unnecessary lightmap variant checks in Windows SDK builds when an additive editor preview contains only temporary objects with no lighting dependencies.
+
 ## 0.0.44
 
 - Speed up material merging by sharing shader directive analysis across passes with identical source. ALTO still checks each shader stage, graphics API, lighting configuration and material keyword set separately.

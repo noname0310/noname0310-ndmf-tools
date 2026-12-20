@@ -41,6 +41,41 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 
     public class AvatarShaderVariantsTests
     {
+        [Test]
+        public void OnlyUnsavedUnmappedRenderProxiesAreLightingNeutral()
+        {
+            var root = new GameObject("Proxy") { hideFlags = HideFlags.DontSave };
+            var other = new GameObject("Ordinary scene root");
+            try
+            {
+                var child = new GameObject("Nested");
+                child.transform.SetParent(root.transform, false);
+                child.SetActive(false);
+                child.AddComponent<SkinnedMeshRenderer>();
+                var mesh = root.AddComponent<MeshRenderer>();
+                var roots = new[] { root };
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.True);
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(new[] { root, other }), Is.False);
+                mesh.lightmapIndex = 0;
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.False);
+                mesh.lightmapIndex = -1;
+                mesh.realtimeLightmapIndex = 1;
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.False);
+                mesh.realtimeLightmapIndex = -1;
+                child.isStatic = true;
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.False);
+                child.isStatic = false;
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.True);
+                child.AddComponent<Light>();
+                Assert.That(AvatarShaderVariants.HasOnlyTransientProxies(roots), Is.False);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                UnityEngine.Object.DestroyImmediate(other);
+            }
+        }
+
         private const string Shortcuts = "#pragma multi_compile_fwdbase\n#pragma multi_compile_instancing\n";
 
         [Test]

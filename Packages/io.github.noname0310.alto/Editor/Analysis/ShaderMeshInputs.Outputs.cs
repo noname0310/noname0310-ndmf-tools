@@ -96,8 +96,7 @@ namespace Noname.AvatarTools.Analysis
                 string entry = Entry(pass.Pass, ShaderType.Vertex);
                 if (entry == null) return "vertex entry point is not uniquely inspectable";
                 if (!preprocessingIdentities.ContainsKey((pass.Pass, target)))
-                    preprocessingIdentities[(pass.Pass, target)] = sources.NativePreprocessIdentity(shader, pass.Shader,
-                        pass.Pass, pass.Identifier, UnityCompilerIdentity.Value, target);
+                    RegisterCompilerPass(shader, pass.Shader, pass.Pass, pass.Identifier, target);
                 var keywords = programs.ShaderWideKeywordOwners.Contains(pass.Shader) ? pass.Shader.keywordSpace.keywords :
                     ShaderUtil.GetPassKeywords(pass.Shader, pass.Identifier, ShaderType.Vertex, ShaderCompilerPlatform.D3D);
                 foreach (var tier in Tiers)

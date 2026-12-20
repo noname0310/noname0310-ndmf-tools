@@ -61,6 +61,7 @@ namespace Noname.AvatarTools.ObjectOptimization
             InitialPoseReaders.Inputs poseReaders = null;
             Dictionary<Transform, HashSet<string>> audioWriters = null;
             var nativeBindings = new NativeAnimationBindings(index.Avatar);
+            bool vrchatAvatar = index.Avatar.GetComponent<VRC_AvatarDescriptor>() != null;
             foreach (var component in index.Avatar.GetComponentsInChildren<Component>(true))
             {
                 if (component == null || !settings.Scope.Contains(component.transform) || settings.Protected(component)) continue;
@@ -110,6 +111,11 @@ namespace Noname.AvatarTools.ObjectOptimization
                         allowRounding = !poseReaders.Components.Contains(component) && !poseReaders.CullingComponents.Contains(component);
                     }
                     if (!supported || !index.ConstantOutputs.TryProveGroup(component, queries, out var proofs, out _, allowRounding)) continue;
+                    // An explicit false write can counter a client override, even
+                    // when it matches the prefab. Dynamic bounds are not valid
+                    // for all animated skins (e.g. non-finite hiding bones).
+                    // https://feedback.vrchat.com/bug-reports/p/update-when-offscreen-is-overridden-ingame-and-resets-avatar-bounds
+                    if (vrchatAvatar && fields[0] == "m_UpdateWhenOffscreen" && proofs[0].Value.Number == 0) continue;
                     if (!visual && proofs.Any(p => p.ChangesInitialValue) && (component is AudioSource || component is ParticleSystem))
                     { messages.Add("Retained " + type.Name + "." + fields[0] + ": changed initialization requires a playback/simulation lifecycle proof."); continue; }
                     if (proofs.Any(p => p.ChangesInitialValue) && (!visual || allowInitialChanges?.Invoke(component.transform) != true ||
