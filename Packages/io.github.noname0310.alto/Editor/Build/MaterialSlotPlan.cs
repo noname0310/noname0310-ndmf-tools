@@ -69,8 +69,12 @@ namespace Noname.AvatarTools.Build
             return plan;
         }
 
+        // Readers on the build clone retain their original slot indices unless notified here.
+        internal static event Action<Renderer, IReadOnlyList<int>> Remapping;
+
         internal void Apply(BuildContext context)
         {
+            Remapping?.Invoke(Renderer, SlotMap);
             if (RemovesGeometry)
             {
                 var mesh = Object.Instantiate(SourceMesh);

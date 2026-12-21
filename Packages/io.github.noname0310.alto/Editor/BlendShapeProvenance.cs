@@ -492,6 +492,43 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             entries[destination] = entry;
         }
 
+        // A reducer may eliminate every affected vertex. In a whole-avatar
+        // scope we can test the current buffers for zero effect independently
+        // of vertex ancestry. This grants no baking permission to unknown data.
+        internal void RecheckReducedOutputs(SkinnedMeshRenderer renderer, Mesh source)
+        {
+            if (!earlyLocked || wholeAvatarRule == null || !wholeAvatarRule.RemoveIneffective ||
+                renderer == null || source == null || renderer.sharedMesh == source) return;
+            var mesh = renderer.sharedMesh;
+            if (mesh == null || !mesh.isReadable || mesh.vertexCount >= source.vertexCount ||
+                mesh.blendShapeCount == 0 || mesh.blendShapeCount != source.blendShapeCount) return;
+            ObserveExclusions();
+            if (authoredExclusions || avatarRoot == null || !renderer.transform.IsChildOf(avatarRoot) ||
+                ALTOPlugin.IsEditorOnly(renderer.transform) || entries.TryGetValue(renderer, out var entry) && Current(entry, mesh)) return;
+            var effects = new BlendShapeEffectAnalysis(mesh, observeAllVertices: true);
+            var shapes = new Dictionary<string, Rule>(StringComparer.Ordinal);
+            for (int i = 0; i < mesh.blendShapeCount; i++)
+            {
+                string name = mesh.GetBlendShapeName(i);
+                if (source.GetBlendShapeName(i) != name) return;
+                shapes[name] = effects.HasEffect(i) ? null : wholeAvatarRule;
+            }
+            if (shapes.Values.Any(rule => rule != null)) RecordExternalMapping(renderer, shapes);
+        }
+
+        // Only an external mapping callback that accounts for every surviving
+        // source channel may publish new permissions. Unknown inputs veto a
+        // shared output even if all the other contributors are optimizable.
+        internal void RecordExternalMapping(SkinnedMeshRenderer renderer, Dictionary<string, Rule> shapes)
+        {
+            if (!Captured || renderer == null || renderer.sharedMesh == null) return;
+            var mesh = renderer.sharedMesh;
+            if (mesh.blendShapeCount != shapes.Count || !mesh.isReadable) return;
+            for (int i = 0; i < mesh.blendShapeCount; i++)
+                if (!shapes.ContainsKey(mesh.GetBlendShapeName(i))) return;
+            entries[renderer] = CreateEntry(mesh, shapes);
+        }
+
         internal void RecordOptimization(OptimizationPlan plan, Mesh output)
         {
             if (!entries.TryGetValue(plan.Renderer, out var old) || !Current(old, plan.Source)) return;

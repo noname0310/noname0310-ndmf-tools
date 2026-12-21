@@ -260,7 +260,9 @@ namespace Noname.AvatarTools.Tests
             var context = new BuildContext(root, null); MaterialOptimizationPass.Capture(context);
             var state = new MaterialAtlasState { Settings = atlas, Scope = OptimizationBuildScope.Capture(atlas, root) };
             using var registry = new ObjectRegistryScope(context.ObjectRegistry);
-            EarlyMaterialConversion.Apply(context, state);
+            state.Early = EarlyMaterialConversion.Apply(context, state);
+            // Texture baking is deferred until the atlas has selected its live inputs.
+            state.Early.BakeInputs(context, new[] { renderer });
             Own(renderer.sharedMaterial);
             var texture = renderer.sharedMaterial.GetTexture("_MainTex");
             if (texture != source.GetTexture("_MainTex")) Own(texture);
@@ -288,7 +290,9 @@ namespace Noname.AvatarTools.Tests
             var context = new BuildContext(root, null); MaterialOptimizationPass.Capture(context);
             var state = new MaterialAtlasState { Settings = atlas, Scope = OptimizationBuildScope.Capture(atlas, root) };
             using var registry = new ObjectRegistryScope(context.ObjectRegistry);
-            EarlyMaterialConversion.Apply(context, state);
+            state.Early = EarlyMaterialConversion.Apply(context, state);
+            // Texture baking is deferred until the atlas has selected its live inputs.
+            state.Early.BakeInputs(context, new[] { renderer });
             var converted = Own(renderer.sharedMaterial); Own(converted.GetTexture("_MainTex"));
             Assert.That(converted.GetTexture("_MainTex"), Is.Not.SameAs(source.GetTexture("_MainTex")), "The main texture must actually be baked.");
             Assert.That(converted.GetTexture(destinationProperty), Is.SameAs(source.GetTexture(sourceProperty)), "An explicit secondary mapping still selects its original input.");

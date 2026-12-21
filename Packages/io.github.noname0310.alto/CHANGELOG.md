@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.47
+
+- Preserve animations, facial expressions and removal masks through AAO mesh merges, BlendShape renaming and freezing. ALTO tracks which inputs contribute to each merged shape so it can safely optimize the result.
+- Keep the original pose for **AAO Remove Mesh In Box** and preserve the exclusion masks used by **Prefabulous Generate Twist Bones**.
+- Update AAO mask, UV tile and Toon Lit material selections when ALTO removes earlier material slots.
+- Remove BlendShapes that no longer affect any vertices after Meshia simplification when the whole avatar is in scope and no explicit exclusions apply.
+
 ## 0.0.46
 
 - Fix a build issue where early BlendShape optimization could leave unwanted triangles on an avatar. ALTO now preserves the BlendShapes needed by **AAO Remove Mesh By BlendShape** until AAO has used them, including through nested mesh merges.

@@ -188,7 +188,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
         public void SharedNativeVertexProgramsServePositionAndNonFiniteProofsOnce(bool nonFiniteFirst)
         {
             RequireD3DAnalysis();
-            string directory = NonFiniteShader("ShadowRecovery", out var material);
+            // The test counts native work. Identical project tiers can legitimately
+            // share a program unless the shader explicitly requests tier variants.
+            string directory = NonFiniteShader("ShadowRecovery", out var material, tierVariants: true);
             try
             {
                 NonFiniteFixture(); renderer.sharedMaterial = material;
@@ -256,9 +258,11 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                     var code = new System.Text.StringBuilder("Shader \"Hidden/ALTO/CompleteWorkload/" +
                         Path.GetFileName(directory) + "/" + shaderIndex + "\" {\n" +
                         "Properties { _IndexEffect (\"Gate\", Float) = 0 }\nSubShader {\n");
+                    // Force distinct tiers so this fixture still exceeds 128 actual
+                    // compiles even when all project tiers have identical defines.
                     for (int pass = 0; pass < passCount; pass++)
                         code.Append("Pass { Name \"PROBE" + pass + "\"\nHLSLPROGRAM\n" +
-                            "#pragma target 4.5\n#pragma vertex vert\n#pragma fragment frag\n" +
+                            "#pragma target 4.5\n#pragma hardware_tier_variants d3d11\n#pragma vertex vert\n#pragma fragment frag\n" +
                             "float _IndexEffect;\n" +
                             "float4 vert(float4 p:POSITION,uint id:SV_VertexID):SV_POSITION {\n" +
                             "if(_IndexEffect!=0) p.x+=(id%2)*0.01; return p; }\n" +

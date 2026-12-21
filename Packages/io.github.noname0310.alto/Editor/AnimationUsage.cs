@@ -30,6 +30,9 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal AnimatorReachability Reachability;
         internal int ClipCount => clipIds.Count;
 
+        internal IEnumerable<string> BoundShapes(SkinnedMeshRenderer renderer) =>
+            usages.TryGetValue(renderer, out var shapes) ? shapes.Keys : Array.Empty<string>();
+
         internal IReadOnlyList<CurveUse> Get(SkinnedMeshRenderer renderer, string name)
             => usages.TryGetValue(renderer, out var shapes) && shapes.TryGetValue(name, out var uses)
                 ? uses : Array.Empty<CurveUse>();

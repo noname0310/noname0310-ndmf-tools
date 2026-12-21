@@ -1,4 +1,6 @@
+using System.Linq;
 using nadena.dev.ndmf;
+using UnityEngine;
 using Noname.AvatarTools.AnimatorOptimization;
 using Noname.AvatarTools.BlendShapeOptimization;
 using Noname.AvatarTools.Expressions;
@@ -63,10 +65,24 @@ namespace Noname.AvatarTools.Build
             OptimizationSession.Step(context, "material optimization input capture", AnalysisDomain.None, MaterialOptimizationPass.Prepare);
             OptimizationSession.Step(context, "physics optimization input capture", AnalysisDomain.None, PhysBoneOptimizationPass.Prepare);
             OptimizationSession.Step(context, "atlas selection input capture", AnalysisDomain.None, MaterialAtlasPass.CaptureInputs);
+            var shapes = context.GetState<OptimizationState>();
+            shapes.Pending?.BeforeExternal?.Invoke(context.AvatarRootObject, shapes.Provenance);
+            if (shapes.Pending == null) return;
+            shapes.Pending.BeforeExternal = null;
+            foreach (var renderer in MeshReductionBackend.OtherReductionTargets
+                         .SelectMany(targets => targets(context.AvatarRootObject)).OfType<SkinnedMeshRenderer>().Distinct())
+            {
+                var source = renderer != null ? renderer.sharedMesh : null;
+                if (source != null && source.blendShapeCount != 0)
+                    shapes.Pending.AfterExternal += () => shapes.Provenance.RecheckReducedOutputs(renderer, source);
+            }
         });
 
         internal static void AfterExternalOptimizers(BuildContext context) => OptimizationSession.RunBoundary(context, "after external optimizers", () =>
         {
+            var shapes = context.GetState<OptimizationState>();
+            shapes.Pending?.AfterExternal?.Invoke();
+            shapes.Pending = null;
             MaterialAtlasPass.CaptureMappedInputs(context);
             OptimizationSession.StepChanges(context, "late generated output filtering", AnalysisDomain.ExternalInputs | AnalysisDomain.Hierarchy |
                 AnalysisDomain.Animation | AnalysisDomain.Physics | AnalysisDomain.Meshes | AnalysisDomain.Materials, GeneratedOutputFilterPass.ApplyChanges);

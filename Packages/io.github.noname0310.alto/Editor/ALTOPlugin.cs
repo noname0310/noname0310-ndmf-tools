@@ -48,6 +48,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
     {
         internal readonly List<ScopeSettings> Scopes = new();
         internal readonly BlendShapeProvenance Provenance = new();
+        internal PendingBlendShapeInputs Pending;
     }
 
     // Build-time readers consume the original name and delta, even for a
@@ -58,10 +59,17 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal static event Action<GameObject, PendingBlendShapeInputs> Collect;
         private readonly Dictionary<SkinnedMeshRenderer, HashSet<string>> inputs = new();
 
-        internal static PendingBlendShapeInputs Read(GameObject avatar)
+        private readonly HashSet<SkinnedMeshRenderer> poseReaders = new();
+        internal Action<GameObject, BlendShapeProvenance> BeforeExternal;
+        internal Action AfterExternal;
+        private AnimationUsage Usage { get; set; }
+        internal bool PreserveMmd { get; private set; }
+
+        internal static PendingBlendShapeInputs Read(GameObject avatar, AnimationUsage usage = null, bool preserveMmd = true)
         {
-            var result = new PendingBlendShapeInputs();
+            var result = new PendingBlendShapeInputs { Usage = usage, PreserveMmd = preserveMmd };
             Collect?.Invoke(avatar, result);
+            result.Usage = null;
             return result;
         }
 
@@ -72,6 +80,16 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                 inputs.Add(renderer, names = new HashSet<string>(StringComparer.Ordinal));
             names.Add(name);
         }
+
+        internal HashSet<string> OutputReaders(SkinnedMeshRenderer renderer)
+        {
+            var names = ALTOPlugin.ProtectedNames(renderer, renderer.GetComponentInParent<VRCAvatarDescriptor>(true), PreserveMmd);
+            if (Usage != null) names.UnionWith(Usage.BoundShapes(renderer));
+            return names;
+        }
+
+        internal void RequireInitialPose(SkinnedMeshRenderer renderer) => poseReaders.Add(renderer);
+        internal bool ReadsInitialPose(SkinnedMeshRenderer renderer) => poseReaders.Contains(renderer);
 
         internal void Protect(SkinnedMeshRenderer renderer, HashSet<string> preserve)
         {
@@ -124,6 +142,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             InPhase(BuildPhase.Resolving).AfterPlugin("nadena.dev.modular-avatar")
                 .RunReported("Capture occlusion removal settings", OcclusionPass.Capture);
             InPhase(BuildPhase.Optimizing)
+                // Its optional Optimizing pass reads shape deltas as vertex masks.
+                .AfterPlugin("dev.hai-vr.prefabulous.universal.GenerateTwistBones")
                 .BeforePlugin("com.anatawa12.avatar-optimizer")
                 .BeforePlugin("net.rs64.tex-trans-tool")
                 .BeforePlugin("Meshia.MeshSimplification.Ndmf.Editor.NdmfPlugin")
@@ -214,9 +234,10 @@ namespace Noname.AvatarTools.BlendShapeOptimization
 
         internal static void Apply(BuildContext context)
         {
-            foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeBlendShapes>(true))
-                Object.DestroyImmediate(component);
             ApplyWithCurrentServices(context, late: false);
+            if (context.GetState<OptimizationState>().Pending?.BeforeExternal == null)
+                foreach (var component in context.AvatarRootObject.GetComponentsInChildren<ALTOTraceAndOptimizeBlendShapes>(true))
+                    Object.DestroyImmediate(component);
         }
 
         internal static void PrepareInputs(BuildContext context)
@@ -296,7 +317,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             var constants = index?.ConstantOutputs;
             var poseReaders = index != null ? InitialPoseReaders.Analyze(avatar, animations: index) : null;
             var plans = new List<OptimizationPlan>();
-            var pending = late ? null : PendingBlendShapeInputs.Read(avatar);
+            var pending = late ? null : PendingBlendShapeInputs.Read(avatar, usage, state.Scopes.Any(s => s.Mmd));
+            if (!late) state.Pending = pending;
             var cancellationGroups = new Dictionary<OptimizationPlan, HashSet<ShapeGroup>>();
             foreach (var (renderer, rules) in eligible)
             {
@@ -330,7 +352,8 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     var part = OptimizationPlan.Create(renderer, usage, rule.MergeProportional, preserve,
                         clip => rule.Scopes.All(s => exclusions[s].Matches(clip)), rule.IgnoreUnreachable, rule.RemoveIneffective,
                         observeAll, rule.FreezeConstants ? constants : null,
-                        rule.AllowInitialChanges && initialization?.AllowsInitialValueChanges(renderer.transform) == true &&
+                        pending?.ReadsInitialPose(renderer) != true && rule.AllowInitialChanges &&
+                        initialization?.AllowsInitialValueChanges(renderer.transform) == true &&
                         poseReaders?.DeformedCullingBounds.Contains(renderer) != true, effects,
                         rule.AllowsNumericalDifferences(NumericalOptimization.BlendShapes) &&
                         initialization?.AllowsSmallNumericalDifferences(renderer.transform, NumericalOptimization.BlendShapes) == true &&

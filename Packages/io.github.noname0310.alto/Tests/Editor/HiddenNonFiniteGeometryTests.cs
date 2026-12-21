@@ -24,7 +24,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
     public sealed partial class BlendShapeOptimizationTests
     {
-        private string NonFiniteShader(string mode, out Material material)
+        private string NonFiniteShader(string mode, out Material material, bool tierVariants = false)
         {
             string directory = "Assets/__ALTONonFinite_" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(directory);
@@ -61,6 +61,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
                 _ => "return UnityObjectToClipPos(v.p);"
             };
             string Pass(string value) => "Pass { Cull Off ZWrite Off ZTest Always\nHLSLPROGRAM\n" +
+                (tierVariants ? "#pragma hardware_tier_variants d3d11\n" : "") +
                 (mode == "KeywordClamp" ? "#pragma multi_compile_vertex _ ALTO_CLAMP_POSITION\n" : "") +
                 "#pragma target 4.5\n#pragma vertex vert\n#pragma fragment frag\n#include \"UnityCG.cginc\"\n" +
                 "float _Gate; float4 _Positions[8]; struct V{" + (mode == "ReducedPrecision" ? "min16float4" : "float4") +
