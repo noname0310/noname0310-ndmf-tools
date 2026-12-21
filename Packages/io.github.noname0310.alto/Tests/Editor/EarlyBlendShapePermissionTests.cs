@@ -11,6 +11,65 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
 {
     public sealed partial class BlendShapeOptimizationTests
     {
+#if NONAME_TEST_AAO
+        [Test]
+        public void EarlyBlendShapes_RemovalMasksSurviveOnlyUntilTheExternalPass()
+        {
+            var input = Mesh("Remove", "Second", "Unrelated");
+            renderer.SetBlendShapeWeight(0, 100);
+            var context = LateShapeContext();
+            // Late generators can add rules after ALTO has captured its scopes.
+            var first = renderer.gameObject.AddComponent<Anatawa12.AvatarOptimizer.RemoveMeshByBlendShape>();
+            first.Initialize(1);
+            first.ShapeKeys.Add("Remove");
+            var second = renderer.gameObject.AddComponent<Anatawa12.AvatarOptimizer.RemoveMeshByBlendShape>();
+            second.Initialize(1);
+            second.ShapeKeys.Add("Second");
+            var entries = LateShapeEntries(Controller(Clip()));
+            ALTOPlugin.ApplyCurrent(root, entries, null, new ResolvedParameterPolicy(),
+                context.GetState<OptimizationState>(), context.GetState<OptimizationPolicy>(),
+                context.GetState<OptimizationBuildReport>(), value => Track(value), false);
+            Assert.AreEqual(2, renderer.sharedMesh.blendShapeCount);
+            Assert.AreEqual(0, renderer.sharedMesh.GetBlendShapeIndex("Remove"));
+            Assert.AreEqual(1, renderer.sharedMesh.GetBlendShapeIndex("Second"));
+            Assert.AreEqual(100, renderer.GetBlendShapeWeight(0));
+            CollectionAssert.AreEqual(input.vertices, renderer.sharedMesh.vertices);
+            Assert.IsNull(renderer.GetComponent<BlendShapeOptimizationExclude>());
+            CollectionAssert.AreEquivalent(new[] { "Remove" }, first.ShapeKeys);
+            CollectionAssert.AreEquivalent(new[] { "Second" }, second.ShapeKeys);
+            Object.DestroyImmediate(first);
+            Object.DestroyImmediate(second);
+            LateShapes(context, entries);
+            Assert.AreEqual(0, renderer.sharedMesh.blendShapeCount);
+        }
+
+        [Test]
+        public void EarlyBlendShapes_NestedMergeUsesRendererScopedRemovalInputs()
+        {
+            Mesh("Mask", "Other");
+            var first = PolicyChild("First").AddComponent<Anatawa12.AvatarOptimizer.MergeSkinnedMesh>();
+            first.Initialize(2);
+            first.SourceSkinnedMeshRenderers.Add(renderer);
+            var last = PolicyChild("Last").AddComponent<Anatawa12.AvatarOptimizer.MergeSkinnedMesh>();
+            last.Initialize(2);
+            last.SourceSkinnedMeshRenderers.Add(first.GetComponent<SkinnedMeshRenderer>());
+            var selector = last.gameObject.AddComponent<Anatawa12.AvatarOptimizer.RemoveMeshByBlendShape>();
+            selector.Initialize(1);
+            selector.ShapeKeys.Add("5_First__6_Avatar__Mask");
+            var other = PolicyChild("Unaffected").AddComponent<SkinnedMeshRenderer>();
+            other.sharedMesh = renderer.sharedMesh;
+            last.gameObject.SetActive(false);
+            var pending = PendingBlendShapeInputs.Read(root);
+            var names = new System.Collections.Generic.HashSet<string>();
+            pending.Protect(renderer, names);
+            Assert.IsTrue(names.Contains("Mask"));
+            Assert.IsFalse(names.Contains("Other"));
+            names.Clear();
+            pending.Protect(other, names);
+            Assert.IsEmpty(names);
+        }
+#endif
+
         [Test]
         public void EarlyBlendShapes_EmptyFirstBoundaryStillLocksUnknownLateInputs()
         {

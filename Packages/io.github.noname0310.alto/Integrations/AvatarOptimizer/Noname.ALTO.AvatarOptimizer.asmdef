@@ -1,6 +1,6 @@
 {
   "name": "Noname.ALTO.AvatarOptimizer",
-  "references": ["Noname.ALTO", "Noname.ALTO.Editor", "nadena.dev.ndmf", "com.anatawa12.avatar-optimizer.api.editor"],
+  "references": ["Noname.ALTO", "Noname.ALTO.Editor", "nadena.dev.ndmf", "com.anatawa12.avatar-optimizer.api.editor", "com.anatawa12.avatar-optimizer.runtime"],
   "includePlatforms": ["Editor"],
   "autoReferenced": true,
   "defineConstraints": ["NONAME_AVATAR_OPTIMIZER"],

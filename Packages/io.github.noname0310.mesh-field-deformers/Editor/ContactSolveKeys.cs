@@ -113,6 +113,8 @@ namespace Noname.AvatarTools.Editor
                     Stream(ref h, shell.Fitted);
                     Stream(ref h, shell.Delta);
                     Stream(ref h, shell.Pressure);
+                    // Released garments reproject for the final residual check.
+                    Stream(ref h, shell.Branches);
                     shell.Field?.AppendTraversal(ref h);
                 }
                 outside[j] = h;
@@ -120,6 +122,7 @@ namespace Noname.AvatarTools.Editor
                 {
                     var set = inputs.Projected[i][j];
                     var source = Sample(set.Body);
+                    if (release) Stream(ref source, set.Body.Branches);
                     Stream(ref source, set.Planes);
                     contacts[i, j] = source;
                 }

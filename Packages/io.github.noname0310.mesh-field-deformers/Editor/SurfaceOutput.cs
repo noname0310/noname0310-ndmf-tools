@@ -45,6 +45,7 @@ namespace Noname.AvatarTools.Editor
         internal readonly SMR Original, Renderer;
         internal readonly Mesh Source;
         internal Transform[] HiddenPalette;
+        internal Transform[] SkinAliases;
         internal ContactSkin Skin;
         internal bool DrivesFollowers;
         private Mesh retained;

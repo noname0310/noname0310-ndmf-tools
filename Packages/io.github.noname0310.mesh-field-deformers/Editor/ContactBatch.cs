@@ -77,7 +77,7 @@ namespace Noname.AvatarTools.Editor
 
         internal ContactBatch(ContactGroup group, Transform root, int serial,
                               AnimatorServicesContext services = null, Dictionary<SMR, SMR> proxies = null,
-                              ComputeContext preview = null)
+                              ComputeContext preview = null, ContactSkinBindings bindings = null)
         {
             this.group = group;
             c = group.First;
@@ -87,7 +87,7 @@ namespace Noname.AvatarTools.Editor
             this.serial = serial;
             this.preview = preview;
             foreach (var profile in group.Members)
-                rigs.Add(profile, new ContactRig(root, profile, preview));
+                rigs.Add(profile, new ContactRig(root, profile, preview, proxies, bindings));
             bool Valid(SMR r)
             {
                 var surface = ContactGroup.ResolveSurface(r, root, proxies);
@@ -115,7 +115,8 @@ namespace Noname.AvatarTools.Editor
             if (inners.Intersect(outers).Any())
                 throw new InvalidOperationException("Contact Deformation cannot use the same mesh on both sides.");
             animation = new ContactAnimation(c, root, inners, outers, services, proxies != null, group);
-            SurfaceOutput Wrap(SMR r) => new SurfaceOutput(r, proxies == null ? r : proxies[r]);
+            SurfaceOutput Wrap(SMR r) => new SurfaceOutput(r, proxies == null ? r : proxies[r])
+                { SkinAliases = bindings?.Aliases(r) };
             inside = inners.Where(r => c.LayerOf(r) == 0 || animation.Groups.ContainsKey(r)).Select(Wrap).ToArray();
             layers = inside.Select(o => c.LayerOf(o.Original)).ToArray();
             gates = inside.Select(o => animation.Groups.TryGetValue(o.Original, out int gate) ? gate : 0).ToArray();
@@ -543,11 +544,12 @@ namespace Noname.AvatarTools.Editor
                             for (int v = 0; v < pins.Length; v++)
                                 pins[v] = Mathf.Max(pins[v], other[i].Pin[v]);
                     fields.Add(new ContactWeightField(inside[i], input, layers[i], gates[i],
-                                                       c.GetFitGapMm(inside[i].Original), baseline, pins));
+                                                       c.GetFitGapMm(inside[i].Original), baseline, pins, rigs[c].BoneField));
                 }
                 for (int j = 0; j < outside.Length; j++)
                     fields.Add(new ContactWeightField(outside[j], shells[j].PreviewSurface, int.MaxValue,
-                                                       shells[j].Group, profiles[j].ClearanceMm, baseline));
+                                                       shells[j].Group, profiles[j].ClearanceMm, baseline,
+                                                       boneField: rigs[profiles[j]].BoneField));
                 ContactWeightField.Solve(fields, animation);
                 WeightMilliseconds += timer.ElapsedMilliseconds;
             }

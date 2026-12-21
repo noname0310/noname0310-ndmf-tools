@@ -1,6 +1,7 @@
 {
   "name": "Noname.ALTO.Tests",
-  "references": ["Noname.ALTO", "Noname.ALTO.Editor", "Noname.ALTO.TestFixtures", "nadena.dev.ndmf", "nadena.dev.ndmf.runtime", "nadena.dev.ndmf.vrchat"],
+  "references": ["Noname.ALTO", "Noname.ALTO.Editor", "Noname.ALTO.TestFixtures", "nadena.dev.ndmf", "nadena.dev.ndmf.runtime", "nadena.dev.ndmf.vrchat", "com.anatawa12.avatar-optimizer.runtime"],
+  "versionDefines": [{"name": "com.anatawa12.avatar-optimizer", "expression": "[1.8.0,2.0.0)", "define": "NONAME_TEST_AAO"}],
   "includePlatforms": ["Editor"],
   "optionalUnityReferences": ["TestAssemblies"],
   "overrideReferences": true,

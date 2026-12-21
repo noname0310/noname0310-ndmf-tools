@@ -14,6 +14,7 @@ namespace Noname.AvatarTools.Editor
         private readonly BoneWeight1[] source;
         private readonly BoneWeight1[][] edits;
         private readonly int[] spaces;
+        private readonly bool[] readOnlySlots;
         private readonly Transform[] bones;
         private readonly Dictionary<Transform, int> slots = new();
         private readonly int limit;
@@ -32,24 +33,34 @@ namespace Noname.AvatarTools.Editor
                 return null;
             var original = output.Original.bones;
             var matrices = mesh.bindposes;
+            bool[] readOnly = null;
             for (int i = 0; i < bones.Length; i++)
             {
-                if (bones[i] == null || output.HiddenPalette != null && bones[i] != output.HiddenPalette[i])
+                var alias = output.SkinAliases?.Length == bones.Length ? output.SkinAliases[i] : null;
+                if (bones[i] == null || alias == null && output.HiddenPalette != null && bones[i] != output.HiddenPalette[i])
                 {
                     bones[i] = null;
                     continue;
                 }
                 matrices[i] = bones[i].localToWorldMatrix * matrices[i];
-                if (original.Length == bones.Length)
+                if (alias != null)
+                {
+                    // Read a visibility split as its joint, but never transfer its
+                    // toggle to a neighbour or replace it on the actual mesh.
+                    (readOnly ??= new bool[bones.Length])[i] = true;
+                    bones[i] = alias;
+                }
+                else if (original.Length == bones.Length)
                     bones[i] = SkinnedSurface.BindingBone(original[i], bones[i]);
             }
-            return new ContactSkin(bones, matrices, counts, weights.ToArray(), SkinnedSurface.InfluenceLimit(r));
+            return new ContactSkin(bones, matrices, counts, weights.ToArray(), SkinnedSurface.InfluenceLimit(r), readOnly);
         }
 
         private ContactSkin(Transform[] bones, Matrix4x4[] matrices, NativeArray<byte> counts, BoneWeight1[] source,
-                            int limit)
+                            int limit, bool[] readOnly)
         {
             this.bones = bones;
+            readOnlySlots = readOnly;
             this.source = source;
             this.limit = Mathf.Min(limit, 4);
             starts = new int[counts.Length + 1];
@@ -120,13 +131,13 @@ namespace Noname.AvatarTools.Editor
                 {
                     var bone = donor.bones[i];
                     if (donor.spaces[i] >= 0 && donor.slots[bone] >= 0 && target.slots.TryGetValue(bone, out int j)
-                        && j >= 0)
+                        && j >= 0 && target.readOnlySlots?[j] != true)
                         Destination[i] = j;
                 }
                 for (int j = 0; j < Shared.Length; j++)
                 {
                     var bone = target.bones[j];
-                    Shared[j] = target.spaces[j] >= 0 && target.slots[bone] >= 0 &&
+                    Shared[j] = target.spaces[j] >= 0 && target.readOnlySlots?[j] != true && target.slots[bone] >= 0 &&
                                 donor.slots.TryGetValue(bone, out int slot) && slot >= 0;
                 }
             }
@@ -156,7 +167,7 @@ namespace Noname.AvatarTools.Editor
             for (int k = 0; k < count; k++)
             {
                 int slot = id[k] = prior[k].boneIndex;
-                if ((uint)slot >= spaces.Length || spaces[slot] < 0)
+                if ((uint)slot >= spaces.Length || spaces[slot] < 0 || readOnlySlots?[slot] == true)
                     return;
                 initial[k] = prior[k].weight;
             }
@@ -199,7 +210,7 @@ namespace Noname.AvatarTools.Editor
                             oldMass += initial[j];
                             newMass += goal[j];
                         }
-                    if (newMass > 1e-6f)
+                    if (newMass > 1e-6f && oldMass > 0)
                     {
                         // Keep the relative split of duplicate, compatible slots.
                         float same = 0, desired = 0;
@@ -210,7 +221,12 @@ namespace Noname.AvatarTools.Editor
                                 desired += goal[j];
                             }
                         float fraction = same > 0 ? value / same : 1;
-                        value = Mathf.Lerp(value, desired * fraction * (oldMass / newMass), strength);
+                        // An unmapped donor influence is unknown. Fill only the
+                        // covered part of this bind space, leaving the remainder
+                        // in its original proportions. A tiny residual weight
+                        // must not become the only influence on a glove vertex.
+                        float covered = Mathf.Min(oldMass, newMass);
+                        value += strength * (desired * fraction * (covered / newMass) - value * (covered / oldMass));
                     }
                 }
                 change = Mathf.Max(change, Mathf.Abs(value - initial[k]));

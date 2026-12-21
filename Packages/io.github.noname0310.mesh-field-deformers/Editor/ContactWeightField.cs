@@ -12,13 +12,16 @@ namespace Noname.AvatarTools.Editor
         private readonly SurfaceOutput output;
         private readonly SurfaceGraph graph;
         private readonly ContactSkin skin;
+        private readonly ContactBoneField boneField;
+        private readonly ContactBranch[] branches;
         private readonly float[] pins;
         private readonly int layer, gate;
         private readonly float gap;
         private readonly Dictionary<(SurfaceOutput, int), Vector3[]> terms;
 
         internal ContactWeightField(SurfaceOutput output, ContactSurface surface, int layer, int gate, float gapMm,
-                                    Dictionary<(SurfaceOutput, int), Vector3[]> terms, float[] sharedPins = null)
+                                    Dictionary<(SurfaceOutput, int), Vector3[]> terms, float[] sharedPins = null,
+                                    ContactBoneField boneField = null)
         {
             this.output = output;
             this.layer = layer;
@@ -26,6 +29,8 @@ namespace Noname.AvatarTools.Editor
             this.terms = terms;
             gap = Mathf.Max(0, gapMm) * .001f;
             graph = surface.G.Unfitted ?? surface.G;
+            this.boneField = boneField;
+            branches = boneField?.Sample(graph, output.Original);
             pins = sharedPins ?? surface.Pin;
             if (graph.HasSurface)
                 skin = ContactSkin.Read(output);
@@ -80,7 +85,7 @@ namespace Noname.AvatarTools.Editor
                 if (target.skin == null)
                     continue;
                 int mask = target.gate | animation.Compatible(target.gate, animation.InitialMask);
-                var supports = new List<(Support, ContactSkin.Map)>();
+                var supports = new List<(Support, ContactSkin.Map, ContactBranch[])>();
                 foreach (var lower in stack)
                 {
                     if (lower.layer >= target.layer)
@@ -94,7 +99,10 @@ namespace Noname.AvatarTools.Editor
                     if (!cache.TryGetValue((lower, key), out var support))
                         cache.Add((lower, key), support = new Support(lower, key));
                     if (support.Field != null)
-                        supports.Add((support, new ContactSkin.Map(target.skin, support.Source)));
+                        // Branch labels are local to one profile. Sample both
+                        // surfaces in the receiving profile's label space.
+                        supports.Add((support, new ContactSkin.Map(target.skin, support.Source),
+                                      target.boneField?.Sample(lower.graph, lower.output.Original)));
                 }
                 target.Solve(target.Positions(mask), supports);
                 target.skin.Scatter(target.graph.Rep);
@@ -147,7 +155,7 @@ namespace Noname.AvatarTools.Editor
                     skin.Fit(i, self, triangles, samples[i].face, samples[i].bary, 1 - pins[i], scratch);
         }
 
-        private void Solve(Vector3[] fitted, List<(Support, ContactSkin.Map)> supports)
+        private void Solve(Vector3[] fitted, List<(Support, ContactSkin.Map, ContactBranch[])> supports)
         {
             Slide(fitted);
             if (supports.Count == 0)
@@ -177,6 +185,10 @@ namespace Noname.AvatarTools.Editor
                         if (!(facing > .25f))
                             continue;
                         int a = s.Faces[t * 3], b = s.Faces[t * 3 + 1], c = s.Faces[t * 3 + 2];
+                        var donor = supports[j].Item3;
+                        if (branches != null && donor != null &&
+                            branches[i].Conflicts(ContactBranch.Sample(donor[a], donor[b], donor[c], at)))
+                            continue;
                         Vector3 point = s.Points[a] * at.x + s.Points[b] * at.y + s.Points[c] * at.z;
                         float separation = Vector3.Dot(fitted[i] - point, normal);
                         if (separation < -.0001f)
@@ -195,7 +207,7 @@ namespace Noname.AvatarTools.Editor
                     }
                     if (index < 0)
                         continue;
-                    var (support, map) = supports[index];
+                    var (support, map, _) = supports[index];
                     skin.Fit(i, map, support.Faces, face, bary, strength * (1 - pins[i]), scratch);
                 }
             });

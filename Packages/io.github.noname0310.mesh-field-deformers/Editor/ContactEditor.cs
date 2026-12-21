@@ -343,6 +343,9 @@ namespace Noname.AvatarTools.Editor
                     Field("TreatPhysBonesAsSoft", "Treat PhysBone regions as soft");
                     if (P("TreatPhysBonesAsSoft").boolValue)
                         Field("PhysBoneInfluence");
+                    Field("FilterContactByBoneWeights", "Filter contact by bone weights",
+                          "Use shared bones to keep pressure on the intended part of the body, such as one finger " +
+                          "inside a glove. Disable for intentional pressure across branches. Does not change weights.");
                     Field("SoftBones");
                     Field("RigidBones");
                 }

@@ -37,9 +37,10 @@ namespace Noname.AvatarTools.Editor
             {
                 var c = group.First;
                 var watch = System.Diagnostics.Stopwatch.StartNew();
+                var preparation = context.GetState<ContactPreparation>();
                 var batch = new ContactBatch(group, context.AvatarRootTransform, serial++,
-                                             context.Extension<AnimatorServicesContext>());
-                context.GetState<ContactPreparation>().Plans.TryGetValue(c, out batch.Prepared);
+                                             context.Extension<AnimatorServicesContext>(), bindings: preparation.Bindings);
+                preparation.Plans.TryGetValue(c, out batch.Prepared);
                 batch.Run();
                 ContactPreparation.Commit(context, batch);
                 Debug.Log(

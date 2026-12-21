@@ -16,6 +16,7 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<Transform, Segment> segments = new Dictionary<Transform, Segment>();
         private readonly Dictionary<Transform, Segment> segmentCache = new Dictionary<Transform, Segment>();
         private readonly ContactDeformation settings;
+        internal readonly ContactBoneField BoneField;
 
         private readonly struct Segment
         {
@@ -30,9 +31,13 @@ namespace Noname.AvatarTools.Editor
 
         internal ContactRig(Transform avatar, ContactDeformation c) : this(avatar, c, null) { }
 
-        internal ContactRig(Transform avatar, ContactDeformation c, ComputeContext context)
+        internal ContactRig(Transform avatar, ContactDeformation c, ComputeContext context,
+                            Dictionary<SkinnedMeshRenderer, SkinnedMeshRenderer> proxies = null,
+                            ContactSkinBindings bindings = null)
         {
             settings = c;
+            if (c.FilterContactByBoneWeights)
+                BoneField = new ContactBoneField(avatar, c, context, proxies, bindings);
             var animator = avatar.GetComponent<Animator>();
             if (c.UseHumanoidJointProtection && animator != null && animator.avatar != null &&
                 animator.avatar.isValid && animator.isHuman)
@@ -155,10 +160,13 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        private static Transform[] BindingBones(SurfaceGraph g, SkinnedMeshRenderer original)
+        private static Transform[] BindingBones(SurfaceGraph g, SkinnedMeshRenderer original) =>
+            BindingBones(g.Renderer, original);
+
+        internal static Transform[] BindingBones(SkinnedMeshRenderer renderer, SkinnedMeshRenderer original)
         {
-            var bones = g.Renderer.bones;
-            if (original == null || original == g.Renderer)
+            var bones = renderer.bones;
+            if (original == null || original == renderer)
                 return bones;
             var source = original.bones;
             if (source.Length != bones.Length)

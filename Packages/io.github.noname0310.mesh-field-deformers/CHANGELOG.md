@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.10
+
+- Fix spikes in fitted clothing when joints bend. **Contact Deformation** now accounts for bones generated to hide parts of a mesh and keeps the original weight proportions where a sample only partially matches the clothing rig.
+- Add **Filter contact by bone weights** to Contact Deformation. This option is on by default and helps prevent pressure from crossing between neighbouring fingers or other separate bone branches.
+
 ## 0.0.9
 
 - Speed up **Contact Deformation** builds for animated clothing and layered outfits. Reuse unchanged garment fits, surface data and shading inputs while preserving intermediate BlendShape frames.

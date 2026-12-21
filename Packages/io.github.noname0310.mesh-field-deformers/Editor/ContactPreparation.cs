@@ -8,6 +8,69 @@ using nadena.dev.modular_avatar.core;
 
 namespace Noname.AvatarTools.Editor
 {
+    // A section toggle can split an existing skin slot into a visible and a
+    // switchable copy. Track the palette across the generator boundary, even
+    // when subdivision is off. Never fold an authored joint just because its
+    // current pose coincides with its parent.
+    internal sealed class ContactSkinBindings
+    {
+        private readonly Dictionary<SMR, Transform[]> original = new();
+        private readonly Dictionary<SMR, Transform[]> resolved = new();
+
+        internal void Capture(ContactGroup group)
+        {
+            foreach (var r in group.Inner) Remember(r);
+            foreach (var r in group.Owners.Keys) Remember(r);
+            foreach (var r in group.FollowerSources.Keys) Remember(r);
+
+            void Remember(SMR r)
+            {
+                if (r != null && r.sharedMesh != null && !original.ContainsKey(r))
+                    original.Add(r, r.bones);
+            }
+        }
+
+        // Only use a generated slot for sampling if it duplicates the original
+        // bind pose and follows that exact joint through neutral transforms.
+        // The original slot can be unused after the split.
+        internal Transform[] Aliases(SMR r)
+        {
+            if (!original.TryGetValue(r, out var before)) return null;
+            if (resolved.TryGetValue(r, out var result)) return result;
+            var mesh = r.sharedMesh;
+            if (mesh != null && mesh.bindposeCount > before.Length)
+            {
+                var bones = r.bones;
+                if (bones.Length == mesh.bindposeCount)
+                {
+                    var bind = mesh.bindposes;
+                    var sources = new Dictionary<Transform, int>();
+                    for (int i = 0; i < before.Length; i++)
+                        if (before[i] != null && before[i] == bones[i] && !sources.TryAdd(before[i], i) &&
+                            sources[before[i]] >= 0 && !bind[i].Equals(bind[sources[before[i]]]))
+                            sources[before[i]] = -1;
+                    for (int i = before.Length; i < bones.Length; i++)
+                    {
+                        var t = bones[i];
+                        if (t == null || sources.ContainsKey(t)) continue;
+                        while (t != null && t.parent != null &&
+                               t.localPosition.Equals(Vector3.zero) && t.localRotation.Equals(Quaternion.identity) &&
+                               (t.localScale.Equals(Vector3.one) ||
+                                t == bones[i] && SkinnedSurface.VisiblePose.Resolve(r, t) == t.parent))
+                        {
+                            t = t.parent;
+                            if (!sources.TryGetValue(t, out int slot)) continue;
+                            if (slot >= 0 && bind[i].Equals(bind[slot]))
+                                (result ??= new Transform[bones.Length])[i] = t;
+                            break;
+                        }
+                    }
+                }
+            }
+            return resolved[r] = result;
+        }
+    }
+
     // Build-local data only. A filter can compact or duplicate vertices between passes.
     // Track rest-space positions rather than assuming the old indices still exist.
     internal sealed class ContactTopology
@@ -132,6 +195,7 @@ namespace Noname.AvatarTools.Editor
 
     internal sealed class ContactPreparation
     {
+        internal readonly ContactSkinBindings Bindings = new();
         internal readonly Dictionary<ContactDeformation, ContactTopology> Plans =
             new Dictionary<ContactDeformation, ContactTopology>();
 
@@ -140,6 +204,7 @@ namespace Noname.AvatarTools.Editor
             var root = context.AvatarRootTransform;
             foreach (var group in ContactGroup.Collect(root.GetComponentsInChildren<ContactDeformation>(true)))
             {
+                context.GetState<ContactPreparation>().Bindings.Capture(group);
                 var plan = new ContactTopology(group, root);
                 var plans = context.GetState<ContactPreparation>().Plans;
                 foreach (var member in group.Members)

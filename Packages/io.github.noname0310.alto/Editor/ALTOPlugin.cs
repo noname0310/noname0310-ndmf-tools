@@ -50,6 +50,35 @@ namespace Noname.AvatarTools.BlendShapeOptimization
         internal readonly BlendShapeProvenance Provenance = new();
     }
 
+    // Build-time readers consume the original name and delta, even for a
+    // permanently zero weight. These inputs expire at the external pass
+    // boundary and must not become authored exclusions or runtime markers.
+    internal sealed class PendingBlendShapeInputs
+    {
+        internal static event Action<GameObject, PendingBlendShapeInputs> Collect;
+        private readonly Dictionary<SkinnedMeshRenderer, HashSet<string>> inputs = new();
+
+        internal static PendingBlendShapeInputs Read(GameObject avatar)
+        {
+            var result = new PendingBlendShapeInputs();
+            Collect?.Invoke(avatar, result);
+            return result;
+        }
+
+        internal void Require(SkinnedMeshRenderer renderer, string name)
+        {
+            if (renderer == null || string.IsNullOrEmpty(name)) return;
+            if (!inputs.TryGetValue(renderer, out var names))
+                inputs.Add(renderer, names = new HashSet<string>(StringComparer.Ordinal));
+            names.Add(name);
+        }
+
+        internal void Protect(SkinnedMeshRenderer renderer, HashSet<string> preserve)
+        {
+            if (inputs.TryGetValue(renderer, out var names)) preserve.UnionWith(names);
+        }
+    }
+
     [RunsOnAllPlatforms]
     public sealed class ALTOPlugin : Plugin<ALTOPlugin>
     {
@@ -267,6 +296,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
             var constants = index?.ConstantOutputs;
             var poseReaders = index != null ? InitialPoseReaders.Analyze(avatar, animations: index) : null;
             var plans = new List<OptimizationPlan>();
+            var pending = late ? null : PendingBlendShapeInputs.Read(avatar);
             var cancellationGroups = new Dictionary<OptimizationPlan, HashSet<ShapeGroup>>();
             foreach (var (renderer, rules) in eligible)
             {
@@ -294,6 +324,7 @@ namespace Noname.AvatarTools.BlendShapeOptimization
                     preserve.UnionWith(extraProtections);
                     if (rule.AuthoredProtected) preserve.UnionWith(group.Select(p => p.Key));
                     exported.UnionWith(preserve);
+                    pending?.Protect(renderer, preserve);
                     var selected = group.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
                     preserve.UnionWith(names.Where(n => !selected.Contains(n)));
                     var part = OptimizationPlan.Create(renderer, usage, rule.MergeProportional, preserve,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.46
+
+- Fix a build issue where early BlendShape optimization could leave unwanted triangles on an avatar. ALTO now preserves the BlendShapes needed by **AAO Remove Mesh By BlendShape** until AAO has used them, including through nested mesh merges.
+
 ## 0.0.45
 
 - Preserve animations that keep **Update When Offscreen** disabled on VRChat avatars, including after a mesh merge. This keeps fixed bounds in effect when the client would otherwise recalculate them and hide visible meshes.

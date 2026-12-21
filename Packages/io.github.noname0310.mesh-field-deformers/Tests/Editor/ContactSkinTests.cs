@@ -83,6 +83,109 @@ namespace Noname.AvatarTools.Tests
             AssertVector(rest[0], Bake(outer)[0]);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GeneratedSkinSplitSuppliesTheOriginalJointWithoutTransferringVisibility(bool hidden)
+        {
+            var body = Clothing(0);
+            var glove = Clothing(.001f);
+            var hand = body.bones[0];
+            var twist = glove.bones[0];
+            SkinPanel(body, hand, twist, .08f);
+            SkinPanel(glove, hand, twist, .28f);
+            var settings = Contact(body, glove);
+            var group = new ContactGroup(settings);
+            var bindings = new ContactSkinBindings();
+            bindings.Capture(group);
+
+            var buffer = new GameObject("Buffer").transform;
+            buffer.SetParent(hand, false);
+            var toggle = new GameObject("Section").transform;
+            toggle.SetParent(buffer, false);
+            body.bones = body.bones.Append(toggle).ToArray();
+            var mesh = body.sharedMesh;
+            mesh.bindposes = mesh.bindposes.Append(mesh.bindposes[0]).ToArray();
+            var weights = mesh.boneWeights;
+            weights[0].boneIndex0 = 3;
+            mesh.boneWeights = weights;
+            if (hidden) SampleScale(toggle, Vector3.one * float.NaN);
+
+            var batch = new ContactBatch(group, root.transform, 0, bindings: bindings);
+            batch.Run();
+            foreach (var o in batch.Outputs) if (o.Result != null) ownedMeshes.Add(o.Result);
+            Assert.AreEqual(3, body.sharedMesh.boneWeights[0].boneIndex0);
+            Assert.AreSame(toggle, body.bones[3]);
+            Assert.AreEqual(hidden, float.IsNaN(toggle.localScale.x));
+            Assert.IsFalse(glove.bones.Contains(toggle));
+            foreach (var row in glove.sharedMesh.boneWeights)
+            {
+                Assert.AreEqual(0, row.boneIndex0);
+                Assert.AreEqual(.92f, row.weight0, .0002f);
+            }
+            if (hidden) SampleScale(toggle, Vector3.one);
+            hand.localRotation = Quaternion.Euler(0, 0, 45);
+            var inner = Bake(body);
+            var outer = Bake(glove);
+            for (int i = 0; i < inner.Length; i++)
+                Assert.That(Vector3.Distance(inner[i], outer[i]), Is.EqualTo(.001f).Within(.00002f));
+        }
+
+        [TestCase("authored")]
+        [TestCase("offset")]
+        [TestCase("bind")]
+        public void IncompleteSkinSamplesCannotAmplifyTheRemainingInfluence(string reason)
+        {
+            var body = Clothing(0);
+            var glove = Clothing(.001f);
+            var hand = body.bones[0];
+            var twist = glove.bones[0];
+            SkinPanel(body, hand, twist, .001f);
+            SkinPanel(glove, hand, twist, .1f);
+            var group = new ContactGroup(Contact(body, glove));
+            var bindings = new ContactSkinBindings();
+            if (reason != "authored") bindings.Capture(group);
+            var joint = new GameObject("Joint").transform;
+            joint.SetParent(hand, false);
+            if (reason == "offset") joint.localPosition = .01f * Vector3.up;
+            body.bones = body.bones.Append(joint).ToArray();
+            var mesh = body.sharedMesh;
+            var bind = reason == "bind" ? Matrix4x4.Translate(Vector3.right * .001f) : mesh.bindposes[0];
+            mesh.bindposes = mesh.bindposes.Append(bind).ToArray();
+            var weights = mesh.boneWeights;
+            weights[0].boneIndex0 = 3;
+            mesh.boneWeights = weights;
+            if (reason == "authored") bindings.Capture(group);
+            Assert.IsNull(bindings.Aliases(body));
+            var batch = new ContactBatch(group, root.transform, 0, bindings: bindings);
+            batch.Run();
+            foreach (var o in batch.Outputs) if (o.Result != null) ownedMeshes.Add(o.Result);
+            var row = glove.sharedMesh.boneWeights[0];
+            Assert.AreEqual(0, row.boneIndex0);
+            Assert.That(row.weight0, Is.InRange(.898f, .902f));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SharedRigRejectsAWeightDonorOnAnotherStrongBranch(bool filter)
+        {
+            var (c, a, b) = ForkContact();
+            c.AdaptSkinWeights = true;
+            c.FilterContactByBoneWeights = filter;
+            var glove = c.OuterMeshes[0];
+            // Keep both arms in the rig, with only the wrong one in range.
+            var inner = c.InnerMeshes[0].sharedMesh;
+            var support = inner.vertices;
+            for (int i = 3; i < support.Length; i++) support[i].z = -.03f;
+            inner.vertices = support;
+            var points = glove.sharedMesh.vertices;
+            for (int i = 0; i < points.Length; i++) points[i].z = .001f;
+            glove.sharedMesh.vertices = points;
+            SkinPanel(glove, b, a, .03f);
+            Solve(c);
+            var row = glove.sharedMesh.boneWeights[0];
+            Assert.AreEqual(filter ? 0 : 1, row.boneIndex0);
+        }
+
         [Test]
         public void MovedBaseResamplesItsOwnTangentField()
         {

@@ -75,9 +75,15 @@ namespace Noname.AvatarTools.Editor
                                             ContactProjection reference = null)
         {
             var result = new SurfaceContact { Profile = c, Body = body };
-            if (body.G.HasSurface && shell.Field != null)
+            if (!body.G.HasSurface || shell.Field == null)
+                return result;
+            void Project(SurfaceNormalField.Query receiver) =>
                 shell.Field.WithQuery(query => result.Collect(body, shell, c, refine, query, body.G.P,
-                                                               reference: reference));
+                                                               reference: reference, receiver: receiver));
+            if (c != null && c.FilterContactByBoneWeights && body.Branches != null && shell.SharedForks != null)
+                body.G.Field.WithQuery(Project);
+            else
+                Project(default);
             return result;
         }
 
@@ -123,7 +129,8 @@ namespace Noname.AvatarTools.Editor
         private unsafe void Collect(ContactSurface body, GarmentFit shell, ContactDeformation c, bool refine,
                                     SurfaceNormalField.Query query, Vector3[] current, float gap = 0, float reach = 0,
                                     Vector3[] pull = null, ContactProjection reference = null, int[] upperWeld = null,
-                                    Vector3[] initial = null, byte[] coverage = null, bool baseLayer = false)
+                                    Vector3[] initial = null, byte[] coverage = null, bool baseLayer = false,
+                                    SurfaceNormalField.Query receiver = default)
         {
             var g = body.G;
             int size = g.ContactTriangles.Length / 3;
@@ -140,6 +147,11 @@ namespace Noname.AvatarTools.Editor
             try
             {
                 fixed (int* indices = g.ContactTriangles, weld = g.Rep, outside = shell.Faces)
+                // Layer repairs and pull release measure geometric intersections.
+                // Only ordinary projection and its refinement hints use rig evidence.
+                fixed (ContactBranch* below = c != null && c.FilterContactByBoneWeights ? body.Branches : null,
+                       above = shell.Branches)
+                fixed (int* forks = shell.SharedForks)
                 fixed (int* otherWeld = upperWeld)
                 fixed (byte* dirty = changed)
                 fixed (byte* covered = coverage)
@@ -161,6 +173,11 @@ namespace Noname.AvatarTools.Editor
                                                     direction = dir, fitted = fit,          outwardDirection = od,
                                                     delta = dv,      pressure = weight,     pin = anchor,
                                                     softness = soft, innerPressure = inner, depths = peak };
+                        ranges[i].innerBranches = below;
+                        ranges[i].outerBranches = above;
+                        ranges[i].receiver = receiver;
+                        ranges[i].sharedForks = forks;
+                        ranges[i].forkCount = shell.SharedForks?.Length ?? 0;
                         ranges[i].fitDirection = fitDirection;
                         ranges[i].foldThreshold = body.IsIntermediate ? FoldThreshold : 0;
                         if (record)
@@ -296,6 +313,11 @@ namespace Noname.AvatarTools.Editor
             internal float* pressure, softness, innerPressure, pin, depths;
             internal float foldThreshold;
             internal Vector3* fitDirection;
+            internal ContactBranch* innerBranches, outerBranches;
+            internal SurfaceNormalField.Query receiver;
+            internal int* sharedForks;
+            internal int forkCount;
+            private bool checkBranches;
             private int resolve;
             private float clearance, reach, recovery, capture, expansion, garmentWeight;
             private int a, b, k, face, layer;
@@ -449,6 +471,11 @@ namespace Noname.AvatarTools.Editor
                         float det = Cross(v - u, w - u);
                         if (Mathf.Abs(det) < 1e-9f)
                             continue;
+                        // A triangle wholly behind the receiving plane can be
+                        // the far side of a neighbouring limb. Keep every pair
+                        // that intersects the plane or lies within the gap.
+                        checkBranches = innerBranches != null && outerBranches != null &&
+                                        Mathf.Max(u.z, Mathf.Max(v.z, w.z)) < -Mathf.Max(1e-6f, clearance);
                         var weightX = new Vector3(1, 0, 0);
                         var weightY = new Vector3(0, 1, 0);
                         var weightZ = new Vector3(0, 0, 1);
@@ -627,11 +654,82 @@ namespace Noname.AvatarTools.Editor
                                                                     + data[faces[face + 1]] * bary.y
                                                                     + data[faces[face + 2]] * bary.z;
 
+            // A pressure projection runs inward from the receiving skin.
+            // If it exits that skin before reaching the garment, it crosses
+            // free space between limbs. Test the open segment only, so a
+            // garment touching or crossing the receiver keeps its contact.
+            private bool ExitsSkin(Vector3 bary, float depth, ContactBranch branch)
+            {
+                var start = positions[a] * bary.x + positions[b] * bary.y + positions[k] * bary.z;
+                var ray = -normal;
+                var end = start + ray * depth;
+                const float epsilon = 1e-5f;
+                var pad = Vector3.one * epsilon;
+                var box = new SurfaceNormalField.Box(Vector3.Min(start, end) - pad, Vector3.Max(start, end) + pad);
+                int node = 0, item = 0, stop = 0;
+                while (receiver.Next(box, ref node, ref item, ref stop, out int f))
+                {
+                    int i = faces[3 * f], j = faces[3 * f + 1], l = faces[3 * f + 2];
+                    var x = positions[j] - positions[i];
+                    var y = positions[l] - positions[i];
+                    var axis = Vector3.Cross(x, y);
+                    if (Vector3.Dot(axis, normals[i] + normals[j] + normals[l]) < 0) axis = -axis;
+                    if (Vector3.Dot(axis, ray) <= .01f * axis.magnitude) continue;
+                    var h = Vector3.Cross(ray, y);
+                    float det = Vector3.Dot(x, h);
+                    if (Mathf.Abs(det) < 1e-14f) continue;
+                    var offset = start - positions[i];
+                    float u = Vector3.Dot(offset, h) / det;
+                    if (u < -1e-5f || u > 1.00001f) continue;
+                    var t = Vector3.Cross(offset, x);
+                    float v = Vector3.Dot(ray, t) / det;
+                    if (v < -1e-5f || u + v > 1.00001f) continue;
+                    float distance = Vector3.Dot(y, t) / det;
+                    if (distance > epsilon && distance < depth - epsilon)
+                        return HasNearbyAlternative(end, branch);
+                }
+                return false;
+            }
+
+            // Paired sleeves or socks can share one renderer even when the
+            // two arms of a fork are far apart. Require a locally competing
+            // garment support within this projection's physical search range.
+            private bool HasNearbyAlternative(Vector3 point, ContactBranch branch)
+            {
+                var margin = Vector3.one * reach;
+                var box = new SurfaceNormalField.Box(point - margin, point + margin);
+                int node = 0, item = 0, stop = 0;
+                while (query.Next(box, ref node, ref item, ref stop, out int f))
+                    for (int v = 3 * f; v < 3 * f + 3; v++)
+                    {
+                        int index = outer[v];
+                        var other = outerBranches[index];
+                        if (other.Fork == branch.Fork && other.Arm != branch.Arm &&
+                            other.Weight >= ContactBranch.Strong &&
+                            (fitted[index] - point).sqrMagnitude <= reach * reach)
+                            return true;
+                    }
+                return false;
+            }
+
             private void Add(Vector3 p, Vector3 blend)
             {
                 if (p.z < -reach || p.z > clearance + recovery)
                     return;
                 var bary = new Vector3(Mathf.Max(0, 1 - p.x - p.y), Mathf.Max(0, p.x), Mathf.Max(0, p.y));
+                if (checkBranches)
+                {
+                    var lower = ContactBranch.Sample(innerBranches[a], innerBranches[b], innerBranches[k], bary);
+                    if (lower.Weight >= ContactBranch.Strong && lower.Conflicts(ContactBranch.Sample(
+                            outerBranches[outer[layer]], outerBranches[outer[layer + 1]],
+                            outerBranches[outer[layer + 2]], blend)))
+                        return;
+                    if (lower.Weight > .5f && lower.Fork < forkCount && sharedForks[lower.Fork] < 0 &&
+                        (outerBranches[outer[layer]].Fork == lower.Fork ||
+                         outerBranches[outer[layer + 1]].Fork == lower.Fork ||
+                         outerBranches[outer[layer + 2]].Fork == lower.Fork) && ExitsSkin(bary, -p.z, lower))
+                        return;
+                }
                 float limit = p.z - clearance;
                 if (resolve >= 2)
                 {

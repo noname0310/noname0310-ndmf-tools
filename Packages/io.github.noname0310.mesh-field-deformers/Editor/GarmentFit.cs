@@ -12,6 +12,8 @@ namespace Noname.AvatarTools.Editor
         internal readonly Vector3[] Direction;
         internal readonly Vector3[] Delta, Fitted;
         internal readonly float[] Pressure;
+        internal readonly ContactBranch[] Branches;
+        internal readonly int[] SharedForks;
         internal readonly SurfaceNormalField Field;
         internal readonly int Group;
         internal readonly int Layer;
@@ -70,6 +72,8 @@ namespace Noname.AvatarTools.Editor
             Direction = original.Direction;
             Weight = original.Weight;
             Pressure = original.Pressure;
+            Branches = original.Branches;
+            SharedForks = original.SharedForks;
             Delta = motion;
             Fitted = new Vector3[motion.Length];
             for (int i = 0; i < motion.Length; i++)
@@ -125,6 +129,7 @@ namespace Noname.AvatarTools.Editor
             var g = s.G;
             int n = g.Count;
             Pressure = s.Pressure;
+            Branches = s.Branches != null ? new ContactBranch[n] : null;
             var offsetTarget = new float[n];
             var influence = drag != null ? new float[n] : null;
             var gap = new float[n];
@@ -180,6 +185,8 @@ namespace Noname.AvatarTools.Editor
                                continue;
                            load?.Sample(i, inside, hit, triangle, weights, s.Direction[i], radius);
                            var support = inside[hit];
+                           if (Branches != null)
+                               Branches[i] = s.Branches[i].SupportedBy(support, triangle, weights);
                            float weight = support.G.Interpolate(support.Softness, triangle, weights) *
                                           support.G.Interpolate(support.Pressure, triangle, weights) *
                                           (1 - support.G.Interpolate(support.Pin, triangle, weights));
@@ -189,6 +196,8 @@ namespace Noname.AvatarTools.Editor
                        }
                    });
             g.Scatter(s.Direction);
+            if (Branches != null) g.Scatter(Branches);
+            SharedForks = ContactBranch.SharedForks(Branches);
             if (c.EdgePressure)
                 EdgeInfluence.Apply(s, new EdgeProfile(c.HemWidthMm, c.EdgeFalloffMm, c.EdgeProfile,
                                                        c.BoundarySelection, selected ?? c.SelectedLoops));

@@ -269,6 +269,7 @@ namespace Noname.AvatarTools
         [Range(0, 1)]
         public float EdgeShapePreservation = .85f;
         public bool ResolvePenetration = true;
+        public bool FilterContactByBoneWeights = true;
         // Keep the serialized depth so existing contact bands open at the same settings.
         public float CompressionMm = 2;
         public float InnerOffsetMm
