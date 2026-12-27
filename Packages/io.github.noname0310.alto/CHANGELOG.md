@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.48
+
+- **Simplify Unused State Logic** can now remove groups of Animator layers that control one another when their weights always stay at zero. This removes leftover hand poses and their unused parameters after mobile builds filter out the Contacts that trigger them.
+- Remove redundant startup Tracking commands only when a retained layer already sets the same tracking channels in every reachable state. Preserve tracking changes on state re-entry, Parameter Drivers, animation events and controls from synced layers.
+
 ## 0.0.47
 
 - Preserve animations, facial expressions and removal masks through AAO mesh merges, BlendShape renaming and freezing. ALTO tracks which inputs contribute to each merged shape so it can safely optimize the result.

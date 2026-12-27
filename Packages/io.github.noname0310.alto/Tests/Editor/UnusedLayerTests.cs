@@ -281,6 +281,123 @@ namespace Noname.AvatarTools.BlendShapeOptimization.Tests
             Assert.That(RemoveEmptyLayers(controller, entries).Layers, Is.EqualTo(removable ? 1 : 0));
         }
 
+        [TestCase("Redundant", 2)]
+        [TestCase("NoTracking", 0)]
+        [TestCase("OtherHand", 0)]
+        [TestCase("PartialCoverage", 0)]
+        [TestCase("TrackingConflict", 0)]
+        [TestCase("Reentry", 0)]
+        [TestCase("WeightRaised", 0)]
+        [TestCase("LiveControl", 0)]
+        [TestCase("UncoveredMuscle", 0)]
+        [TestCase("Parameter", 0)]
+        [TestCase("Driver", 0)]
+        [TestCase("Debug", 0)]
+        [TestCase("Shared", 0)]
+        [TestCase("Event", 0)]
+        [TestCase("Cycle", 2)]
+        [TestCase("CrossPlayable", 0)]
+        [TestCase("MachineEnable", 0)]
+        [TestCase("SyncedOverride", 0)]
+        [TestCase("ConflictInOtherLayer", 0)]
+        [TestCase("IndependentLivePair", 2)]
+        public void ZeroWeightGroupRequiresRedundantStartupAndClosedControls(string scenario, int expected)
+        {
+            Mesh("Unused");
+            const string muscle = "RightHand.Thumb.1 Stretched";
+            var binding = EditorCurveBinding.FloatCurve("", typeof(Animator), muscle);
+            var source = Controller(scenario == "UncoveredMuscle" ? Clip() : StaticCurve(binding, .2f));
+            var baseline = source.layers[0].stateMachine.defaultState;
+            var writer = EmptyLayer("Initializer", false);
+            var pose = EmptyLayer("Pose", false, StaticCurve(binding, .6f));
+            writer.defaultWeight = pose.defaultWeight = 0;
+            pose.avatarMask = Track(new AvatarMask());
+            var init = writer.stateMachine.defaultState;
+            var output = pose.stateMachine.defaultState;
+            Assert.That(((AnimationClip)output.motion).humanMotion, Is.True);
+            VRCAnimatorLayerControl Control(AnimatorState state, int index, float weight)
+            {
+                var control = Track(state.AddStateMachineBehaviour<VRCAnimatorLayerControl>());
+                control.playable = VRC_AnimatorLayerControl.BlendableLayer.Gesture;
+                control.layer = index; control.goalWeight = weight; control.blendDuration = .25f;
+                return control;
+            }
+            VRCAnimatorTrackingControl SetTracking(AnimatorState state)
+            {
+                var tracking = Track(state.AddStateMachineBehaviour<VRCAnimatorTrackingControl>());
+                tracking.trackingRightFingers = VRC_AnimatorTrackingControl.TrackingType.Tracking;
+                return tracking;
+            }
+
+            if (scenario != "NoTracking") SetTracking(baseline);
+            Control(init, 2, scenario == "WeightRaised" ? 1 : 0);
+            var write = SetTracking(init);
+            if (scenario == "Debug") write.debugString = "Listening";
+            if (scenario == "OtherHand") write.trackingLeftFingers = VRC_AnimatorTrackingControl.TrackingType.Tracking;
+            if (scenario == "Reentry") Track(init.AddTransition(init)).hasExitTime = true;
+            if (scenario == "Shared") baseline.behaviours = init.behaviours;
+            if (scenario == "LiveControl") Control(baseline, 2, 0);
+            if (scenario == "Cycle") Control(output, 1, 0);
+            if (scenario == "Parameter") source.AddParameter(muscle, AnimatorControllerParameterType.Float);
+            if (scenario == "Driver") Driver(output, "Output", 1);
+            if (scenario == "Event") AnimationUtility.SetAnimationEvents((AnimationClip)output.motion,
+                new[] { new AnimationEvent { functionName = "Observe" } });
+            if (scenario == "TrackingConflict" || scenario == "PartialCoverage")
+            {
+                var other = Track(source.layers[0].stateMachine.AddState("Other")); other.motion = Clip();
+                Track(baseline.AddTransition(other)).hasExitTime = true;
+                if (scenario == "TrackingConflict")
+                    SetTracking(other).trackingRightFingers = VRC_AnimatorTrackingControl.TrackingType.Animation;
+            }
+            source.layers = source.layers.Concat(new[] { writer, pose }).ToArray();
+            if (scenario == "MachineEnable")
+            {
+                var enable = Track(source.layers[0].stateMachine.AddStateMachineBehaviour<VRCAnimatorLayerControl>());
+                enable.playable = VRC_AnimatorLayerControl.BlendableLayer.Gesture;
+                enable.layer = 1; enable.goalWeight = 1;
+            }
+            if (scenario == "SyncedOverride" || scenario == "ConflictInOtherLayer")
+            {
+                var extra = EmptyLayer("Other", false);
+                if (scenario == "SyncedOverride") extra.syncedLayerIndex = 0;
+                else SetTracking(extra.stateMachine.defaultState).trackingRightFingers =
+                    VRC_AnimatorTrackingControl.TrackingType.Animation;
+                source.layers = source.layers.Concat(new[] { extra }).ToArray();
+            }
+            if (scenario == "IndependentLivePair")
+            {
+                var active = EmptyLayer("Live", false);
+                var target = EmptyLayer("Live target", false);
+                active.defaultWeight = target.defaultWeight = 0;
+                Control(active.stateMachine.defaultState, 4, 1);
+                source.layers = source.layers.Concat(new[] { active, target }).ToArray();
+            }
+            var context = new CloneContext(VRChatPlatformAnimatorBindings.Instance);
+            var controller = context.Clone(source, VRCAvatarDescriptor.AnimLayerType.Gesture);
+            var entries = new Dictionary<object, VirtualAnimatorController> { [VRCAvatarDescriptor.AnimLayerType.Gesture] = controller };
+            if (scenario == "SyncedOverride")
+            {
+                var follower = controller.Layers.Last();
+                var enable = Track(ScriptableObject.CreateInstance<VRCAnimatorLayerControl>());
+                enable.playable = VRC_AnimatorLayerControl.BlendableLayer.Gesture;
+                enable.layer = controller.Layers.ElementAt(1).VirtualLayerIndex;
+                enable.goalWeight = 1;
+                follower.SyncedLayerBehaviourOverrides = follower.SyncedLayerBehaviourOverrides.Add(
+                    controller.Layers.First().StateMachine.DefaultState,
+                    System.Collections.Immutable.ImmutableList.Create<StateMachineBehaviour>(enable));
+            }
+            if (scenario == "CrossPlayable")
+            {
+                var action = Controller(Clip()); Control(action.layers[0].stateMachine.defaultState, 2, 1);
+                entries.Add(VRCAvatarDescriptor.AnimLayerType.Action, context.Clone(action, VRCAvatarDescriptor.AnimLayerType.Action));
+            }
+            Assert.That(RemoveEmptyLayers(controller, entries).Layers, Is.EqualTo(expected));
+            Assert.That(controller.Layers.Count(), Is.EqualTo(source.layers.Length - expected));
+            if (scenario == "IndependentLivePair")
+                Assert.That(controller.Layers.Select(l => l.Name), Is.EqualTo(new[] { "Base", "Live", "Live target" }));
+            Assert.That(RemoveEmptyLayers(controller, entries).Layers, Is.Zero);
+        }
+
         [Test]
         public void SdkPreparationKeepsZeroLayersAndDeclarationsForLateConsumers()
         {

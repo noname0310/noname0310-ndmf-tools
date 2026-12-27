@@ -16,8 +16,13 @@ namespace Noname.AvatarTools.AnimatorOptimization
         // Awake/OnEnable on an opaque behaviour can inspect other states or controllers,
         // even if its own state is unreachable. Do not compact any graph in that context.
         internal static bool HasKnownBehaviourEffects(IEnumerable<VirtualAnimatorController> controllers) =>
-            controllers.SelectMany(c => c.AllReachableNodes()).SelectMany(node => node is VirtualState state ? state.Behaviours :
-                node is VirtualStateMachine machine ? machine.Behaviours : Enumerable.Empty<StateMachineBehaviour>()).All(StateBoundSdkBehaviour);
+            controllers.SelectMany(Behaviours).All(StateBoundSdkBehaviour);
+
+        // Synced layers store behaviour overrides separately from their source states.
+        internal static IEnumerable<StateMachineBehaviour> Behaviours(VirtualAnimatorController controller) =>
+            controller.AllReachableNodes().SelectMany(node => node is VirtualState state ? state.Behaviours :
+                node is VirtualStateMachine machine ? machine.Behaviours : Enumerable.Empty<StateMachineBehaviour>())
+                .Concat(controller.Layers.SelectMany(l => l.SyncedLayerBehaviourOverrides.Values).SelectMany(b => b));
 
         internal static void Consolidate(VirtualState[] states, VirtualState[] candidates, ISet<VirtualState> removed)
         {
