@@ -54,7 +54,7 @@ namespace Noname.AvatarTools.Editor
             return maximum;
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe float Measure(ContactPlane* planes, int count, float* values, float maximum)
         {
             for (int i = 0; i < count; i++)
@@ -112,15 +112,25 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
-        private static unsafe void PrepareRows(ContactPlane* source, int count, float* mass, float* lower, Row* output)
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
+        private static unsafe int PrepareRows(ContactPlane* source, int count, float* mass, float* lower, Row* output)
         {
+            // A fully fixed plane has zero response in both the pressure
+            // sweep and the fairing pass. Keep its original row for residual
+            // reporting, but do not revisit it on every numerical iteration.
+            int used = 0;
             for (int i = 0; i < count; i++)
-                output[i] = new Row(source[i], mass, lower);
+            {
+                var row = new Row(source[i], mass, lower);
+                if (row.Response.x == 0 && row.Response.y == 0 && row.Response.z == 0) continue;
+                output[used++] = row;
+            }
+            return used;
         }
 
         private readonly Spring[] edges;
         private readonly Row[] rows;
+        private readonly int rowCount;
         private readonly float[] mass, lo, hi, goal;
         private readonly int[] active;
         private readonly Laplacian[] curvature;
@@ -392,9 +402,9 @@ namespace Noname.AvatarTools.Editor
             foreach (var set in sources)
             {
                 fixed (ContactPlane* planes = set.Planes)
-                    PrepareRows(planes, set.Planes.Length, weights, lower, destination + index);
-                index += set.Planes.Length;
+                    index += PrepareRows(planes, set.Planes.Length, weights, lower, destination + index);
             }
+            rowCount = index;
             pass = new Pass(sources, recover && recoverVolume ? seeds : null, seeded, closest, smoothEnabled, limit);
         }
 
@@ -405,7 +415,7 @@ namespace Noname.AvatarTools.Editor
         {
             if (pass.Sources == null)
                 return;
-            bool background = work.Enabled && (rows.Length >= 1024 || active.Length >= 1024);
+            bool background = work.Enabled && (rowCount >= 1024 || active.Length >= 1024);
             if (pass.Seeds != null)
             {
                 if (background)
@@ -496,7 +506,7 @@ namespace Noname.AvatarTools.Editor
             Array.Copy(goal, x, x.Length);
             var strain = new float[edges.Length];
             var bend = new float[curvature.Length];
-            var lambda = new float[rows.Length];
+            var lambda = new float[rowCount];
             var bounds = new float[g.Count];
             // Pin only during this synchronous call. No native allocations or per-sweep
             // marshaling. Every index and count comes from this surface's rows.
@@ -523,7 +533,7 @@ namespace Noname.AvatarTools.Editor
                                         curvatureCount = curvature.Length,
                                         stencil = neighbors,
                                         rows = planes,
-                                        rowCount = rows.Length };
+                                        rowCount = this.rowCount };
                 Iterate(ref sweep);
             }
         }
@@ -540,20 +550,21 @@ namespace Noname.AvatarTools.Editor
             {
                 var sweep = new Sweep { x = px, lo = low, hi = high, mass = m,
                                         curvature = laps, curvatureCount = curvature.Length,
-                                        stencil = neighbors, rows = planes, rowCount = rows.Length };
+                                        stencil = neighbors, rows = planes, rowCount = this.rowCount };
                 Relax(ref sweep, scratch);
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Relax(ref Sweep sweep, float* scratch)
         {
             for (int pass = 0; pass < 3; pass++)
                 sweep.Fair(scratch);
         }
 
-        // Keep Gauss-Seidel ordering identical in Burst and in the managed fallback.
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        // An asynchronous first compile can switch backends between poses
+        // in the same build, affecting both rounding and solve time.
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Iterate(ref Sweep sweep) => sweep.Run();
 
         private unsafe struct Sweep

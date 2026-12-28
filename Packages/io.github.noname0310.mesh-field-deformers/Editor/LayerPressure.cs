@@ -40,6 +40,8 @@ namespace Noname.AvatarTools.Editor
         }
 
         private readonly int[] levels;
+        private readonly bool resolve;
+        private readonly bool[] active;
         private readonly float[] gaps;
         private readonly Step[][] path;
         private readonly float neutral;
@@ -47,6 +49,8 @@ namespace Noname.AvatarTools.Editor
         internal LayerPressure(ContactSurface[] surfaces, ContactDeformation settings, int count)
         {
             levels = new int[surfaces.Length];
+            resolve = settings.ResolvePenetration;
+            active = new bool[surfaces.Length];
             neutral = Mathf.Clamp01(settings.BaseSoftness);
             gaps = new float[surfaces.Length];
             int depth = 0;
@@ -55,6 +59,7 @@ namespace Noname.AvatarTools.Editor
                 int level = levels[i] = settings.LayerOf(surfaces[i].Original);
                 if (level == 0)
                     continue;
+                active[i] = settings.GetPressureWeight(surfaces[i].Original) > 0;
                 gaps[i] = Mathf.Max(0, settings.AdditionalLayers[level - 1].GapMm) * .001f;
                 depth = Mathf.Max(depth, level);
             }
@@ -76,6 +81,8 @@ namespace Noname.AvatarTools.Editor
                 if (levels[index] != 0)
                 {
                     var point = surface.G.Point(face, bary);
+                    var request = active[index] ? SupportRequest.FromLayer(surface, face, bary, normal, resolve)
+                        : new SupportRequest(SupportUse.Transfer, normal, default, default, false);
                     float nearest = radius;
                     for (int j = 0; j < surfaces.Length; j++)
                     {
@@ -84,13 +91,14 @@ namespace Noname.AvatarTools.Editor
                         var g = surfaces[j].G;
                         float reach = next >= 0 && levels[j] == levels[next] ? nearest : radius;
                         if (reach <= 0 || !g.HasSurface ||
-                            !g.Field.Closest(point, reach, out int f, out var b, out var n, out float distance))
+                            !new ContactSupport(surfaces[j]).Find(point, reach, request, out var hit))
                             continue;
+                        int f = hit.Face;
+                        var b = hit.Bary;
+                        var n = hit.Normal;
+                        float distance = hit.Distance;
                         float cosine = Vector3.Dot(normal, n);
-                        float height = Vector3.Dot(point - g.Point(f, b), n);
-                        // Reject the far side of a limb and tangential hits along a hem.
-                        if (cosine < .35f || (distance > .001f && height < .5f * distance))
-                            continue;
+                        float height = hit.Height;
                         next = j;
                         nextFace = f;
                         nextBary = b;

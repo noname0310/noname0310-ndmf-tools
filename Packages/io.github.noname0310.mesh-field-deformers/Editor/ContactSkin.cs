@@ -17,10 +17,12 @@ namespace Noname.AvatarTools.Editor
         private readonly bool[] readOnlySlots;
         private readonly Transform[] bones;
         private readonly Dictionary<Transform, int> slots = new();
+        private readonly Transform[] joints;
+        private readonly Dictionary<Transform, int> jointSlots = new();
         private readonly int limit;
         internal int Changed { get; private set; }
 
-        internal static ContactSkin Read(SurfaceOutput output)
+        internal static ContactSkin Read(SurfaceOutput output, ContactBoneField rig = null)
         {
             var r = output.Renderer;
             var mesh = r.sharedMesh;
@@ -53,13 +55,14 @@ namespace Noname.AvatarTools.Editor
                 else if (original.Length == bones.Length)
                     bones[i] = SkinnedSurface.BindingBone(original[i], bones[i]);
             }
-            return new ContactSkin(bones, matrices, counts, weights.ToArray(), SkinnedSurface.InfluenceLimit(r), readOnly);
+            return new ContactSkin(bones, matrices, counts, weights.ToArray(), SkinnedSurface.InfluenceLimit(r), readOnly, rig);
         }
 
         private ContactSkin(Transform[] bones, Matrix4x4[] matrices, NativeArray<byte> counts, BoneWeight1[] source,
-                            int limit, bool[] readOnly)
+                            int limit, bool[] readOnly, ContactBoneField rig)
         {
             this.bones = bones;
+            joints = new Transform[bones.Length];
             readOnlySlots = readOnly;
             this.source = source;
             this.limit = Mathf.Min(limit, 4);
@@ -86,6 +89,10 @@ namespace Noname.AvatarTools.Editor
                 if (index == representatives.Count)
                     representatives.Add(i);
                 spaces[i] = index;
+                // Match across rigs only when both palettes identify one slot
+                // for the declared joint. Never collapse slots in the renderer.
+                var joint = joints[i] = rig?.Resolve(bones[i]) ?? bones[i];
+                if (!jointSlots.TryAdd(joint, i)) jointSlots[joint] = -1;
                 // Multiple palette entries can share a Transform while having
                 // different bind poses. Never guess which space an offset belongs to.
                 if (!slots.TryGetValue(bones[i], out int previous))
@@ -130,14 +137,20 @@ namespace Noname.AvatarTools.Editor
                 for (int i = 0; i < Destination.Length; i++)
                 {
                     var bone = donor.bones[i];
-                    if (donor.spaces[i] >= 0 && donor.slots[bone] >= 0 && target.slots.TryGetValue(bone, out int j)
-                        && j >= 0 && target.readOnlySlots?[j] != true)
-                        Destination[i] = j;
+                    if (donor.spaces[i] < 0 || donor.slots[bone] < 0) continue;
+                    if (!target.slots.TryGetValue(bone, out int j))
+                    {
+                        var joint = donor.joints[i];
+                        if (donor.jointSlots[joint] != i || !target.jointSlots.TryGetValue(joint, out j)) continue;
+                    }
+                    if (j < 0 || target.readOnlySlots?[j] == true) continue;
+                    Destination[i] = j;
+                    Shared[j] = true;
                 }
                 for (int j = 0; j < Shared.Length; j++)
                 {
                     var bone = target.bones[j];
-                    Shared[j] = target.spaces[j] >= 0 && target.readOnlySlots?[j] != true && target.slots[bone] >= 0 &&
+                    Shared[j] |= target.spaces[j] >= 0 && target.readOnlySlots?[j] != true && target.slots[bone] >= 0 &&
                                 donor.slots.TryGetValue(bone, out int slot) && slot >= 0;
                 }
             }

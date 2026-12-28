@@ -139,8 +139,16 @@ namespace Noname.AvatarTools.Editor
             float requestedOffset = InnerTargetMm * .001f;
             // Construct each tree on the main thread before parallel read-only queries.
             bool hasBody = false;
-            foreach (var b in inside)
-                hasBody |= b.G.Field != null;
+            List<SurfaceNormalField> followers = null;
+            var supports = new ContactSupport[inside.Length];
+            for (int j = 0; j < inside.Length; j++)
+            {
+                supports[j] = new ContactSupport(inside[j]);
+                hasBody |= supports[j].Field != null;
+                if (inside[j].IsIntermediate && c.GetPressureWeight(inside[j].Original) <= 0 &&
+                    supports[j].Field != null)
+                    (followers ??= new List<SurfaceNormalField>()).Add(supports[j].Field);
+            }
             if (!hasBody || !g.HasSurface)
             {
                 Fitted = new Vector3[n];
@@ -160,26 +168,32 @@ namespace Noname.AvatarTools.Editor
                            float nearest = radius;
                            int hit = -1, triangle = -1;
                            Vector3 weights = default;
+                           // Keep a passive lining on the same folded sheet as its
+                           // support. An independent rebind here can unzip the pair.
+                           bool follow = false;
+                           if (followers != null)
+                               foreach (var field in followers)
+                                   if (field.Sample(g.P[i], radius, out Vector3 _, out float _))
+                                   {
+                                       follow = true;
+                                       break;
+                                   }
+                           var request = follow ? new SupportRequest(SupportUse.Fit, g.N[i], default, default, false)
+                               : new SupportRequest(SupportUse.Fit, g.N[i], s.Branches?[i] ?? default,
+                                                    s.Weights?[i] ?? default, c.ResolvePenetration);
                            for (int j = 0; j < inside.Length; j++)
                            {
-                               var b = inside[j];
                                if (nearest <= 0)
                                    break;
-                               if (!b.G.HasSurface || !b.G.Field.Closest(g.P[i], nearest, out var face, out var bary,
-                                                                         out var normal, out var distance))
+                               if (!supports[j].Find(g.P[i], nearest, request, out var contact))
                                    continue;
-                               var offset = g.P[i] - b.G.Point(face, bary);
-                               float d = Vector3.Dot(normal, offset);
-                               // A nearest point on a distant silhouette is not a supporting surface.
-                               if (distance > .001f && Mathf.Abs(d) < .32f * distance)
-                                   continue;
-                               nearest = distance;
+                               nearest = contact.Distance;
                                hit = j;
-                               triangle = face;
-                               weights = bary;
-                               s.Direction[i] = normal;
-                               gap[i] = d;
-                               valid[i] = Mathf.SmoothStep(1, 0, Mathf.InverseLerp(.75f * radius, radius, distance));
+                               triangle = contact.Face;
+                               weights = contact.Bary;
+                               s.Direction[i] = contact.Normal;
+                               gap[i] = contact.Height;
+                               valid[i] = Mathf.SmoothStep(1, 0, Mathf.InverseLerp(.75f * radius, radius, nearest));
                            }
                            if (hit < 0)
                                continue;

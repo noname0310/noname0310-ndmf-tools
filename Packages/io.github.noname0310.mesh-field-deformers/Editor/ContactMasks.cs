@@ -149,6 +149,7 @@ namespace Noname.AvatarTools.Editor
         internal readonly float[] Softness, Pull, Pressure, Recovery, Pin;
         internal float[] Edge { get; private set; }
         internal readonly ContactBranch[] Branches;
+        internal readonly ContactWeights[] Weights;
         internal readonly float[] TrimSupport;
         internal readonly GarmentTrim.Link[] TrimLinks;
         internal float FitPull(int i) => Mathf.Clamp01(Pull[i]) * (TrimSupport?[i] ?? 1);
@@ -162,6 +163,7 @@ namespace Noname.AvatarTools.Editor
             G = g;
             Original = original;
             Branches = rig?.BoneField?.Sample(g, original);
+            Weights = rig?.BoneField?.Weights(g, original);
             IsInner = inner;
             IsIntermediate = inner && c.LayerOf(original) > 0;
             SoftnessScale = inner ? c.GetSoftnessScale(original) : 1;

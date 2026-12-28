@@ -17,6 +17,17 @@ namespace Noname.AvatarTools.Editor
 
         protected override void Configure()
         {
+#if MFD_MA
+            InPhase(BuildPhase.Resolving)
+                .BeforePlugin("nadena.dev.modular-avatar")
+                .Run("Record contact joint correspondence", context =>
+                {
+                    var root = context.AvatarRootTransform;
+                    var profiles = root.GetComponentsInChildren<ContactDeformation>(true);
+                    if (profiles.Length != 0)
+                        context.GetState<ContactPreparation>().Bindings.CaptureRig(root, profiles);
+                });
+#endif
             // MA can delete covered body triangles and merge bones. Sample the intact setup body first.
             InPhase(BuildPhase.Transforming)
                 .AfterPlugin("com.erenoa.eremorph")

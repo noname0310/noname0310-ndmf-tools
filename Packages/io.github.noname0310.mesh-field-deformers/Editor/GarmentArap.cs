@@ -316,7 +316,7 @@ namespace Noname.AvatarTools.Editor
                 ProjectTension(indices, active.Length, ranges, edges, limits, w, x);
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void ProjectTension(int* indices, int count, int* ranges, Link* edges,
                                                   TensionRow* rows, float* weights, float* motion)
         {
@@ -359,7 +359,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Iterate(ref Iteration solve) => solve.Run();
 
         private float LimitSpan(SurfaceGraph g, int i, float d, float[] valid)

@@ -51,18 +51,42 @@ namespace Noname.AvatarTools.Editor
         private readonly ContactSolveCache cache;
         private readonly ContactSolveKeys keys;
         private ContactFoldDirections folds;
-        internal ContactSolveInputs Active { get; private set; }
         private readonly Dictionary<int, (Hash128 key, ContactMotions hit)> jobs = new();
         private readonly Dictionary<(int surface, int mask), int> uses = new();
         private readonly Dictionary<(int surface, int mask), ContactSolution> saved = new();
         private readonly Dictionary<int, ContactSolveInputs> prepared = new();
-        private readonly List<SurfaceContact>[] contacts;
-        private LayerCoupling coupling;
-        private GarmentClearance.Limits[] limits;
 
-        // Drag previews need the uncompressed pressure state and the live graph.
-        internal readonly ContactSolution[] Solutions;
-        internal LayerCoupling.Draft Draft() => new LayerCoupling.Draft(coupling, Solutions);
+        private const int WindowWidth = 4;
+        // A workspace owns all writes for a single mask. Posed fields and
+        // projections are shared read-only. Keep Unity settings, pressure
+        // ownership, warnings and publication on the calling thread.
+        private sealed class Workspace
+        {
+            internal readonly List<SurfaceContact>[] Contacts;
+            internal readonly ContactSolution[] Solutions;
+            internal ContactSolveInputs Active;
+            internal LayerCoupling Coupling;
+            internal FoldClearance.Pass Clearance;
+            internal Vector3[][] Releases;
+            internal float Gap;
+
+            internal Workspace(ContactSolveInputs inputs)
+            {
+                Contacts = new List<SurfaceContact>[inputs.Bodies.Length];
+                Solutions = new ContactSolution[inputs.Bodies.Length];
+                for (int i = 0; i < Contacts.Length; i++)
+                    Contacts[i] = new List<SurfaceContact>(inputs.Shells.Length);
+            }
+        }
+
+        private readonly Workspace primary;
+        private readonly Dictionary<int, Workspace> ready = new();
+        private Workspace[] workers;
+        private GarmentClearance.Limits[] limits;
+        private Workspace current;
+        internal ContactSolveInputs Active => current.Active;
+        internal ContactSolution[] Solutions => current.Solutions;
+        internal LayerCoupling.Draft Draft() => new LayerCoupling.Draft(current.Coupling, Solutions);
         internal int Hits { get; private set; }
 
         internal ContactMaskSolver(ContactSolveInputs inputs, int firstSurface, bool rest, bool build,
@@ -76,12 +100,10 @@ namespace Noname.AvatarTools.Editor
             this.cache = build ? cache : null;
             if (this.cache != null)
                 keys = new ContactSolveKeys(inputs);
-            contacts = new List<SurfaceContact>[inputs.Bodies.Length];
-            Solutions = new ContactSolution[inputs.Bodies.Length];
+            current = primary = new Workspace(inputs);
             relevant = new int[inputs.Bodies.Length];
             for (int i = 0; i < inputs.Bodies.Length; i++)
             {
-                contacts[i] = new List<SurfaceContact>(inputs.Shells.Length);
                 for (int j = 0; j < inputs.Shells.Length; j++)
                     if (inputs.HasPressure(i, j))
                         relevant[i] |= inputs.Shells[j].Group;
@@ -116,26 +138,35 @@ namespace Noname.AvatarTools.Editor
                     sets.Add(active.Projected[i][j]);
         }
 
-        // Only look ahead within this pose. Keep the order of fold selection,
-        // cache ownership, coupling and emission identical to the serial path.
-        // A hit needs neither projected contact lists nor pressure scratch space.
+        // Look ahead within one pose. Preserve fold selection, pressure
+        // ownership and emission order. Cache hits require no workspace.
         internal void PrepareWindow(IReadOnlyList<int> order, int start)
         {
             if (!building || pressure == null || prepared.Count != 0 || jobs.Count < 2 ||
                 jobs[order[start]].hit != null ||
                 Environment.ProcessorCount < 2) return;
-            const long budget = 64L * 1024 * 1024;
-            long estimate = 0;
-            int width = Math.Min(4, Environment.ProcessorCount);
-            var batch = new ContactSolver.Batch();
-            var results = new List<(int surface, int mask, List<SurfaceContact> sets, ContactSolver solver)>();
+            // Preserve the small-machine budget. On larger machines allow
+            // more than one dense patch per batch, capped at 192 MiB.
+            long budget = Mathf.Clamp(SystemInfo.systemMemorySize / 256, 64, 192) * 1024L * 1024;
+            int width = Math.Min(WindowWidth, Environment.ProcessorCount);
+            if (inputs.Layered)
+            {
+                // Limit additional live pose data, layer graphs and BVH copies.
+                long bytes = 1;
+                foreach (var b in inputs.Bodies) bytes += 256L * b.G.Count + 80L * b.G.ContactTriangles.Length;
+                foreach (var shell in inputs.Shells) bytes += 64L * shell.Fitted.Length;
+                width = (int)Math.Min(width, 1 + 128L * 1024 * 1024 / bytes);
+            }
+            var masks = new List<int>(width);
+            var pending = new List<(int surface, int mask, List<SurfaceContact> sets, long bytes)>();
             folds ??= new ContactFoldDirections(inputs);
-            for (int k = start; k < order.Count && prepared.Count < width && estimate < budget; k++)
+            for (int k = start; k < order.Count && prepared.Count < width; k++)
             {
                 int mask = order[k];
                 if (!jobs.TryGetValue(mask, out var job) || job.hit != null) continue;
                 var active = folds.ForMask(mask);
                 prepared.Add(mask, active);
+                masks.Add(mask);
                 for (int i = 0; i < inputs.Bodies.Length; i++)
                 {
                     var patch = (surface: i, mask: mask & relevant[i]);
@@ -155,25 +186,55 @@ namespace Noname.AvatarTools.Editor
                     // Oversized patches fall through to the ordinary single solve.
                     long bytes = 512L * body.G.Count;
                     foreach (var set in sets) bytes += 80L * set.Planes.Length;
-                    estimate += bytes;
-                    if (estimate > budget) break;
-                    bool recover = !inputs.Layered || inputs.Levels[i] == 0;
+                    if (bytes > budget) continue;
                     saved.Add(patch, null); // reserve the first consumer of this pressure patch
-                    results.Add((i, patch.mask, sets, batch.Prepare(body, sets, profile, recover)));
+                    pending.Add((i, patch.mask, sets, bytes));
                 }
             }
-            batch.Run();
-            foreach (var (i, mask, sets, solver) in results)
-                saved[(i, mask)] = pressure.Publish(i + firstSurface, mask, rest, sets, solver);
+            // A mask can contain several small linings and a much larger body.
+            // Batch the same surface across masks, so large solves can overlap.
+            // The rest pose populates a bounded cache in original consumer order.
+            if (!rest) pending.Sort((a, b) => a.surface != b.surface
+                ? a.surface.CompareTo(b.surface) : a.mask.CompareTo(b.mask));
+            int first = 0;
+            while (first < pending.Count)
+            {
+                int end = first;
+                long estimate = 0;
+                while (end < pending.Count && estimate + pending[end].bytes <= budget)
+                    estimate += pending[end++].bytes;
+                RunBatch(first, end);
+                first = end;
+            }
+
+            SettleWindow(masks);
+
+            void RunBatch(int begin, int end)
+            {
+                var batch = new ContactSolver.Batch();
+                var solvers = new ContactSolver[end - begin];
+                for (int k = begin; k < end; k++)
+                {
+                    var (i, _, sets, _) = pending[k];
+                    bool recover = !inputs.Layered || inputs.Levels[i] == 0;
+                    solvers[k - begin] = batch.Prepare(sets[0].Body, sets, sets[0].Profile, recover);
+                }
+                batch.Run();
+                for (int k = begin; k < end; k++)
+                {
+                    var (i, mask, sets, _) = pending[k];
+                    saved[(i, mask)] = pressure.Publish(i + firstSurface, mask, rest, sets, solvers[k - begin]);
+                }
+            }
         }
 
-        private async ValueTask<ContactSolution> Pressure(int i, int mask, PreviewWork work)
+        private async ValueTask<ContactSolution> Pressure(int i, int mask, ContactSolveInputs active,
+                                                          List<SurfaceContact> sets, PreviewWork work)
         {
             var patch = (surface: i, mask: mask & relevant[i]);
-            var sets = contacts[i];
             if (!saved.TryGetValue(patch, out var solution))
             {
-                var body = sets.Count == 0 ? Active.Bodies[i] : sets[0].Body;
+                var body = sets.Count == 0 ? active.Bodies[i] : sets[0].Body;
                 var profile = sets.Count == 0 ? inputs.Settings : sets[0].Profile;
                 bool recover = !inputs.Layered || inputs.Levels[i] == 0;
                 solution = pressure == null
@@ -190,70 +251,107 @@ namespace Noname.AvatarTools.Editor
             return solution;
         }
 
+        private async ValueTask PrepareMask(Workspace slot, int mask, ContactSolveInputs active, PreviewWork work)
+        {
+            if (slot.Active != active)
+            {
+                slot.Active = active;
+                slot.Coupling = null;
+            }
+            for (int i = 0; i < inputs.Bodies.Length; i++)
+            {
+                var sets = slot.Contacts[i];
+                sets.Clear();
+                slot.Solutions[i] = null;
+                if (!inputs.HasBody(i, mask)) continue;
+                Gather(active, i, mask, sets);
+                if (inputs.Layered || sets.Count != 0)
+                    slot.Solutions[i] = await Pressure(i, mask, active, sets, work);
+                await work.Checkpoint();
+            }
+
+            slot.Gap = 0;
+            slot.Clearance ??= new FoldClearance.Pass(inputs);
+            slot.Releases = inputs.Layered ? new Vector3[inputs.Shells.Length][] : Array.Empty<Vector3[]>();
+            if (inputs.Layered)
+            {
+                slot.Coupling ??= new LayerCoupling(inputs.Settings, active.Bodies, inputs.Levels, inputs.Gates);
+                limits ??= Array.ConvertAll(inputs.Profiles, p => new GarmentClearance.Limits(p));
+            }
+        }
+
+        private void SettleWindow(List<int> masks)
+        {
+            if (masks.Count < 2 || !inputs.Layered) return;
+            // The layer solver can visit any supporting surface. Materialize
+            // lazy BVHs once before worker threads read them.
+            foreach (var body in inputs.Bodies)
+            {
+                _ = body.G.Field;
+                _ = body.G.Unfitted?.Field;
+            }
+            workers ??= new Workspace[WindowWidth];
+            for (int k = 0; k < masks.Count; k++)
+            {
+                int mask = masks[k];
+                var slot = workers[k] ??= new Workspace(inputs);
+                // Build-only: the pressure cache is present and no async
+                // preview checkpoint or Unity operation runs in Parallel.For.
+                PrepareMask(slot, mask, prepared[mask], default).GetAwaiter().GetResult();
+                ready.Add(mask, slot);
+            }
+            Parallel.For(0, masks.Count, k => Settle(workers[k], masks[k]));
+        }
+
         internal async ValueTask<ContactMotions> Solve(int mask, PreviewWork work)
         {
             var job = jobs[mask];
             jobs.Remove(mask);
-            if (job.hit != null)
-                return job.hit;
-            // A hidden garment must not change how an active one moves the
-            // surface. Adapt the basis only after selecting the visible loads.
-            folds ??= new ContactFoldDirections(inputs);
-            var next = prepared.Remove(mask, out var selected) ? selected : folds.ForMask(mask);
-            if (next != Active)
+            if (job.hit != null) return job.hit;
+
+            if (!ready.Remove(mask, out current))
             {
-                Active = next;
-                coupling = null;
-            }
-            for (int i = 0; i < inputs.Bodies.Length; i++)
-            {
-                var sets = contacts[i];
-                sets.Clear();
-                Solutions[i] = null;
-                if (!inputs.HasBody(i, mask))
-                    continue;
-                Gather(Active, i, mask, sets);
-                if (inputs.Layered || sets.Count != 0)
-                    Solutions[i] = await Pressure(i, mask, work);
-                await work.Checkpoint();
-            }
-            var releases = inputs.Layered ? new Vector3[inputs.Shells.Length][] : Array.Empty<Vector3[]>();
-            float gap = 0;
-            if (inputs.Layered)
-            {
-                coupling ??= new LayerCoupling(inputs.Settings, Active.Bodies, inputs.Levels, inputs.Gates);
-                limits ??= Array.ConvertAll(inputs.Profiles, p => new GarmentClearance.Limits(p));
-                if (work.Enabled)
+                // A hidden garment must not change how an active one moves the surface.
+                folds ??= new ContactFoldDirections(inputs);
+                var active = prepared.TryGetValue(mask, out var selected) ? selected : folds.ForMask(mask);
+                current = primary;
+                await PrepareMask(current, mask, active, work);
+                if (work.Enabled && (inputs.Layered || current.Clearance.Needed))
                 {
-                    gap = await Task.Run(() => Settle(mask, releases));
+                    await Task.Run(() => Settle(current, mask));
                     work.CheckValidity();
                 }
                 else
-                    gap = Settle(mask, releases);
-
-                if (building)
-                    for (int j = 0; j < releases.Length; j++)
-                        if (releases[j] != null)
-                            GarmentClearance.UpdateWarnings(inputs.Shells[j], releases[j], j, Solutions, contacts,
-                                                            Active.Projected);
+                    Settle(current, mask);
             }
-            var result = new ContactMotions(Solutions, releases, gap);
+            prepared.Remove(mask);
+            var releases = current.Releases;
+            if (building)
+                for (int j = 0; j < releases.Length; j++)
+                    if (releases[j] != null)
+                        GarmentClearance.UpdateWarnings(inputs.Shells[j], releases[j], j, Solutions,
+                                                        current.Contacts, Active.Projected);
+            var result = new ContactMotions(Solutions, releases, current.Gap);
             cache?.Store(job.key, result);
             return result;
         }
 
-        // Private arrays for this solve only. Unity objects, preview drafts,
-        // warnings and the shared build cache stay on the calling thread.
-        private float Settle(int mask, Vector3[][] releases)
+        private void Settle(Workspace slot, int mask)
         {
+            if (!inputs.Layered)
+            {
+                slot.Clearance.Apply(mask, slot.Solutions, null);
+                return;
+            }
             bool checkPull = false;
             for (int j = 0; j < inputs.Shells.Length; j++)
                 checkPull |= inputs.HasShell(j, mask) && inputs.Shells[j].Movable != null;
-            float gap = coupling.Solve(mask, Solutions, contacts, checkPull);
+            slot.Gap = slot.Coupling.Solve(mask, slot.Solutions, slot.Contacts, checkPull);
+            var settled = slot.Coupling.Settled;
+            slot.Clearance.Apply(mask, slot.Solutions, settled);
             for (int j = 0; j < inputs.Shells.Length; j++)
                 if (inputs.HasShell(j, mask))
-                    releases[j] = GarmentClearance.Release(inputs.Shells[j], coupling.Settled, inputs.Levels, limits[j]);
-            return gap;
+                    slot.Releases[j] = GarmentClearance.Release(inputs.Shells[j], settled, inputs.Levels, limits[j]);
         }
     }
 }

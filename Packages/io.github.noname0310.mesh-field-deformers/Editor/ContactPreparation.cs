@@ -16,6 +16,37 @@ namespace Noname.AvatarTools.Editor
     {
         private readonly Dictionary<SMR, Transform[]> original = new();
         private readonly Dictionary<SMR, Transform[]> resolved = new();
+        private readonly Dictionary<Transform, Transform> correspondences = new();
+
+        internal void CaptureRig(Transform root, ContactDeformation[] profiles)
+        {
+            ContactBoneMap map = null;
+            var seen = new HashSet<SMR>();
+            foreach (var c in profiles)
+            {
+                if (!c.enabled || !c.FilterContactByBoneWeights ||
+                    NormalFieldOffsetPlugin.IsEditorOnly(c.transform)) continue;
+                foreach (var r in c.AllInnerMeshes()) Record(r);
+                foreach (var r in c.OuterMeshes) Record(r);
+            }
+
+            void Record(SMR r)
+            {
+                if (r == null || !seen.Add(r) || !r.transform.IsChildOf(root)) return;
+                map ??= new ContactBoneMap(root, null);
+                foreach (var bone in r.bones)
+                {
+                    if (bone == null || !bone.IsChildOf(root)) continue;
+                    var target = map.Resolve(bone);
+                    if (target != null && target != bone && target.IsChildOf(root))
+                        correspondences[bone] = target;
+                }
+            }
+        }
+
+        internal Transform Correspondence(Transform bone) =>
+            bone != null && correspondences.TryGetValue(bone, out var target) && target != null &&
+            target.root == bone.root ? target : null;
 
         internal void Capture(ContactGroup group)
         {

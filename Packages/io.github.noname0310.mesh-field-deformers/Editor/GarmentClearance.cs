@@ -153,7 +153,7 @@ namespace Noname.AvatarTools.Editor
             return moved;
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe float Sweep(ContactPlane* rows, int count, float* length, float* release,
                                           float* step, float* dual, int sweep)
         {

@@ -14,6 +14,7 @@ namespace Noname.AvatarTools.Editor
         private readonly ContactSkin skin;
         private readonly ContactBoneField boneField;
         private readonly ContactBranch[] branches;
+        private readonly ContactWeights[] weights;
         private readonly float[] pins;
         private readonly int layer, gate;
         private readonly float gap;
@@ -31,9 +32,10 @@ namespace Noname.AvatarTools.Editor
             graph = surface.G.Unfitted ?? surface.G;
             this.boneField = boneField;
             branches = boneField?.Sample(graph, output.Original);
+            weights = boneField?.Weights(graph, output.Original);
             pins = sharedPins ?? surface.Pin;
             if (graph.HasSurface)
-                skin = ContactSkin.Read(output);
+                skin = ContactSkin.Read(output, boneField);
         }
 
         private Vector3[] Positions(int mask)
@@ -85,7 +87,7 @@ namespace Noname.AvatarTools.Editor
                 if (target.skin == null)
                     continue;
                 int mask = target.gate | animation.Compatible(target.gate, animation.InitialMask);
-                var supports = new List<(Support, ContactSkin.Map, ContactBranch[])>();
+                var supports = new List<(ContactSupport, ContactSkin.Map)>();
                 foreach (var lower in stack)
                 {
                     if (lower.layer >= target.layer)
@@ -101,8 +103,10 @@ namespace Noname.AvatarTools.Editor
                     if (support.Field != null)
                         // Branch labels are local to one profile. Sample both
                         // surfaces in the receiving profile's label space.
-                        supports.Add((support, new ContactSkin.Map(target.skin, support.Source),
-                                      target.boneField?.Sample(lower.graph, lower.output.Original)));
+                        supports.Add((new ContactSupport(support.Field, support.Points, support.Faces,
+                                          target.boneField?.Sample(lower.graph, lower.output.Original),
+                                          target.boneField?.Weights(lower.graph, lower.output.Original)),
+                                      new ContactSkin.Map(target.skin, support.Source)));
                 }
                 target.Solve(target.Positions(mask), supports);
                 target.skin.Scatter(target.graph.Rep);
@@ -155,7 +159,7 @@ namespace Noname.AvatarTools.Editor
                     skin.Fit(i, self, triangles, samples[i].face, samples[i].bary, 1 - pins[i], scratch);
         }
 
-        private void Solve(Vector3[] fitted, List<(Support, ContactSkin.Map, ContactBranch[])> supports)
+        private void Solve(Vector3[] fitted, List<(ContactSupport, ContactSkin.Map)> supports)
         {
             Slide(fitted);
             if (supports.Count == 0)
@@ -175,39 +179,45 @@ namespace Noname.AvatarTools.Editor
                     int index = -1, face = -1;
                     Vector3 bary = default;
                     float strength = 0;
+                    var request = new SupportRequest(SupportUse.Skin, graph.N[i],
+                        branches?[i] ?? default, weights?[i] ?? default, true);
                     for (int j = 0; j < supports.Count; j++)
                     {
                         var s = supports[j].Item1;
-                        if (nearest <= 0 || !s.Field.Closest(fitted[i], nearest, out int t, out var at,
-                                                            out var normal, out float distance))
+                        if (!s.Find(fitted[i], nearest, request, out var hit))
                             continue;
-                        float facing = Vector3.Dot(normal, graph.N[i]);
-                        if (!(facing > .25f))
-                            continue;
-                        int a = s.Faces[t * 3], b = s.Faces[t * 3 + 1], c = s.Faces[t * 3 + 2];
-                        var donor = supports[j].Item3;
-                        if (branches != null && donor != null &&
-                            branches[i].Conflicts(ContactBranch.Sample(donor[a], donor[b], donor[c], at)))
-                            continue;
-                        Vector3 point = s.Points[a] * at.x + s.Points[b] * at.y + s.Points[c] * at.z;
-                        float separation = Vector3.Dot(fitted[i] - point, normal);
-                        if (separation < -.0001f)
-                            continue;
+                        float facing = Vector3.Dot(hit.Normal, graph.N[i]);
+                        float distance = hit.Distance;
                         // Do not extend an edge value across a missing panel.
-                        float coverage = distance < .0001f ? 1 : separation / distance;
-                        float factor = Mathf.InverseLerp(.25f, .75f, facing) *
-                                       Mathf.InverseLerp(.2f, .8f, coverage);
+                        float coverage = distance < .0001f ? 1 : hit.Height / distance;
+                        float alignment = Mathf.InverseLerp(.25f, .75f, facing);
+                        // The inside of a closed strip faces the body. Normal
+                        // agreement is only a fallback where no shared skin
+                        // establishes a tight, well-supported correspondence.
+                        if (alignment < 1 && coverage > .5f && distance < far &&
+                            weights != null && s.Weights != null)
+                        {
+                            int f = hit.Face * 3;
+                            ref readonly var a = ref s.Weights[s.Faces[f]];
+                            ref readonly var b = ref s.Weights[s.Faces[f + 1]];
+                            ref readonly var c = ref s.Weights[s.Faces[f + 2]];
+                            var at = hit.Bary;
+                            float common = Mathf.Min(weights[i].Mass, a.Mass * at.x + b.Mass * at.y + c.Mass * at.z)
+                                           - weights[i].Difference(a,b,c,at);
+                            alignment = Mathf.Max(alignment, Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.55f, .8f, common)));
+                        }
+                        float factor = alignment * Mathf.InverseLerp(.2f, .8f, coverage);
                         if (!(factor > 0))
                             continue;
                         index = j;
-                        face = t;
-                        bary = at;
+                        face = hit.Face;
+                        bary = hit.Bary;
                         nearest = distance;
                         strength = factor * Mathf.SmoothStep(1, 0, Mathf.InverseLerp(near, far, distance));
                     }
                     if (index < 0)
                         continue;
-                    var (support, map, _) = supports[index];
+                    var (support, map) = supports[index];
                     skin.Fit(i, map, support.Faces, face, bary, strength * (1 - pins[i]), scratch);
                 }
             });

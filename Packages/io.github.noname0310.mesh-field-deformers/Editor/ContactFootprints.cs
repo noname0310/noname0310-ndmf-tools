@@ -135,7 +135,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Enclose(ref Bounds region, Vector3* positions, ContactPlane* rows, int count)
         {
             for (int i = 0; i < count; i++)

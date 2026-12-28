@@ -344,8 +344,8 @@ namespace Noname.AvatarTools.Editor
                     if (P("TreatPhysBonesAsSoft").boolValue)
                         Field("PhysBoneInfluence");
                     Field("FilterContactByBoneWeights", "Filter contact by bone weights",
-                          "Use shared bones to keep pressure on the intended part of the body, such as one finger " +
-                          "inside a glove. Disable for intentional pressure across branches. Does not change weights.");
+                          "Use shared bones to distinguish nearby surfaces, such as fingers inside a glove. " +
+                          "Disable for intentional pressure across branches. Adjust bone weights controls skinning.");
                     Field("SoftBones");
                     Field("RigidBones");
                 }
@@ -380,8 +380,9 @@ namespace Noname.AvatarTools.Editor
                             MessageType.Info);
                     }
                     Field("AdaptSkinWeights", "Adjust bone weights",
-                          "Resample moved surfaces and match nearby layers on shared bones. Preserves pins " +
-                          "and garment-specific influences. All poses share one set of weights.");
+                          "Match nearby layers on shared bones while respecting pins and garment-specific joints. " +
+                          "With bone filtering enabled, close inward-facing linings can also follow the skin. " +
+                          "All poses share one set of weights.");
                     if (P("FollowAnimatedShapes").boolValue)
                         Field("ShapeSamples", "Samples per direction",
                               "Sample the animated range evenly in each direction from the setup pose. " +

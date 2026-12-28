@@ -17,6 +17,7 @@ namespace Noname.AvatarTools.Editor
         private readonly bool[] repair;
         private readonly float indent, bulge;
         private readonly bool preventFoldovers;
+        private readonly bool resolve;
         private bool initialized;
         private readonly ContactSurface[] surfaces;
         private readonly int[] level, gate, start;
@@ -36,6 +37,7 @@ namespace Noname.AvatarTools.Editor
             indent = Mathf.Max(.1f, settings.MaximumIndentMm) * .001f;
             bulge = Mathf.Max(0, settings.MaximumBulgeMm) * .001f;
             preventFoldovers = settings.PreventFoldovers;
+            resolve = settings.ResolvePenetration;
             gaps = new float[settings.AdditionalLayers.Count];
             for (int i = 0; i < gaps.Length; i++)
                 gaps[i] = settings.AdditionalLayers[i]?.GapMm ?? 0;
@@ -146,18 +148,23 @@ namespace Noname.AvatarTools.Editor
                         float compliance = strength <= 0 ? -1 : .025f + 2 * (1 - strength) / strength;
                         int best = -1;
                         float range = capture;
+                        var request = g.FitDelta == null
+                            ? new SupportRequest(SupportUse.Layer, high.Direction[v], default, default, false)
+                            : new SupportRequest(SupportUse.Layer, high.Direction[v], high.Branches?[v] ?? default,
+                                                 high.Weights?[v] ?? default, resolve);
                         foreach (int j in candidates)
                         {
                             if (range <= 0 || level[j] < best)
                                 break;
                             var low = surfaces[j];
                             var l = low.G;
-                            if (!l.Field.Closest(g.P[v], range, out int f, out var b, out var normal, out float dist))
+                            if (!new ContactSupport(low).Find(g.P[v], range, request, out var contact))
                                 continue;
+                            int f = contact.Face;
+                            var b = contact.Bary;
+                            var normal = contact.Normal;
                             float dot = Vector3.Dot(normal, high.Direction[v]);
-                            float offset = Vector3.Dot(normal, g.P[v] - l.Point(f, b));
-                            if (dot < .35f || (dist > .001f && Mathf.Abs(offset) < dist * .5f))
-                                continue;
+                            float offset = contact.Height;
                             int a = l.Rep[l.ContactTriangles[3 * f]];
                             int p = l.Rep[l.ContactTriangles[3 * f + 1]];
                             int q = l.Rep[l.ContactTriangles[3 * f + 2]];
@@ -167,7 +174,7 @@ namespace Noname.AvatarTools.Editor
                             if (Mathf.Min(blend.x, Mathf.Min(blend.y, blend.z)) < -.00001f)
                                 continue;
                             best = level[j];
-                            range = dist;
+                            range = contact.Distance;
                             block[v] = new Link { A = start[j] + a, B = start[j] + p, C = start[j] + q,
                                                   D = start[i] + v, Blend = blend, Normal = dot,
                                                   Limit = offset - gap, Compliance = compliance };
@@ -347,7 +354,7 @@ namespace Noname.AvatarTools.Editor
             }
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void ReserveClearance(ContactPlane* planes, int count, float* u, float* limit)
         {
             for (int i = 0; i < count; i++)
@@ -400,7 +407,7 @@ namespace Noname.AvatarTools.Editor
                 p.Coeff.x * x[offset + p.A] + p.Coeff.y * x[offset + p.B] + p.Coeff.z * x[offset + p.C];
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Project(float* v, float* mass, float* lo, float* hi, Link* links,
                                            float* dual, int count)
         {

@@ -175,7 +175,7 @@ namespace Noname.AvatarTools.Editor
             });
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static void Begin(ref Patch patch, int filter)
         {
             patch.Mark();
@@ -184,11 +184,11 @@ namespace Noname.AvatarTools.Editor
                 patch.Measure();
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static void Filter(ref Patch patch, float radius, int start, int end) =>
             patch.Smooth(radius, start, end);
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static void Finish(ref Patch patch, int filter)
         {
             if (filter != 0)

@@ -9,7 +9,7 @@ namespace Noname.AvatarTools.Editor
     /// A BVH keeps this practical for dense body and clothing meshes. Positions/normals are world-space.
     /// </summary>
     [BurstCompile]
-    internal sealed class SurfaceNormalField
+    internal sealed partial class SurfaceNormalField
     {
         private readonly Vector3[] positions;
         private readonly Vector3[] normals;
@@ -134,7 +134,7 @@ namespace Noname.AvatarTools.Editor
                 RefitBounds(faces, triangles.Length, tree, nodeCount, points);
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void RefitBounds(Triangle* triangles, int count, Node* nodes, int nodeCount, Vector3* positions)
         {
             for (int i = 0; i < count; i++)
@@ -173,7 +173,7 @@ namespace Noname.AvatarTools.Editor
             return new SurfaceNormalField(this, p, n);
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe bool CanRefit(Triangle* faces, int count, Vector3* p, int* indices)
         {
             for (int i = 0; i < count; i++)
@@ -272,7 +272,7 @@ namespace Noname.AvatarTools.Editor
             return normal.sqrMagnitude > 0;
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe int Build(Triangle* faces, Node* tree, int count)
         {
             var builder = new Builder { triangles = faces, nodes = tree };

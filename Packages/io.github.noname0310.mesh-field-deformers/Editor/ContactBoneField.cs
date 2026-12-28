@@ -83,24 +83,18 @@ namespace Noname.AvatarTools.Editor
             Fork == other.Fork && Arm != other.Arm && Weight + other.Weight >= 1 + Strong;
     }
 
-    // One field per fit profile. Build the forks from the bones actually used
-    // by the innermost skin, not accessory transforms or unused bind poses.
-    internal sealed class ContactBoneField
+    // Capture the declared joint correspondence before generators rearrange
+    // the skeleton. The same resolver is used on the live preview hierarchy.
+    internal sealed class ContactBoneMap
     {
-        private readonly Dictionary<Transform, ContactBranch> anchors = new();
-        private readonly ContactSkinBindings bindings;
-        private readonly Dictionary<(SMR, Mesh), ContactBranch[]> samples = new();
 #if MFD_MA
         private readonly Dictionary<Transform, Transform> aliases = new();
         private readonly Dictionary<Transform, Merge> merges = new();
         private readonly HashSet<Transform> visited = new();
         private readonly ComputeContext preview;
 #endif
-
-        internal ContactBoneField(Transform root, ContactDeformation c, ComputeContext context,
-                                  Dictionary<SMR, SMR> proxies, ContactSkinBindings bindings = null)
+        internal ContactBoneMap(Transform root, ComputeContext context)
         {
-            this.bindings = bindings;
 #if MFD_MA
             // Before Merge Armature the two palettes may refer to different
             // skeletons. Use MA's correspondence, including prefix and suffix.
@@ -110,6 +104,94 @@ namespace Noname.AvatarTools.Editor
             foreach (var merge in components)
                 if (merge != null) merges[merge.transform] = merge;
 #endif
+        }
+
+        internal Transform Resolve(Transform bone)
+        {
+#if MFD_MA
+            // Visit only armatures that own a skin in this fit. A malformed
+            // cycle cannot provide a correspondence.
+            for (int i = 0; bone != null && merges.Count != 0; i++)
+            {
+                for (var t = bone; t != null && visited.Add(t); t = t.parent)
+                {
+                    preview?.Observe(t.gameObject, o => o.name);
+                    if (!merges.TryGetValue(t, out var merge)) continue;
+                    preview?.Observe(merge);
+                    if (merge.mergeTarget == null || NormalFieldOffsetPlugin.IsEditorOnly(t)) break;
+                    var pairs = merge.GetBonesMapping();
+                    if (pairs != null)
+                        foreach (var (target, source) in pairs)
+                            if (target != null && source != null) aliases[source] = target;
+                    break;
+                }
+                if (!aliases.TryGetValue(bone, out var mapped)) break;
+                if (i >= merges.Count) return null;
+                bone = mapped;
+            }
+#endif
+            return bone;
+        }
+
+    }
+
+    // Compare only the part of the skin that both renderers can identify.
+    // Missing mass (trim, private joints, truncated influences) is unknown.
+    internal struct ContactWeights
+    {
+        private int a, b, c, d;
+        private Vector4 weights;
+        internal float Mass => weights.x + weights.y + weights.z + weights.w;
+
+        internal void Add(int bone, float w)
+        {
+            if (bone == 0 || !(w > 0)) return;
+            if (a == 0 || a == bone) { a = bone; weights.x += w; }
+            else if (b == 0 || b == bone) { b = bone; weights.y += w; }
+            else if (c == 0 || c == bone) { c = bone; weights.z += w; }
+            else if (d == 0 || d == bone) { d = bone; weights.w += w; }
+        }
+
+        internal void Blend(in ContactWeights source, float fraction)
+        {
+            Add(source.a, source.weights.x * fraction);
+            Add(source.b, source.weights.y * fraction);
+            Add(source.c, source.weights.z * fraction);
+            Add(source.d, source.weights.w * fraction);
+        }
+
+        private float At(int id) => a == id ? weights.x : b == id ? weights.y :
+                                    c == id ? weights.z : d == id ? weights.w : 0;
+
+        private static float Common(int id, float w, in ContactWeights x, in ContactWeights y,
+                                    in ContactWeights z, Vector3 bary) =>
+            w <= 0 ? 0 : Mathf.Min(w, x.At(id) * bary.x + y.At(id) * bary.y + z.At(id) * bary.z);
+
+        internal float Difference(in ContactWeights x, in ContactWeights y, in ContactWeights z, Vector3 bary)
+        {
+            float known = Mathf.Min(Mass, x.Mass * bary.x + y.Mass * bary.y + z.Mass * bary.z);
+            return Mathf.Max(0, known - Common(a, weights.x, x, y, z, bary) - Common(b, weights.y, x, y, z, bary)
+                - Common(c, weights.z, x, y, z, bary) - Common(d, weights.w, x, y, z, bary));
+        }
+    }
+
+    // One field per fit profile. Build the forks from the bones actually used
+    // by the innermost skin, not accessory transforms or unused bind poses.
+    internal sealed class ContactBoneField
+    {
+        private readonly Dictionary<Transform, ContactBranch> anchors = new();
+        private readonly Dictionary<Transform, int> jointIds = new();
+        private readonly Dictionary<(SMR, Mesh), ContactWeights[]> weightsByMesh = new();
+        private readonly ContactSkinBindings bindings;
+        private readonly ContactBoneMap correspondence;
+        private readonly Dictionary<(SMR, Mesh), ContactBranch[]> samples = new();
+
+
+        internal ContactBoneField(Transform root, ContactDeformation c, ComputeContext context,
+                                  Dictionary<SMR, SMR> proxies, ContactSkinBindings bindings = null)
+        {
+            this.bindings = bindings;
+            correspondence = new ContactBoneMap(root, context);
             var used = new HashSet<Transform>();
             foreach (var original in c.InnerMeshes)
             {
@@ -122,7 +204,7 @@ namespace Noname.AvatarTools.Editor
                         active[w.boneIndex] = true;
                 for (int i = 0; i < active.Length; i++)
                     if (active[i] && Resolve(bones[i]) is Transform bone && bone.IsChildOf(root))
-                        used.Add(bone);
+                        if (used.Add(bone)) jointIds.Add(bone, jointIds.Count + 1);
             }
 
             // A null child marks a fork. Collapse single-child chains, so e.g.
@@ -164,31 +246,37 @@ namespace Noname.AvatarTools.Editor
             return bones;
         }
 
-        private Transform Resolve(Transform bone)
+        // A retained joint can outlive the Merge Armature component.
+        internal Transform Resolve(Transform bone) =>
+            bindings?.Correspondence(bone) ?? correspondence.Resolve(bone);
+
+        internal ContactWeights[] Weights(SurfaceGraph g, SMR original)
         {
-#if MFD_MA
-            // Visit only armatures that own a skin in this fit. A malformed
-            // cycle cannot provide a correspondence.
-            for (int i = 0; bone != null && merges.Count != 0; i++)
+            if (!g.HasSurface || jointIds.Count < 2) return null;
+            var key = (g.Renderer, g.Mesh);
+            if (weightsByMesh.TryGetValue(key, out var cached)) return cached;
+            var bones = BindingBones(g.Renderer, original);
+            var palette = new int[bones.Length];
+            for (int i = 0; i < bones.Length; i++)
             {
-                for (var t = bone; t != null && visited.Add(t); t = t.parent)
-                {
-                    preview?.Observe(t.gameObject, o => o.name);
-                    if (!merges.TryGetValue(t, out var merge)) continue;
-                    preview?.Observe(merge);
-                    if (merge.mergeTarget == null || NormalFieldOffsetPlugin.IsEditorOnly(t)) break;
-                    var pairs = merge.GetBonesMapping();
-                    if (pairs != null)
-                        foreach (var (target, source) in pairs)
-                            if (target != null && source != null) aliases[source] = target;
-                    break;
-                }
-                if (!aliases.TryGetValue(bone, out var mapped)) break;
-                if (i >= merges.Count) return null;
-                bone = mapped;
+                var joint = Resolve(bones[i]);
+                if (joint != null) jointIds.TryGetValue(joint, out palette[i]);
             }
-#endif
-            return bone;
+            var counts = g.Mesh.GetBonesPerVertex();
+            if (counts.Length != g.Count) return null;
+            var source = g.Mesh.GetAllBoneWeights();
+            var rows = new ContactWeights[g.Count];
+            for (int v = 0, k = 0; v < rows.Length; v++)
+            {
+                int end = k + counts[v];
+                if (end > source.Length) return null;
+                for (; k < end; k++)
+                {
+                    var w = source[k];
+                    if ((uint)w.boneIndex < palette.Length) rows[v].Add(palette[w.boneIndex], w.weight);
+                }
+            }
+            return weightsByMesh[key] = rows;
         }
 
         internal ContactBranch[] Sample(SurfaceGraph graph, SMR original)

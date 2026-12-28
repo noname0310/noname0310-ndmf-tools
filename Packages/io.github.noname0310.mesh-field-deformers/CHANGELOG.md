@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.11
+
+- Reduce clipping during motion in **Contact Deformation**. When several surfaces are close together, **Filter contact by bone weights** favors the one that follows the same joints. With **Adjust bone weights** enabled, tight linings can follow the body even where their normals face inward.
+- Improve **Resolve Penetration** near folds where the inner surface intersects itself. The solver checks whether the garment is trapped inside the fold and moves the surrounding patch together, respecting pins and indentation limits.
+- Speed up fitting for outfits with many clothing toggles. The solver batches contact checks and processes independent layer combinations in parallel within a memory budget.
+
 ## 0.0.10
 
 - Fix spikes in fitted clothing when joints bend. **Contact Deformation** now accounts for bones generated to hide parts of a mesh and keeps the original weight proportions where a sample only partially matches the clothing rig.

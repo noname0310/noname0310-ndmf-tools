@@ -52,6 +52,64 @@ namespace Noname.AvatarTools.Tests
                 Assert.Less(gap, 0);
         }
 
+        [TestCase(true, .24f)]
+        [TestCase(false, .34f)]
+        public void TightBackFacingLiningCanFollowKnownBones(bool filter, float expected)
+        {
+            var body = Clothing(0);
+            var lining = Clothing(.0005f);
+            var a = body.bones[0];
+            var b = lining.bones[0];
+            SkinPanel(body, a, b, .24f);
+            SkinPanel(lining, a, b, .34f);
+            lining.sharedMesh.triangles = new[] { 2, 1, 0 };
+            lining.sharedMesh.normals = Enumerable.Repeat(Vector3.back, 3).ToArray();
+            var c = Contact(body, lining);
+            c.FilterContactByBoneWeights = filter;
+            Solve(c);
+            Assert.AreEqual(expected, lining.sharedMesh.boneWeights[0].weight1, .0001f);
+        }
+
+#if MFD_MA
+        [TestCase(true, .18f)]
+        [TestCase(false, .32f)]
+        public void RetainedJointsUseOnlyDeclaredCorrespondence(bool capture, float expected)
+        {
+            root.AddComponent<VRC.SDK3.Avatars.Components.VRCAvatarDescriptor>();
+            Transform Bone(Transform parent, string name)
+            {
+                var child = new GameObject(name).transform;
+                child.SetParent(parent, false);
+                return child;
+            }
+            var rig = Bone(root.transform, "Base");
+            var copy = Bone(root.transform, "Copy");
+            var anchor = Bone(rig, "A");
+            var moving = Bone(rig, "B");
+            var retained = Bone(copy, "Outfit_B");
+            var body = Clothing(0);
+            var outer = Clothing(.0006f);
+            SkinPanel(body, anchor, moving, .18f);
+            SkinPanel(outer, anchor, retained, .32f);
+            var merge = copy.gameObject.AddComponent<nadena.dev.modular_avatar.core.ModularAvatarMergeArmature>();
+            merge.prefix = "Outfit_";
+            merge.mergeTarget.Set(rig.gameObject);
+            var c = Contact(body, outer);
+            var bindings = new ContactSkinBindings();
+            if (capture) bindings.CaptureRig(root.transform, new[] { c });
+            retained.SetParent(moving, false);
+            retained.name = "Retained";
+            Object.DestroyImmediate(copy.gameObject);
+
+            var batch = new ContactBatch(new ContactGroup(c), root.transform, 0, bindings: bindings);
+            batch.Run();
+            foreach (var o in batch.Outputs)
+                if (o.Result != null) ownedMeshes.Add(o.Result);
+            Assert.AreSame(retained, outer.bones[1]);
+            Assert.AreEqual(expected, outer.sharedMesh.boneWeights[0].weight1, .0001f);
+        }
+#endif
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]

@@ -38,7 +38,7 @@ namespace Noname.AvatarTools.Editor
                 Project(faces, g.ContactTriangles.Length, rep, p, d, values);
         }
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe void Project(int* faces, int count, int* rep, Vector3* p, Vector3* d, float* u)
         {
             for (int pass = 0; pass < 6; pass++)
@@ -81,7 +81,7 @@ namespace Noname.AvatarTools.Editor
         // without changing which faces fail or the order of the reductions.
         private const int Batch = 128;
 
-        [BurstCompile(FloatMode = FloatMode.Strict)]
+        [BurstCompile(FloatMode = FloatMode.Strict, CompileSynchronously = true)]
         private static unsafe int FindFolds(int* faces, int length, int* rep, Vector3* p, Vector3* delta,
                                             float* scale, Vector3* fit, int start, int* failed, out int count)
         {

@@ -72,8 +72,12 @@ namespace Noname.AvatarTools.Editor
                     Stream(ref hash, s.Pressure);
                     Stream(ref hash, s.Recovery);
                     Stream(ref hash, s.Pin);
-                    if (layered && s.IsInner)
+                    if (s.IsInner)
+                    {
                         g.Field?.AppendTraversal(ref hash);
+                        Stream(ref hash, s.Branches);
+                        Stream(ref hash, s.Weights);
+                    }
                     samples.Add(s, hash);
                 }
                 return hash;
@@ -91,6 +95,7 @@ namespace Noname.AvatarTools.Editor
                     {
                         var layer = settings.AdditionalLayers[inputs.Levels[i] - 1];
                         h.Append(layer.GapMm);
+                        h.Append(layer.PressureWeightFor(body[i].Original));
                         h.Append(layer.AttachmentFor(body[i].Original));
                         Stream(ref h, body[i].TrimSupport);
                         h.Append(layer.FixesInitialPenetration(body[i].Original) ? 1 : 0);
@@ -104,17 +109,22 @@ namespace Noname.AvatarTools.Editor
                 var h = Profile(inputs.Profiles[j]);
                 bool release = layered && shell.Movable != null;
                 h.Append(release ? 1 : 0);
+                bool foldCheck = shell.Layer == 0 && inputs.Profiles[j].ResolvePenetration && shell.Weight > 0;
+                h.Append(foldCheck ? 1 : 0);
+                if (release || foldCheck)
+                {
+                    h.Append(shell.Weight);
+                    Stream(ref h, shell.Faces);
+                    Stream(ref h, shell.Fitted);
+                    Stream(ref h, shell.Branches);
+                }
                 if (release)
                 {
                     var moving = Sample(shell.Movable);
                     h.Append(ref moving);
-                    h.Append(shell.Weight);
-                    Stream(ref h, shell.Faces);
-                    Stream(ref h, shell.Fitted);
                     Stream(ref h, shell.Delta);
                     Stream(ref h, shell.Pressure);
                     // Released garments reproject for the final residual check.
-                    Stream(ref h, shell.Branches);
                     shell.Field?.AppendTraversal(ref h);
                 }
                 outside[j] = h;
