@@ -7,7 +7,7 @@ namespace Noname.AvatarTools.Editor
     // Skin weights are shared by every clip. Use the setup fit once per
     // renderer. A garment hidden at startup is sampled with its own gate on
     // and conflicting setup gates off, without mixing mutually exclusive outfits.
-    internal sealed class ContactWeightField
+    internal sealed partial class ContactWeightField
     {
         private readonly SurfaceOutput output;
         private readonly SurfaceGraph graph;
@@ -16,13 +16,16 @@ namespace Noname.AvatarTools.Editor
         private readonly ContactBranch[] branches;
         private readonly ContactWeights[] weights;
         private readonly float[] pins;
+        private readonly float[] pressure, softness;
+        private readonly float capture, load;
+        private readonly float bridgeReach;
         private readonly int layer, gate;
         private readonly float gap;
         private readonly Dictionary<(SurfaceOutput, int), Vector3[]> terms;
 
         internal ContactWeightField(SurfaceOutput output, ContactSurface surface, int layer, int gate, float gapMm,
                                     Dictionary<(SurfaceOutput, int), Vector3[]> terms, float[] sharedPins = null,
-                                    ContactBoneField boneField = null)
+                                    ContactBoneField boneField = null, ContactDeformation profile = null)
         {
             this.output = output;
             this.layer = layer;
@@ -34,6 +37,15 @@ namespace Noname.AvatarTools.Editor
             branches = boneField?.Sample(graph, output.Original);
             weights = boneField?.Weights(graph, output.Original);
             pins = sharedPins ?? surface.Pin;
+            pressure = surface.Pressure;
+            softness = surface.Softness;
+            if (profile != null && boneField != null && profile.StabilizeNarrowGaps &&
+                profile.FilterContactByBoneWeights && profile.AdaptSkinWeights)
+            {
+                bridgeReach = Mathf.Max(0, profile.InfluenceMm) * .001f;
+                capture = Mathf.Clamp(profile.CaptureMm, 0, 15) * .001f;
+                if (layer > 0) load = profile.GetPressureWeight(output.Original);
+            }
             if (graph.HasSurface)
                 skin = ContactSkin.Read(output, boneField);
         }
@@ -54,6 +66,7 @@ namespace Noname.AvatarTools.Editor
             internal readonly int[] Faces;
             internal readonly SurfaceNormalField Field;
             internal readonly ContactSkin Source;
+            internal float[] Risk;
 
             internal Support(ContactWeightField lower, int mask)
             {
@@ -94,12 +107,7 @@ namespace Noname.AvatarTools.Editor
                         break;
                     if (lower.skin == null || (mask & lower.gate) != lower.gate)
                         continue;
-                    int key = 0;
-                    foreach (var term in lower.terms.Keys)
-                        if (term.Item1 == lower.output && (mask & term.Item2) == term.Item2)
-                            key |= term.Item2;
-                    if (!cache.TryGetValue((lower, key), out var support))
-                        cache.Add((lower, key), support = new Support(lower, key));
+                    var support = lower.At(mask, cache);
                     if (support.Field != null)
                         // Branch labels are local to one profile. Sample both
                         // surfaces in the receiving profile's label space.
@@ -112,12 +120,24 @@ namespace Noname.AvatarTools.Editor
                 target.skin.Scatter(target.graph.Rep);
                 target.output.Skin = target.skin;
             }
+            Stabilize(stack, animation, cache);
+        }
+
+        private Support At(int mask, Dictionary<(ContactWeightField, int), Support> cache)
+        {
+            int key = 0;
+            foreach (var term in terms.Keys)
+                if (term.Item1 == output && (mask & term.Item2) == term.Item2)
+                    key |= term.Item2;
+            if (!cache.TryGetValue((this, key), out var support))
+                cache.Add((this, key), support = new Support(this, key));
+            return support;
         }
 
         // Project the tangential part of a displacement onto the original
         // one-ring. A normal indentation should not slide the skin along it.
         // Restricting this query to incident faces avoids jumping across folds.
-        private void Slide(Vector3[] fitted)
+        private void Slide(Vector3[] fitted, float[] bridges)
         {
             var triangles = graph.ContactTriangles;
             var best = new float[graph.Count];
@@ -156,18 +176,53 @@ namespace Noname.AvatarTools.Editor
             var scratch = new ContactSkin.Scratch();
             for (int i = 0; i < samples.Length; i++)
                 if (samples[i].bary.sqrMagnitude > 0)
-                    skin.Fit(i, self, triangles, samples[i].face, samples[i].bary, 1 - pins[i], scratch);
+                    skin.Fit(i, self, triangles, samples[i].face, samples[i].bary, 1 - pins[i], scratch,
+                             bridges?[i] ?? 0);
+        }
+
+        // A two-arm blend on a tight lining may simply be the joint itself.
+        // Require an unsupported span on the same connected panel before
+        // protecting that split as the cloth approaches a single support.
+        private float[] Bridges(Vector3[] fitted, List<(ContactSupport, ContactSkin.Map)> supports,
+                                float near, float far)
+        {
+            if (bridgeReach <= 0 || supports.Count == 0) return null;
+            List<int> free = null;
+            float[] freedom = null;
+            for (int i = 0; i < fitted.Length; i++)
+            {
+                if (graph.Rep[i] != i || pins[i] >= 1 || !skin.SpansFork(i)) continue;
+                float nearest = far;
+                foreach (var (support, _) in supports)
+                    if (support.Field.Closest(fitted[i], nearest, out _, out _, out _, out float d))
+                    {
+                        nearest = d;
+                        if (nearest <= near) break;
+                    }
+                // A nearby free edge is not evidence against a tight fit at
+                // this point. Fade over the donor's own transfer interval.
+                if (nearest <= near) continue;
+                freedom ??= new float[fitted.Length];
+                freedom[i] = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(near, far, nearest));
+                if (nearest >= far) (free ??= new List<int>()).Add(i);
+            }
+            if (free == null) return null;
+            var distances = graph.Distances(free, bridgeReach, out _);
+            for (int i = 0; i < distances.Length; i++)
+                distances[i] = freedom[i] * Mathf.SmoothStep(1, 0, distances[i] / bridgeReach);
+            return distances;
         }
 
         private void Solve(Vector3[] fitted, List<(ContactSupport, ContactSkin.Map)> supports)
         {
-            Slide(fitted);
-            if (supports.Count == 0)
-                return;
             // A short falloff outside the intended clearance avoids a sharp
             // boundary between a tight panel and freely hanging trim.
             float near = gap + .0015f;
             float far = near + .003f;
+            var bridges = Bridges(fitted, supports, near, far);
+            Slide(fitted, bridges);
+            if (supports.Count == 0)
+                return;
             SurfaceWork.For(graph.Count, (_, begin, end) =>
             {
                 var scratch = new ContactSkin.Scratch();
@@ -218,7 +273,7 @@ namespace Noname.AvatarTools.Editor
                     if (index < 0)
                         continue;
                     var (support, map) = supports[index];
-                    skin.Fit(i, map, support.Faces, face, bary, strength * (1 - pins[i]), scratch);
+                    skin.Fit(i, map, support.Faces, face, bary, strength * (1 - pins[i]), scratch, bridges?[i] ?? 0);
                 }
             });
         }

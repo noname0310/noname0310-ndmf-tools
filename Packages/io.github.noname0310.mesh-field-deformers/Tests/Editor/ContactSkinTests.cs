@@ -244,6 +244,111 @@ namespace Noname.AvatarTools.Tests
             Assert.AreEqual(filter ? 0 : 1, row.boneIndex0);
         }
 
+        private static float Influence(SMR renderer, int vertex, int slot)
+        {
+            var w = renderer.sharedMesh.boneWeights[vertex];
+            return (w.boneIndex0 == slot ? w.weight0 : 0) + (w.boneIndex1 == slot ? w.weight1 : 0) +
+                   (w.boneIndex2 == slot ? w.weight2 : 0) + (w.boneIndex3 == slot ? w.weight3 : 0);
+        }
+
+        [TestCase(true, false, .0035f, .12f, .13f)]
+        [TestCase(true, true, .0035f, .16f, .2501f)]
+        [TestCase(true, true, .001f, 0, .0001f)]
+        [TestCase(false, true, .0035f, .12f, .13f)]
+        public void OnlyAnUnsupportedSpanProtectsTheAuthoredSplit(bool enabled, bool free, float height,
+                                                                  float min, float max)
+        {
+            var (c, a, b) = ForkContact(0);
+            var body = c.InnerMeshes[0];
+            var panel = c.OuterMeshes[0];
+            var surface = body.sharedMesh.vertices;
+            for (int i = 3; i < surface.Length; i++) surface[i].x += .05f;
+            body.sharedMesh.vertices = surface;
+            var p = panel.sharedMesh.vertices;
+            p[0] = new Vector3(0, 0, height);
+            p[1] = new Vector3(.002f, 0, height);
+            p[2] = new Vector3(0, .002f, free ? .007f : height);
+            panel.sharedMesh.vertices = p;
+            SkinPanel(panel, a, b, .25f);
+            c.AdaptSkinWeights = true;
+            c.InfluenceMm = 20;
+            Assert.IsFalse(c.StabilizeNarrowGaps);
+            c.StabilizeNarrowGaps = enabled;
+            Solve(c);
+            float right = Influence(panel, 0, 1);
+            Assert.That(right, Is.InRange(min, max));
+            Assert.That(Influence(panel, 0, 0) + right, Is.EqualTo(1).Within(.0001f));
+        }
+
+        private const int NoPin = 0, BodyPin = 1, PanelPin = 2;
+
+        [TestCase(true, true, false, NoPin, false)]
+        [TestCase(false, true, false, NoPin, false)]
+        [TestCase(true, false, false, NoPin, false)]
+        [TestCase(true, true, true, NoPin, false)]
+        [TestCase(true, true, false, BodyPin, false)]
+        [TestCase(true, true, false, NoPin, true)]
+        [TestCase(true, true, false, PanelPin, false)]
+        public void NarrowGapChangesOnlyOpposingIndependentSupports(bool enabled, bool opposed,
+                                                                    bool sameMotion, int pin, bool shared)
+        {
+            var flat = new[] { new Vector3(-.004f, -.004f, 0), new Vector3(.004f, -.004f, 0),
+                               new Vector3(0, .004f, 0) };
+            var body = Renderer("Receiver", flat.Concat(flat.Select(v => v + .004f * Vector3.forward)).ToArray());
+            var band = Renderer("Panel", flat.Select(v => v + .001f * Vector3.forward).ToArray());
+            var anchor = body.rootBone;
+            var left = band.rootBone;
+            var right = new GameObject("Other side").transform;
+            left.SetParent(anchor, false);
+            right.SetParent(anchor, false);
+            body.sharedMesh.triangles = new[] { 0, 1, 2, 3, opposed ? 5 : 4, opposed ? 4 : 5 };
+            body.sharedMesh.normals = Enumerable.Range(0, 6)
+                .Select(i => i < 3 || !opposed ? Vector3.forward : Vector3.back).ToArray();
+            body.bones = new[] { anchor, left, right };
+            body.sharedMesh.bindposes = Enumerable.Repeat(Matrix4x4.identity, 3).ToArray();
+            body.sharedMesh.boneWeights = Enumerable.Range(0, 6).Select(i => new BoneWeight {
+                boneIndex0 = 0, weight0 = .55f, boneIndex1 = i < 3 || sameMotion ? 1 : 2, weight1 = .45f
+            }).ToArray();
+            SkinPanel(band, anchor, left, .45f);
+            if (shared)
+            {
+                // Vertex zero acquires the moving bone during fitting.
+                // Other vertices keep that slot in the active palette.
+                var rows = band.sharedMesh.boneWeights;
+                rows[0] = new BoneWeight { boneIndex0 = 0, weight0 = 1 };
+                band.sharedMesh.boneWeights = rows;
+            }
+            var c = Contact(body, band);
+            c.StabilizeNarrowGaps = enabled;
+            c.ClearanceMm = 0;
+            if (pin != NoPin)
+                c.Masks.Add(new ContactRegion { Renderer = pin == BodyPin ? body : band,
+                                               Control = ContactControl.Pin,
+                                               Operation = ContactOperation.Set, Value = 1, Center = anchor,
+                                               Shape = ContactRegionShape.Sphere, Size = Vector3.one });
+            var original = body.sharedMesh;
+            if (shared)
+            {
+                var first = Contact(body, Clothing(.05f));
+                var group = ContactGroup.Collect(new[] { first, c }).Single();
+                var batch = new ContactBatch(group, root.transform, 0);
+                batch.Run();
+                foreach (var o in batch.Outputs)
+                    if (o.Result != null) ownedMeshes.Add(o.Result);
+            }
+            else Solve(c);
+            float w = Influence(body, 0, 1);
+            if (enabled && opposed && !sameMotion && pin == NoPin)
+            {
+                Assert.That(w, Is.InRange(.01f, .44f));
+                Assert.That(Influence(band, 0, 1), Is.EqualTo(w).Within(.0001f));
+            }
+            else Assert.That(w, Is.EqualTo(.45f).Within(.0001f));
+            Assert.That(Influence(body, 0, 0) + w, Is.EqualTo(1).Within(.0001f));
+            Assert.That(original.boneWeights[0].weight1, Is.EqualTo(.45f).Within(.0001f));
+            Assert.That(Bake(band)[0].z, Is.EqualTo(.001f).Within(.00001f));
+        }
+
         [Test]
         public void MovedBaseResamplesItsOwnTangentField()
         {

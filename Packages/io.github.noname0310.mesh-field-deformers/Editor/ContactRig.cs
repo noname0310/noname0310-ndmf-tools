@@ -42,6 +42,7 @@ namespace Noname.AvatarTools.Editor
             if (c.UseHumanoidJointProtection && animator != null && animator.avatar != null &&
                 animator.avatar.isValid && animator.isHuman)
             {
+                if (c.StabilizeNarrowGaps && c.AdaptSkinWeights) BoneField?.ProtectArticulation(animator);
                 Limb(HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand);
                 Limb(HumanBodyBones.RightUpperArm, HumanBodyBones.RightLowerArm, HumanBodyBones.RightHand);
                 Limb(HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot);

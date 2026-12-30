@@ -160,7 +160,7 @@ namespace Noname.AvatarTools.Editor
             Add(source.d, source.weights.w * fraction);
         }
 
-        private float At(int id) => a == id ? weights.x : b == id ? weights.y :
+        internal float At(int id) => a == id ? weights.x : b == id ? weights.y :
                                     c == id ? weights.z : d == id ? weights.w : 0;
 
         private static float Common(int id, float w, in ContactWeights x, in ContactWeights y,
@@ -180,6 +180,8 @@ namespace Noname.AvatarTools.Editor
     internal sealed class ContactBoneField
     {
         private readonly Dictionary<Transform, ContactBranch> anchors = new();
+        private HashSet<Transform> articulated;
+        internal readonly bool Stabilize;
         private readonly Dictionary<Transform, int> jointIds = new();
         private readonly Dictionary<(SMR, Mesh), ContactWeights[]> weightsByMesh = new();
         private readonly ContactSkinBindings bindings;
@@ -191,6 +193,7 @@ namespace Noname.AvatarTools.Editor
                                   Dictionary<SMR, SMR> proxies, ContactSkinBindings bindings = null)
         {
             this.bindings = bindings;
+            Stabilize = c.StabilizeNarrowGaps && c.AdaptSkinWeights;
             correspondence = new ContactBoneMap(root, context);
             var used = new HashSet<Transform>();
             foreach (var original in c.InnerMeshes)
@@ -250,6 +253,32 @@ namespace Noname.AvatarTools.Editor
         internal Transform Resolve(Transform bone) =>
             bindings?.Correspondence(bone) ?? correspondence.Resolve(bone);
 
+        // A narrow space between fingers or legs is part of the articulation.
+        // It must not transfer finger motion to the hand, or leg motion to hips.
+        internal void ProtectArticulation(Animator animator)
+        {
+            articulated = new HashSet<Transform>();
+            for (int i = 0; i < (int)HumanBodyBones.LastBone; i++)
+            {
+                var t = animator.GetBoneTransform((HumanBodyBones)i);
+                while (t != null && t != animator.transform && articulated.Add(t))
+                    t = t.parent;
+            }
+        }
+
+        internal bool Articulated(Transform joint) => articulated?.Contains(joint) == true;
+
+        internal int JointId(Transform joint) =>
+            joint != null && jointIds.TryGetValue(joint, out int id) ? id : 0;
+
+        internal ContactBranch Branch(Transform joint)
+        {
+            // A retained garment child may follow the mapped bone after a merge.
+            for (var t = joint; t != null; t = t.parent)
+                if (anchors.TryGetValue(t, out var branch)) return branch;
+            return default;
+        }
+
         internal ContactWeights[] Weights(SurfaceGraph g, SMR original)
         {
             if (!g.HasSurface || jointIds.Count < 2) return null;
@@ -292,11 +321,7 @@ namespace Noname.AvatarTools.Editor
             var bones = BindingBones(graph.Renderer, original);
             var palette = new ContactBranch[bones.Length];
             for (int i = 0; i < bones.Length; i++)
-            {
-                // A retained garment child may follow the mapped bone after a merge.
-                for (var t = Resolve(bones[i]); t != null; t = t.parent)
-                    if (anchors.TryGetValue(t, out palette[i])) break;
-            }
+                palette[i] = Branch(Resolve(bones[i]));
 
             var counts = graph.Mesh.GetBonesPerVertex();
             if (counts.Length != graph.Count) return null;

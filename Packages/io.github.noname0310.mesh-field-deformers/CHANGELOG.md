@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Add **Stabilize narrow gaps** to Contact Deformation. It preserves more of the original bone weight split on loose panels and limits weight changes where adjacent layers cannot follow. This option is off by default because some poses can still clip more and the adjusted weights remain active when the garment is hidden.
+
 ## 0.0.11
 
 - Reduce clipping during motion in **Contact Deformation**. When several surfaces are close together, **Filter contact by bone weights** favors the one that follows the same joints. With **Adjust bone weights** enabled, tight linings can follow the body even where their normals face inward.

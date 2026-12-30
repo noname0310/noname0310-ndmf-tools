@@ -383,6 +383,13 @@ namespace Noname.AvatarTools.Editor
                           "Match nearby layers on shared bones while respecting pins and garment-specific joints. " +
                           "With bone filtering enabled, close inward-facing linings can also follow the skin. " +
                           "All poses share one set of weights.");
+                    if (P("AdaptSkinWeights").boolValue && P("FilterContactByBoneWeights").boolValue)
+                    {
+                        using (new EditorGUI.IndentLevelScope())
+                            Field("StabilizeNarrowGaps", "Stabilize narrow gaps",
+                                  "Keep the weight split on loose spans and reduce motion where fabric gets pinched. " +
+                                  "Changes weights on both the body and the garment, even when the garment is hidden.");
+                    }
                     if (P("FollowAnimatedShapes").boolValue)
                         Field("ShapeSamples", "Samples per direction",
                               "Sample the animated range evenly in each direction from the setup pose. " +

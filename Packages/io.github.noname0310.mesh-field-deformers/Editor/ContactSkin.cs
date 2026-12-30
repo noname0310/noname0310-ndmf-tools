@@ -18,6 +18,8 @@ namespace Noname.AvatarTools.Editor
         private readonly Transform[] bones;
         private readonly Dictionary<Transform, int> slots = new();
         private readonly Transform[] joints;
+        private readonly ContactBranch[] branches;
+        private int[] parents, labels;
         private readonly Dictionary<Transform, int> jointSlots = new();
         private readonly int limit;
         internal int Changed { get; private set; }
@@ -63,6 +65,7 @@ namespace Noname.AvatarTools.Editor
         {
             this.bones = bones;
             joints = new Transform[bones.Length];
+            if (rig?.Stabilize == true) branches = new ContactBranch[bones.Length];
             readOnlySlots = readOnly;
             this.source = source;
             this.limit = Mathf.Min(limit, 4);
@@ -92,6 +95,7 @@ namespace Noname.AvatarTools.Editor
                 // Match across rigs only when both palettes identify one slot
                 // for the declared joint. Never collapse slots in the renderer.
                 var joint = joints[i] = rig?.Resolve(bones[i]) ?? bones[i];
+                if (branches != null && !rig.Articulated(joint)) branches[i] = rig.Branch(joint);
                 if (!jointSlots.TryAdd(joint, i)) jointSlots[joint] = -1;
                 // Multiple palette entries can share a Transform while having
                 // different bind poses. Never guess which space an offset belongs to.
@@ -162,10 +166,12 @@ namespace Noname.AvatarTools.Editor
         {
             internal readonly int[] Id = new int[16];
             internal readonly float[] Prior = new float[16], Goal = new float[16];
+            internal readonly float[] Split = new float[16];
             internal readonly BoneWeight1[] Row = new BoneWeight1[16];
         }
 
-        internal void Fit(int vertex, Map map, int[] faces, int triangle, Vector3 bary, float strength, Scratch scratch)
+        internal void Fit(int vertex, Map map, int[] faces, int triangle, Vector3 bary, float strength, Scratch scratch,
+                          float span = 0)
         {
             var prior = Weights(vertex);
             if (prior.Length == 0 || prior.Length > limit || !(strength > 0))
@@ -207,6 +213,9 @@ namespace Noname.AvatarTools.Editor
                     goal[k] += w.weight * bary[corner];
                 }
             }
+
+            if (span > 0 && branches != null && prior.Length > 1)
+                PreserveSplit(map, scratch, prior.Length, count, span);
 
             float change = 0;
             int written = 0;
@@ -263,6 +272,184 @@ namespace Noname.AvatarTools.Editor
             var result = new BoneWeight1[written];
             Array.Copy(row, result, written);
             edits[vertex] = result;
+        }
+
+        internal bool SpansFork(int vertex)
+        {
+            var row = Weights(vertex, true);
+            if (branches == null || row.Length < 2 || row.Length > limit) return false;
+            for (int i = 0; i < row.Length; i++)
+            {
+                int a = row[i].boneIndex;
+                if ((uint)a >= branches.Length || branches[a].Fork == 0 || row[i].weight < .05f) continue;
+                for (int j = i + 1; j < row.Length; j++)
+                {
+                    int b = row[j].boneIndex;
+                    if ((uint)b < branches.Length && row[j].weight >= .05f && spaces[a] == spaces[b] &&
+                        branches[b].Fork == branches[a].Fork && branches[b].Arm != branches[a].Arm) return true;
+                }
+            }
+            return false;
+        }
+
+        // A single nearby sheet can describe the total load on a fork but
+        // cannot give the split across the arms of a spanning panel. Keep the
+        // authored split as one arm vanishes from the sample. Restrict the
+        // change to the shared bind space, including for tangential resampling.
+        private void PreserveSplit(Map map, Scratch scratch, int existing, int count, float span)
+        {
+            var id = scratch.Id;
+            var prior = scratch.Prior;
+            var goal = scratch.Goal;
+            for (int i = 0; i < existing; i++)
+            {
+                int first = id[i];
+                int fork = branches[first].Fork;
+                if (fork == 0 || !map.Shared[first]) continue;
+                bool Member(int k) => map.Shared[id[k]] && spaces[id[k]] == spaces[first] &&
+                                      branches[id[k]].Fork == fork;
+                int start = 0;
+                while (start < i && !Member(start)) start++;
+                if (start != i) continue;
+                float old = 0, next = 0;
+                bool spans = false;
+                for (int j = i; j < count; j++)
+                {
+                    if (!Member(j)) continue;
+                    old += prior[j];
+                    next += goal[j];
+                    spans |= prior[j] > 0 && branches[first].Arm != branches[id[j]].Arm;
+                }
+                if (!spans || old <= 0 || next <= 0) continue;
+
+                float coverage = 1;
+                for (int j = i; j < count; j++)
+                {
+                    if (!Member(j)) continue;
+                    int arm = branches[id[j]].Arm;
+                    float before = 0, after = 0;
+                    for (int k = i; k < count; k++)
+                        if (Member(k) && branches[id[k]].Arm == arm)
+                        {
+                            before += prior[k];
+                            after += goal[k];
+                        }
+                    if (before > 0) coverage = Mathf.Min(coverage, (after / next) / (before / old));
+                    // Preserve the authored share between arms, but follow
+                    // the donor's proportions within each observed arm.
+                    scratch.Split[j] = after > 0 ? (goal[j] / after) * before : prior[j];
+                }
+                // Fully represented arms still follow the fitted surface.
+                float keep = span * Mathf.SmoothStep(1, 0, coverage * 4);
+                if (keep <= 0) continue;
+                for (int j = i; j < count; j++)
+                    if (Member(j))
+                        goal[j] = Mathf.Lerp(goal[j], (scratch.Split[j] / old) * next, keep);
+            }
+        }
+
+        // Identify shared weighted ancestors on the main thread. Do not
+        // transfer to an unused slot, a visibility switch or a private rig.
+        internal void PrepareAnchors(ContactBoneField rig)
+        {
+            if (parents != null) return;
+            parents = new int[bones.Length];
+            labels = new int[bones.Length];
+            Array.Fill(parents, -1);
+            for (int i = 0; i < bones.Length; i++)
+            {
+                var joint = joints[i];
+                if (joint == null || jointSlots[joint] != i || readOnlySlots?[i] == true) continue;
+                labels[i] = rig.JointId(joint);
+                if (rig.Articulated(joint)) continue;
+                for (var t = joint.parent; t != null; t = t.parent)
+                    if (jointSlots.TryGetValue(t, out int parent))
+                    {
+                        parents[i] = parent;
+                        break;
+                    }
+            }
+        }
+
+        private bool BelongsTo(int slot, int anchor)
+        {
+            if (spaces[slot] != spaces[anchor] || labels[slot] == 0) return false;
+            for (int i = parents[slot]; i >= 0; i = parents[i])
+                if (i == anchor) return true;
+            return false;
+        }
+
+        internal int Anchor(int vertex, out float support, out float moving)
+        {
+            support = moving = 0;
+            var row = Weights(vertex);
+            if (row.Length < 2 || row.Length > limit) return 0;
+            int result = 0;
+            float best = 0;
+            foreach (var w in row)
+                if ((uint)w.boneIndex >= spaces.Length || spaces[w.boneIndex] < 0 ||
+                    readOnlySlots?[w.boneIndex] == true) return 0;
+            foreach (var w in row)
+            {
+                int slot = w.boneIndex;
+                if (labels[slot] == 0) continue;
+                float children = 0;
+                foreach (var other in row)
+                    if (BelongsTo(other.boneIndex, slot)) children += other.weight;
+                float product = children * w.weight;
+                if (product <= best) continue;
+                best = product;
+                support = w.weight;
+                moving = children;
+                result = labels[slot];
+            }
+            return result;
+        }
+
+        // Retain every child and its relative share. Only the total load
+        // under a verified common anchor changes. The renderer palette,
+        // number of influences and effective bind transform are unchanged.
+        internal void Stabilize(int vertex, int label, float strength)
+        {
+            if (label == 0 || !(strength > 0) || parents == null) return;
+            var row = Weights(vertex);
+            if (row.Length < 2 || row.Length > limit) return;
+            int index = -1;
+            for (int i = 0; i < row.Length; i++)
+            {
+                int slot = row[i].boneIndex;
+                if ((uint)slot >= spaces.Length || spaces[slot] < 0 || readOnlySlots?[slot] == true) return;
+                if (labels[slot] == label) index = i;
+            }
+            if (index < 0) return;
+            int anchor = row[index].boneIndex;
+            float moved = 0;
+            var factor = Mathf.Clamp01(strength);
+            Span<BoneWeight1> adjusted = stackalloc BoneWeight1[4];
+            for (int i = 0; i < row.Length; i++)
+            {
+                var w = row[i];
+                if (BelongsTo(w.boneIndex, anchor))
+                {
+                    float part = w.weight * factor;
+                    moved += part;
+                    w.weight -= part;
+                }
+                adjusted[i] = w;
+            }
+            if (!(moved > .0001f)) return;
+            adjusted[index].weight += moved;
+            var result = edits[vertex] ??= new BoneWeight1[row.Length];
+            for (int i = 0; i < row.Length; i++)
+            {
+                int k = i;
+                while (k > 0 && result[k - 1].weight < adjusted[i].weight)
+                {
+                    result[k] = result[k - 1];
+                    k--;
+                }
+                result[k] = adjusted[i];
+            }
         }
 
         internal void Scatter(int[] rep)

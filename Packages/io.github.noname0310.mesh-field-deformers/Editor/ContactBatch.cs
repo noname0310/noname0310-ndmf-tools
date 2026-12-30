@@ -535,21 +535,25 @@ namespace Noname.AvatarTools.Editor
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 var fields = new List<ContactWeightField>();
+                // A later component can request stabilization on a shared
+                // lining. Use one joint-label space for all of its layers.
+                var receiver = group.Members.FirstOrDefault(p => p.StabilizeNarrowGaps && rigs[p].BoneField != null) ?? c;
                 for (int i = 0; i < inside.Length; i++)
                 {
-                    var input = body[i];
+                    var input = bodies[receiver][i];
                     var pins = bodies.Count > 1 ? (float[])input.Pin.Clone() : null;
                     if (pins != null)
                         foreach (var other in bodies.Values)
                             for (int v = 0; v < pins.Length; v++)
                                 pins[v] = Mathf.Max(pins[v], other[i].Pin[v]);
                     fields.Add(new ContactWeightField(inside[i], input, layers[i], gates[i],
-                                                       c.GetFitGapMm(inside[i].Original), baseline, pins, rigs[c].BoneField));
+                                                       receiver.GetFitGapMm(inside[i].Original), baseline, pins,
+                                                       rigs[receiver].BoneField, receiver));
                 }
                 for (int j = 0; j < outside.Length; j++)
                     fields.Add(new ContactWeightField(outside[j], shells[j].PreviewSurface, int.MaxValue,
                                                        shells[j].Group, profiles[j].ClearanceMm, baseline,
-                                                       boneField: rigs[profiles[j]].BoneField));
+                                                       boneField: rigs[profiles[j]].BoneField, profile: profiles[j]));
                 ContactWeightField.Solve(fields, animation);
                 WeightMilliseconds += timer.ElapsedMilliseconds;
             }
