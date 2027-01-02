@@ -13,6 +13,7 @@ namespace Noname.AvatarTools.Editor
         private readonly int[] starts;
         private readonly BoneWeight1[] source;
         private readonly BoneWeight1[][] edits;
+        private bool[] stabilized;
         private readonly int[] spaces;
         private readonly bool[] readOnlySlots;
         private readonly Transform[] bones;
@@ -117,11 +118,65 @@ namespace Noname.AvatarTools.Editor
             return ((Vector3)(a.GetColumn(3) - b.GetColumn(3))).sqrMagnitude <= 2.5e-9f;
         }
 
-        private ReadOnlySpan<BoneWeight1> Weights(int v, bool original = false)
+        internal ReadOnlySpan<BoneWeight1> Weights(int v, bool original = false)
         {
             if (!original && edits[v] != null)
                 return edits[v];
             return new ReadOnlySpan<BoneWeight1>(source, starts[v], starts[v + 1] - starts[v]);
+        }
+
+        internal int PaletteCount => joints.Length;
+        internal Transform Joint(int slot) => joints[slot];
+
+        // Interpolate only between two rows already validated in the same bind
+        // space. Never drop a fifth influence to make an intermediate row fit.
+        internal bool CanRetain(int vertex)
+        {
+            // Coupled transfers protect both sides of a pinch. Undoing one
+            // side in isolation would invalidate the other side's bound.
+            if (edits[vertex] == null || stabilized?[vertex] == true) return false;
+            var before = Weights(vertex, true);
+            int count = before.Length;
+            foreach (var weight in edits[vertex])
+            {
+                int j = 0;
+                while (j < before.Length && before[j].boneIndex != weight.boneIndex) j++;
+                if (j == before.Length) count++;
+            }
+            return count <= limit;
+        }
+
+        internal void Retain(int vertex, float amount)
+        {
+            if (!(amount > .0001f) || !CanRetain(vertex)) return;
+            if (amount >= 1)
+            {
+                edits[vertex] = null;
+                return;
+            }
+            Span<BoneWeight1> blend = stackalloc BoneWeight1[4];
+            int n = 0;
+            foreach (var w in edits[vertex])
+                blend[n++] = new BoneWeight1 { boneIndex = w.boneIndex, weight = (1 - amount) * w.weight };
+            foreach (var w in Weights(vertex, true))
+            {
+                int j = 0;
+                while (j < n && blend[j].boneIndex != w.boneIndex) j++;
+                if (j == n) blend[n++] = new BoneWeight1 { boneIndex = w.boneIndex };
+                blend[j].weight += amount * w.weight;
+            }
+            for (int i = 1; i < n; i++)
+            {
+                var w = blend[i];
+                int j = i;
+                while (j > 0 && blend[j - 1].weight < w.weight)
+                {
+                    blend[j] = blend[j - 1];
+                    j--;
+                }
+                blend[j] = w;
+            }
+            edits[vertex] = blend.Slice(0, n).ToArray();
         }
 
         // Build on the main thread. Nearest-surface queries and interpolation
@@ -438,6 +493,7 @@ namespace Noname.AvatarTools.Editor
                 adjusted[i] = w;
             }
             if (!(moved > .0001f)) return;
+            (stabilized ??= new bool[edits.Length])[vertex] = true;
             adjusted[index].weight += moved;
             var result = edits[vertex] ??= new BoneWeight1[row.Length];
             for (int i = 0; i < row.Length; i++)

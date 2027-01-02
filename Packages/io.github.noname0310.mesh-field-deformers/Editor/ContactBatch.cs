@@ -42,6 +42,9 @@ namespace Noname.AvatarTools.Editor
         private readonly int[] layers, gates, pressing;
         private readonly Dictionary<(SurfaceOutput, int), Vector3[]> baseline =
             new Dictionary<(SurfaceOutput, int), Vector3[]>();
+        // Weight fitting reads the raw setup terms. Only after all supports
+        // have been visited can we emit shading, follower and animation data.
+        private List<(SurfaceOutput output, int mask, Vector3[] motion, Dictionary<int, Vector3[]> terms)> setup;
         private readonly Dictionary<(int, ContactAnimation.Pose), List<(SMR, string)>> bindings =
             new Dictionary<(int, ContactAnimation.Pose), List<(SMR, string)>>();
         private bool warned;
@@ -449,6 +452,8 @@ namespace Noname.AvatarTools.Editor
                 }
             }
             bool layered = layers.Any(l => l > 0);
+            if (split == null && pose.Driver == null && group.Members.Any(p => rigs[p].Motion?.Count > 0))
+                setup = new();
             if (split == null && followers != null)
             {
                 for (int i = 0; i < inside.Length; i++)
@@ -548,14 +553,29 @@ namespace Noname.AvatarTools.Editor
                                 pins[v] = Mathf.Max(pins[v], other[i].Pin[v]);
                     fields.Add(new ContactWeightField(inside[i], input, layers[i], gates[i],
                                                        receiver.GetFitGapMm(inside[i].Original), baseline, pins,
-                                                       rigs[receiver].BoneField, receiver));
+                                                       rigs[receiver].BoneField, receiver, rigs[receiver].Motion));
                 }
                 for (int j = 0; j < outside.Length; j++)
                     fields.Add(new ContactWeightField(outside[j], shells[j].PreviewSurface, int.MaxValue,
                                                        shells[j].Group, profiles[j].ClearanceMm, baseline,
-                                                       boneField: rigs[profiles[j]].BoneField, profile: profiles[j]));
+                                                       boneField: rigs[profiles[j]].BoneField, profile: profiles[j],
+                                                       motion: rigs[profiles[j]].Motion));
                 ContactWeightField.Solve(fields, animation);
                 WeightMilliseconds += timer.ElapsedMilliseconds;
+                if (setup != null)
+                {
+                    var rows = setup;
+                    setup = null;
+                    // Rebuild only terms affected by release. A gated layer
+                    // may have no setup contribution for mask zero.
+                    foreach (var row in rows)
+                        if (row.output.Release != null && row.terms?.Count > 0) row.terms.Clear();
+                    foreach (var row in rows)
+                        if (row.output.Release == null)
+                            EmitMotion(row.output, row.mask, pose, row.motion, row.terms,
+                                       row.terms == null ? row.motion : row.terms[row.mask]);
+                        else SaveMotion(row.output, row.mask, pose, row.motion, row.terms);
+                }
             }
         }
 
@@ -759,7 +779,21 @@ namespace Noname.AvatarTools.Editor
         private void SaveMotion(SurfaceOutput source, int mask, ContactAnimation.Pose pose, Vector3[] motion,
                                 Dictionary<int, Vector3[]> terms = null)
         {
+            if (setup != null)
+            {
+                var raw = terms == null ? motion : Contribution(motion, mask, terms);
+                if (animation.TryOutputGate(source.Original, mask, pose, out _)) baseline[(source, mask)] = raw;
+                setup.Add((source, mask, motion, terms));
+                return;
+            }
+            if (source.Release != null) motion = source.Release.Apply(motion);
             var term = terms == null ? motion : Contribution(motion, mask, terms);
+            EmitMotion(source, mask, pose, motion, terms, term);
+        }
+
+        private void EmitMotion(SurfaceOutput source, int mask, ContactAnimation.Pose pose, Vector3[] motion,
+                                Dictionary<int, Vector3[]> terms, Vector3[] term)
+        {
             if (!animation.TryOutputGate(source.Original, mask, pose, out int gate))
                 return;
             Save(source, mask, pose, term, gate);

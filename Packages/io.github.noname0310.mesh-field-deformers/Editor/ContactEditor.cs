@@ -386,9 +386,15 @@ namespace Noname.AvatarTools.Editor
                     if (P("AdaptSkinWeights").boolValue && P("FilterContactByBoneWeights").boolValue)
                     {
                         using (new EditorGUI.IndentLevelScope())
+                        {
+                            Field("ProtectAnimatedClearance", "Protect clearance in motion",
+                                  "Compare motion on both sides of the fitted surface. Keep more of the original " +
+                                  "weights and ease the pull locally where PhysBones, constraints or Soft Bones could cause clipping. " +
+                                  "Estimates a range of motion at setup. Very strong compression can still clip.");
                             Field("StabilizeNarrowGaps", "Stabilize narrow gaps",
                                   "Keep the weight split on loose spans and reduce motion where fabric gets pinched. " +
                                   "Changes weights on both the body and the garment, even when the garment is hidden.");
+                        }
                     }
                     if (P("FollowAnimatedShapes").boolValue)
                         Field("ShapeSamples", "Samples per direction",

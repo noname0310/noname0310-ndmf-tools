@@ -317,6 +317,8 @@ namespace Noname.AvatarTools
         [Min(0)]
         public int AdditionalTriangles = 8000;
         public bool AdaptSkinWeights = true;
+        [Tooltip("Limit local pull and weight transfers where bending simulated or explicitly soft bones can close the gap.")]
+        public bool ProtectAnimatedClearance = true;
         public bool StabilizeNarrowGaps;
         public bool SyncVisibility = true;
         public bool FollowAnimatedShapes = true;

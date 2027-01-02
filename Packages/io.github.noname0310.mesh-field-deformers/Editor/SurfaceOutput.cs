@@ -47,6 +47,7 @@ namespace Noname.AvatarTools.Editor
         internal Transform[] HiddenPalette;
         internal Transform[] SkinAliases;
         internal ContactSkin Skin;
+        internal PullRelease Release;
         internal bool DrivesFollowers;
         private Mesh retained;
         internal Mesh PreviewSource => retained != null ? retained : Source;

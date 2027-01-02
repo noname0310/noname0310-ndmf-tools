@@ -17,6 +17,7 @@ namespace Noname.AvatarTools.Editor
         private readonly Dictionary<Transform, Segment> segmentCache = new Dictionary<Transform, Segment>();
         private readonly ContactDeformation settings;
         internal readonly ContactBoneField BoneField;
+        internal readonly MotionJoints Motion;
 
         private readonly struct Segment
         {
@@ -38,6 +39,8 @@ namespace Noname.AvatarTools.Editor
             settings = c;
             if (c.FilterContactByBoneWeights)
                 BoneField = new ContactBoneField(avatar, c, context, proxies, bindings);
+            if (c.ProtectAnimatedClearance && c.AdaptSkinWeights && BoneField != null)
+                Motion = new MotionJoints(avatar, BoneField, c.SoftBones, context);
             var animator = avatar.GetComponent<Animator>();
             if (c.UseHumanoidJointProtection && animator != null && animator.avatar != null &&
                 animator.avatar.isValid && animator.isHuman)
@@ -59,7 +62,7 @@ namespace Noname.AvatarTools.Editor
                 segments[j] = new Segment(j, end);
                 segments[end] = default;
             }
-            if (c.TreatPhysBonesAsSoft || c.RelaxPhysBoneTrim)
+            if (c.TreatPhysBonesAsSoft || c.RelaxPhysBoneTrim || Motion != null)
                 AddPhysics(avatar, context);
             if (trimBones.Count != 0)
                 ExcludeBodyBones(avatar, animator);
@@ -100,6 +103,14 @@ namespace Noname.AvatarTools.Editor
                 bool nested = Read(pb, "ignoreOtherPhysBones") is true;
                 bool ignore = Read(pb, "multiChildType")?.ToString() == "Ignore";
                 bool endpoint = Read(pb, "endpointPosition") is Vector3 v && v.sqrMagnitude > 0;
+                float sweep = MotionJoints.DefaultAngle;
+                if (Motion != null && Read(pb, "limitType") is object limit && Convert.ToInt32(limit) != 0 &&
+                    Read(pb, "maxAngleX") is float degrees)
+                {
+                    if (limit.ToString() == "Polar" && Read(pb, "maxAngleZ") is float z)
+                        degrees = Mathf.Max(degrees, z);
+                    if (float.IsFinite(degrees)) sweep = Mathf.Clamp(degrees, 0, MotionJoints.DefaultAngle);
+                }
                 bool usable = settings.RelaxPhysBoneTrim && !NormalFieldOffsetPlugin.IsEditorOnly(start);
                 bool Participates(Transform child) =>
                     skip?.Contains(child) != true && !(nested && starts.Contains(child));
@@ -117,7 +128,10 @@ namespace Noname.AvatarTools.Editor
                     }
                     bool moves = count == 1 || (count > 1 && !ignore) || (count == 0 && endpoint);
                     if (moves)
+                    {
                         dynamicBones.Add(t);
+                        Motion?.Add(t, sweep);
+                    }
                     // Ignore at a fork fixes the junction itself. Its skinned
                     // knot still belongs to the child chains. An empty chain
                     // without an endpoint supplies no such evidence.

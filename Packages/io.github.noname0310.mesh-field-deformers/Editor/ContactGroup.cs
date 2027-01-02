@@ -103,6 +103,7 @@ namespace Noname.AvatarTools.Editor
             if (c.AdditionalLayers.Count == 0)
                 return true;
             if (First.SyncVisibility != c.SyncVisibility || First.RelaxPhysBoneTrim != c.RelaxPhysBoneTrim ||
+                First.ProtectAnimatedClearance != c.ProtectAnimatedClearance ||
                 Inner.Any(r => First.GetSoftnessScale(r) != c.GetSoftnessScale(r)))
                 return false;
             for (int i = 0; i < c.AdditionalLayers.Count; i++)

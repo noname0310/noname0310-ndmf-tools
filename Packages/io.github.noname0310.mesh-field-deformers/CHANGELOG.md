@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+
+- Contact Deformation now protects clearance around moving bones by default. It checks both sides of a fitted garment and limits changes to its weights and inward pull where motion could close the gap.
+
 ## 0.0.12
 
 - Add **Stabilize narrow gaps** to Contact Deformation. It preserves more of the original bone weight split on loose panels and limits weight changes where adjacent layers cannot follow. This option is off by default because some poses can still clip more and the adjusted weights remain active when the garment is hidden.

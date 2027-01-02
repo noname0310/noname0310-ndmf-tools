@@ -25,7 +25,8 @@ namespace Noname.AvatarTools.Editor
 
         internal ContactWeightField(SurfaceOutput output, ContactSurface surface, int layer, int gate, float gapMm,
                                     Dictionary<(SurfaceOutput, int), Vector3[]> terms, float[] sharedPins = null,
-                                    ContactBoneField boneField = null, ContactDeformation profile = null)
+                                    ContactBoneField boneField = null, ContactDeformation profile = null,
+                                    MotionJoints motion = null)
         {
             this.output = output;
             this.layer = layer;
@@ -39,6 +40,13 @@ namespace Noname.AvatarTools.Editor
             pins = sharedPins ?? surface.Pin;
             pressure = surface.Pressure;
             softness = surface.Softness;
+            if (motion != null && motion.Count != 0 && layer > 0 && profile.GetPressureWeight(output.Original) > 0)
+            {
+                this.motion = motion;
+                pullDirection = surface.G.FitDirection ?? surface.Direction;
+                canRelease = profile.PullOuterMeshIn && profile.FitStrength > 0 && profile.MaximumPullMm > 0;
+                preventFolds = profile.PreventFoldovers;
+            }
             if (profile != null && boneField != null && profile.StabilizeNarrowGaps &&
                 profile.FilterContactByBoneWeights && profile.AdaptSkinWeights)
             {
@@ -57,6 +65,12 @@ namespace Noname.AvatarTools.Editor
                 if (pair.Key.Item1 == output && (mask & pair.Key.Item2) == pair.Key.Item2)
                     for (int i = 0; i < result.Length; i++)
                         result[i] += pair.Value[i];
+            if (output.Release != null)
+            {
+                for (int i = 0; i < result.Length; i++) result[i] -= graph.P[i];
+                result = output.Release.Apply(result);
+                for (int i = 0; i < result.Length; i++) result[i] += graph.P[i];
+            }
             return result;
         }
 
@@ -121,14 +135,25 @@ namespace Noname.AvatarTools.Editor
                 target.output.Skin = target.skin;
             }
             Stabilize(stack, animation, cache);
+            // Once a layer becomes a donor its weights no longer change.
+            // Multiple overlying garments can reuse its flattened joint rows.
+            var donors = new Dictionary<(MotionJoints, ContactSkin), MotionJoints.Field>();
+            foreach (var target in stack)
+                target.Protect(stack, animation, cache, donors);
         }
 
-        private Support At(int mask, Dictionary<(ContactWeightField, int), Support> cache)
+        private int SupportMask(int mask)
         {
             int key = 0;
             foreach (var term in terms.Keys)
                 if (term.Item1 == output && (mask & term.Item2) == term.Item2)
                     key |= term.Item2;
+            return key;
+        }
+
+        private Support At(int mask, Dictionary<(ContactWeightField, int), Support> cache)
+        {
+            int key = SupportMask(mask);
             if (!cache.TryGetValue((this, key), out var support))
                 cache.Add((this, key), support = new Support(this, key));
             return support;
